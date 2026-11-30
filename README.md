@@ -174,7 +174,7 @@ Defaults (change them in “Edit → Settings…”):
 | F7 | grid |
 | Esc | leave the tool or clear the selection |
 
-Mouse in 3D: left button orbits (or drags the selected part), right button pans, the wheel zooms, Ctrl+click adds to the selection.
+Mouse in 3D: left button orbits (or drags the selected part), right button pans, the wheel zooms (out only until the model is a tenth of the window), Ctrl+click adds to the selection.
 
 ## Command line
 

@@ -938,10 +938,16 @@ impl Viewport {
             (self.camera.target, self.camera.mm_per_px) = (target, mm_per_px);
             return;
         }
-        let Some(s) = &self.scene else { return };
+        let (Some(s), Some(scale)) = (&self.scene, self.fit_scale(size)) else { return };
         self.camera.target = std::array::from_fn(|k| (s.lo[k] + s.hi[k]) / 2.0);
+        self.camera.mm_per_px = scale;
+    }
+
+    /// Scale (mm per pixel) at which the whole scene fits a window of `size` pixels.
+    fn fit_scale(&self, size: Vec2) -> Option<f32> {
+        let s = self.scene.as_ref()?;
         let diag = (0..3).map(|k| (s.hi[k] - s.lo[k]).powi(2)).sum::<f32>().sqrt().max(100.0);
-        self.camera.mm_per_px = diag / size.x.min(size.y).max(50.0) * 1.1;
+        Some(diag / size.x.min(size.y).max(50.0) * 1.1)
     }
 
     /// A window with a fixed view (for "4 windows"): angle in degrees, corner caption.
@@ -1270,7 +1276,10 @@ impl Viewport {
         if let Some(pos) = resp.hover_pos() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
-                let k = (-scroll * 0.002).exp();
+                // Zooming out stops when the model is a tenth of the "fit" size.
+                let max = self.fit_scale(rect.size()).map_or(f32::INFINITY, |f| f * 10.0);
+                let cur = self.camera.mm_per_px;
+                let k = (cur * (-scroll * 0.002).exp()).clamp(0.005, max.max(cur)) / cur;
                 let off = pos - rect.center();
                 // The point under the cursor stays put: pan by a fraction of the offset from the center.
                 self.camera.pan(-off * (1.0 - k));
