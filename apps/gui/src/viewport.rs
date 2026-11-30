@@ -4,7 +4,7 @@
 
 use dowel::design::{Guide, Kind, Part};
 use dowel::mesh::{self, Mesh};
-use eframe::egui::{self, Color32, Vec2};
+use eframe::egui::{self, Color32, Pos2, Vec2};
 use eframe::egui_wgpu::{self, wgpu};
 use wgpu::util::DeviceExt;
 
@@ -48,10 +48,112 @@ pub enum Click {
     Frame(Vec<usize>, bool),
     /// The guide line tool placed a line: axis and position, mm.
     GuideAdd(usize, f64),
+    /// The guide line tool caught a part edge: the line now follows the mouse.
+    GuideCatch(Placing),
+    /// The line in hand moved with the mouse: where it is now and where the mouse is along its axis, mm.
+    GuideAt(f64, f64),
     /// A guide line was dragged: its index and new position, mm.
     GuideSet(usize, f64),
     /// Right click with the guide line tool on — turn it off.
     GuideCancel,
+}
+
+/// A guide line being placed: caught on a part edge, it follows the mouse until a click.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placing {
+    pub axis: usize,
+    /// The edge it was caught on, mm.
+    pub edge: f64,
+    /// Offset typed on the keyboard, mm; a leading "-" puts it on the side of the edge away from the mouse.
+    pub typed: String,
+    /// Where the line is now, mm.
+    pub at: f64,
+    /// Where the mouse was along the axis last time it was over a view, mm (sets the side of a typed offset).
+    pub mouse: f64,
+}
+
+impl Placing {
+    /// The line with the mouse at `mouse` mm along the axis: the typed offset towards the mouse (away with "-"),
+    /// or `free` with nothing typed.
+    pub fn follow(&mut self, mouse: f64, free: f64) {
+        let away = self.typed.starts_with('-');
+        self.at = match self.typed.trim_start_matches('-').replace(',', ".").parse::<f64>() {
+            Ok(d) => self.edge + if (mouse >= self.edge) != away { d } else { -d },
+            Err(_) => free,
+        };
+    }
+
+    /// A character typed while placing: digits, one decimal point, a leading minus; false — not taken.
+    pub fn type_char(&mut self, c: char) -> bool {
+        let ok = c.is_ascii_digit() || (c == '-' && self.typed.is_empty()) || (matches!(c, '.' | ',') && !self.typed.contains(['.', ',']));
+        if ok {
+            self.typed.push(c);
+        }
+        ok
+    }
+}
+
+/// The four edges of a part rectangle `lo`..`hi` (mm along screen axes `axes`; `to` — mm to screen): axis, position, segment.
+pub fn rect_edges(axes: [usize; 2], lo: [f64; 2], hi: [f64; 2], to: impl Fn(f64, f64) -> Pos2) -> [(usize, f64, [Pos2; 2]); 4] {
+    [
+        (axes[0], lo[0], [to(lo[0], lo[1]), to(lo[0], hi[1])]),
+        (axes[0], hi[0], [to(hi[0], lo[1]), to(hi[0], hi[1])]),
+        (axes[1], lo[1], [to(lo[0], lo[1]), to(hi[0], lo[1])]),
+        (axes[1], hi[1], [to(lo[0], hi[1]), to(hi[0], hi[1])]),
+    ]
+}
+
+/// The guide line tool in a flat view (front view or 3D along an axis): with no line in hand a click on a part edge
+/// (`edges`, closer than 6 px) catches one; then it follows the mouse along its axis, or stands at the typed offset,
+/// until a click places it. `mm_at` — mm along an axis under a screen point, `line` — a line across the window,
+/// `snap` — a free position snapped to edges and lines.
+#[allow(clippy::too_many_arguments)]
+pub fn place_guide(
+    ui: &egui::Ui,
+    resp: &egui::Response,
+    rect: egui::Rect,
+    axes: [usize; 2],
+    placing: Option<&Placing>,
+    edges: impl FnOnce() -> Vec<(usize, f64, [Pos2; 2])>,
+    mm_at: impl Fn(usize, Pos2) -> f64,
+    line: impl Fn(usize, f64) -> [Pos2; 2],
+    snap: impl Fn(usize, f64) -> f64,
+) -> Click {
+    let Some(m) = ui.ctx().pointer_hover_pos().filter(|m| rect.contains(*m)) else { return Click::None };
+    let painter = ui.painter_at(rect);
+    let text = |s: String| painter.text(m + Vec2::new(12.0, 12.0), egui::Align2::LEFT_TOP, s, egui::FontId::proportional(13.0), GUIDE);
+    let name = |axis: usize| ["X", "Y", "Z"][axis];
+    match placing {
+        Some(p) if axes.contains(&p.axis) => {
+            let mut p = p.clone();
+            let mouse = mm_at(p.axis, m);
+            p.follow(mouse, snap(p.axis, mouse));
+            painter.extend(egui::Shape::dashed_line(&line(p.axis, p.edge), egui::Stroke::new(1.0, GUIDE.gamma_multiply(0.5)), 3.0, 3.0));
+            painter.line_segment(line(p.axis, p.at), egui::Stroke::new(1.5, GUIDE));
+            let typed = if p.typed.is_empty() { format!("  ({})", crate::i18n::t("or type a number")) } else { format!("  [{}▏]", p.typed) };
+            text(format!("{} {}  Δ {}{typed}", name(p.axis), crate::num(p.at), crate::num(p.at - p.edge)));
+            // The second click of a double click on the edge would place the line right there.
+            if resp.clicked() && !resp.double_clicked() { Click::GuideAdd(p.axis, p.at) } else { Click::GuideAt(p.at, mouse) }
+        }
+        // Caught along the depth of this view: it moves in another one.
+        Some(_) => Click::None,
+        None => {
+            let dist = |s: &[Pos2; 2]| egui::Rect::from_two_pos(s[0], s[1]).distance_to_pos(m);
+            let near = edges().iter().map(|e| (e, dist(&e.2))).filter(|(_, d)| *d < 6.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(e, _)| *e);
+            match near {
+                Some((axis, at, seg)) => {
+                    painter.extend(egui::Shape::dashed_line(&line(axis, at), egui::Stroke::new(1.0, GUIDE.gamma_multiply(0.5)), 3.0, 3.0));
+                    painter.line_segment(seg, egui::Stroke::new(3.0, GUIDE));
+                    text(format!("{} {}", name(axis), crate::num(at)));
+                    if resp.clicked() { Click::GuideCatch(Placing { axis, edge: at, typed: String::new(), at, mouse: at }) } else { Click::None }
+                }
+                None => {
+                    text(crate::i18n::t("click a part edge"));
+                    Click::None
+                }
+            }
+        }
+    }
 }
 
 /// Colour of guide lines (front view and 3D).
@@ -450,6 +552,8 @@ pub struct Viewport {
     pub fixed: Option<([f32; 3], f32)>,
     /// The guide line tool is on: in front, left and top views a click places a line.
     pub guiding: bool,
+    /// The guide line in hand (caught on a part edge).
+    pub placing: Option<Placing>,
     /// A guide line being dragged: its index and where it is now, mm.
     guide_drag: Option<(usize, f64)>,
 }
@@ -473,6 +577,7 @@ impl Default for Viewport {
             grid_axis: 1,
             fixed: None,
             guiding: false,
+            placing: None,
             guide_drag: None,
             label: None,
             textures: Vec::new(),
@@ -1186,6 +1291,7 @@ impl Viewport {
                 edges.chain(lines).map(|e| e - v).filter(|d| d.abs() < tol).min_by(|a, b| a.abs().total_cmp(&b.abs())).map_or(v.round(), |b| v + b)
             };
             if resp.drag_started_by(egui::PointerButton::Primary)
+                && self.placing.is_none()
                 && let Some(o) = ui.input(|i| i.pointer.press_origin())
                 && let Some((i, g)) = self.guides.iter().enumerate().filter(|(_, g)| axes.contains(&g.axis)).find(|(_, g)| {
                     let l = self.guide_line(rect, axes, g.axis, g.at);
@@ -1210,14 +1316,22 @@ impl Viewport {
                     }
                     None => self.guide_drag = None,
                 }
-            } else if let Some(m) = ui.ctx().pointer_hover_pos().filter(|m| rect.contains(*m)) {
-                // A vertical line under the cursor, with Shift — a horizontal one; a click places it.
-                let axis = axes[usize::from(ui.input(|i| i.modifiers.shift))];
-                let at = snap_line(axis, self.mm_at(rect, axes, axis, m), None);
-                ui.painter_at(rect).line_segment(self.guide_line(rect, axes, axis, at), egui::Stroke::new(1.5, GUIDE));
-                ui.painter().text(m + Vec2::new(12.0, 12.0), egui::Align2::LEFT_TOP, label(at, axis), egui::FontId::proportional(13.0), GUIDE);
-                if resp.clicked() {
-                    click = Click::GuideAdd(axis, at);
+            } else {
+                let at = |a: f64, b: f64| {
+                    let mut q: [f64; 3] = std::array::from_fn(|k| f64::from(self.camera.target[k]));
+                    (q[axes[0]], q[axes[1]]) = (a, b);
+                    rect.center() + self.to_screen(q)
+                };
+                let edges = || {
+                    parts
+                        .iter()
+                        .filter(|p| !skip(p))
+                        .flat_map(|p| rect_edges(axes, [p.origin[axes[0]], p.origin[axes[1]]], [p.origin[axes[0]] + p.size[axes[0]], p.origin[axes[1]] + p.size[axes[1]]], at))
+                        .collect()
+                };
+                let c = place_guide(ui, &resp, rect, axes, self.placing.as_ref(), edges, |axis, m| self.mm_at(rect, axes, axis, m), |axis, v| self.guide_line(rect, axes, axis, v), |axis, v| snap_line(axis, v, None));
+                if c != Click::None {
+                    click = c;
                 }
             }
         }
@@ -1652,6 +1766,25 @@ mod tests {
             }
         }
         assert!(!Viewport::default().flat());
+    }
+
+    /// A line caught on an edge at 720: a typed 50 goes towards the mouse, "-50" away from it, nothing typed — where the mouse is.
+    #[test]
+    fn guide_in_hand_takes_typed_offset() {
+        let mut p = Placing { axis: 1, edge: 720.0, typed: String::new(), at: 720.0, mouse: 720.0 };
+        p.follow(900.0, 901.0);
+        assert_eq!(p.at, 901.0);
+        for c in "5x0.5.-".chars() {
+            p.type_char(c);
+        }
+        assert_eq!(p.typed, "50.5");
+        p.follow(900.0, 901.0);
+        assert_eq!(p.at, 770.5);
+        p.follow(600.0, 601.0);
+        assert_eq!(p.at, 669.5);
+        p.typed = "-50".into();
+        p.follow(900.0, 901.0);
+        assert_eq!(p.at, 670.0);
     }
 
     /// Clicks on one spot go deeper and round; a click elsewhere or with a modifier starts again from the nearest.

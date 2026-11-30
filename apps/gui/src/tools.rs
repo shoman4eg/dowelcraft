@@ -137,7 +137,7 @@ impl App {
             if tool(ui, true, Icon::Ruler, "Ruler (M): click two points for each measurement — part corners and contour points snap; they stay until you leave (Esc or M)", self.ruler.is_some()).clicked() {
                 pick = Some(Pick::Ruler);
             }
-            if tool(ui, editable, Icon::Guides, "Guide lines (G): click in the front view or in 3D from the front, left or top — a vertical one, with Shift — a horizontal one; drag a line to move it; right click — done. Parts snap to them", self.guiding.is_some()).clicked() {
+            if tool(ui, editable, Icon::Guides, "Guide line (G): click a part edge in the front view or in 3D from the front, left or top, move the mouse or type the offset (-50 — to the other side), click or Enter places it; drag a line to move it; right click or Esc — cancel. Parts snap to them", self.guiding.is_some()).clicked() {
                 pick = Some(Pick::Guides);
             }
         });
@@ -191,6 +191,26 @@ impl App {
         // Placed in the front view, or right in 3D when it looks from the front, left or top.
         if self.guiding.is_some() {
             self.show_pane(if self.quad || self.viewport.flat() { Pane::Model } else { Pane::Front });
+        }
+    }
+
+    /// What the guide line tool did in a view: caught an edge, moved the line in hand, placed it (and the tool is
+    /// done — one line per G).
+    pub(crate) fn guide_click(&mut self, c: crate::viewport::Click) {
+        use crate::viewport::Click;
+        match c {
+            Click::GuideCatch(p) => self.guide_place = Some(p),
+            Click::GuideAt(at, mouse) => {
+                if let Some(p) = &mut self.guide_place {
+                    (p.at, p.mouse) = (at, mouse);
+                }
+            }
+            // Only with a line in hand: Enter and a click in one frame place it once.
+            Click::GuideAdd(axis, at) if self.guide_place.is_some() => {
+                self.exec("guide.add", json!({ "axis": (["x", "y", "z"][axis]), "at": at }));
+                (self.guiding, self.guide_place) = (None, None);
+            }
+            _ => {}
         }
     }
 

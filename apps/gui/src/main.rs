@@ -601,6 +601,8 @@ struct App {
     guiding: Option<GuideTool>,
     /// A guide line dragged in the front view: its index and where it is now, mm.
     guide_drag: Option<(usize, f64)>,
+    /// The guide line in hand: caught on a part edge, it follows the mouse until a click.
+    guide_place: Option<viewport::Placing>,
     /// Front view: where the last click was and how many times in a row (`viewport::cycle`).
     clicks: Option<(egui::Pos2, f64, usize)>,
 }
@@ -677,6 +679,7 @@ impl Default for App {
             ruler: None,
             guiding: None,
             guide_drag: None,
+            guide_place: None,
             clicks: None,
             open: (false, 0.0),
             open_cache: None,
@@ -921,6 +924,41 @@ impl eframe::App for App {
         self.serve_live();
         let ctx = ui.ctx().clone();
         self.top_bar(ui);
+        if self.guiding.is_none() {
+            self.guide_place = None;
+        }
+        // The guide line in hand takes the offset typed on the keyboard (before hotkeys: the digits are views);
+        // Enter places it.
+        if let Some(p) = &mut self.guide_place
+            && !ctx.text_edit_focused()
+        {
+            use egui::Key;
+            let mut enter = false;
+            ui.input_mut(|i| {
+                i.events.retain(|e| match e {
+                    egui::Event::Text(t) => t.chars().filter(|&c| p.type_char(c)).count() == 0,
+                    egui::Event::Key { key: Key::Backspace, pressed, .. } => {
+                        if *pressed {
+                            p.typed.pop();
+                        }
+                        false
+                    }
+                    egui::Event::Key { key: Key::Enter, pressed, .. } => {
+                        enter |= *pressed;
+                        false
+                    }
+                    egui::Event::Key { key, modifiers, .. } => !(modifiers.is_none() || modifiers.shift_only()) || !matches!(key, Key::Num0 | Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 | Key::Num5 | Key::Num6 | Key::Num7 | Key::Num8 | Key::Num9 | Key::Minus | Key::Period | Key::Comma),
+                    _ => true,
+                })
+            });
+            if enter {
+                // With the mouse off the views since typing, the typed offset applies to where it last was.
+                let free = p.at;
+                p.follow(p.mouse, free);
+                let (axis, at) = (p.axis, p.at);
+                self.guide_click(viewport::Click::GuideAdd(axis, at));
+            }
+        }
         // Esc leaves the tool, and with no tool active, clears the selection.
         if !ctx.text_edit_focused() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             if self.fill.is_some() || self.modify.is_some() || self.fastening || self.ruler.is_some() || self.guiding.is_some() {
@@ -1013,6 +1051,7 @@ impl eframe::App for App {
             v.ruler = self.ruler.clone();
             v.guides = guides.clone();
             v.guiding = self.guiding.is_some();
+            v.placing = self.guide_place.clone();
         }
         self.update_opening(&ctx);
         self.help_windows(&ctx);
@@ -2156,10 +2195,11 @@ impl App {
         if self.guiding.is_some() {
             // Right click turns the tool off (a line being dragged goes back).
             if resp.secondary_clicked() {
-                (self.guiding, self.guide_drag) = (None, None);
+                (self.guiding, self.guide_drag, self.guide_place) = (None, None, None);
                 return;
             }
             if resp.drag_started_by(egui::PointerButton::Primary)
+                && self.guide_place.is_none()
                 && let Some(o) = ui.input(|i| i.pointer.press_origin())
                 && let Some((i, g)) = all_guides.iter().enumerate().filter(|(_, g)| g.axis < 2).find(|(_, g)| if g.axis == 0 { (to(g.at, 0.0).x - o.x).abs() < 4.0 } else { (to(0.0, g.at).y - o.y).abs() < 4.0 })
             {
@@ -2181,15 +2221,9 @@ impl App {
                 }
                 return;
             }
-            if let Some(m) = ui.ctx().pointer_hover_pos().filter(|m| resp.rect.contains(*m)) {
-                let axis = usize::from(ui.input(|i| i.modifiers.shift));
-                let at = snap_line(axis, mm_of(m, axis), None);
-                painter.line_segment(guide_line(axis, at), Stroke::new(1.5, viewport::GUIDE));
-                painter.text(m + Vec2::new(12.0, 12.0), egui::Align2::LEFT_TOP, format!("{} {}", ["X", "Y"][axis], num(at)), egui::FontId::proportional(13.0), viewport::GUIDE);
-                if resp.clicked() {
-                    self.exec("guide.add", json!({ "axis": (["x", "y"][axis]), "at": at }));
-                }
-            }
+            let edges = || rects.iter().flat_map(|fr| viewport::rect_edges([0, 1], [fr.x, fr.y], [fr.x + fr.w, fr.y + fr.h], to)).collect();
+            let c = viewport::place_guide(ui, &resp, resp.rect, [0, 1], self.guide_place.as_ref(), edges, |axis, m| mm_of(m, axis), guide_line, |axis, v| snap_line(axis, v, None));
+            self.guide_click(c);
             return;
         }
         // "Into opening" mode: a ghost of the future panel under the cursor; a click places it.
@@ -2595,9 +2629,9 @@ impl App {
                         self.furniture_sel = Some(id);
                     }
                 }
-                viewport::Click::GuideAdd(axis, at) => self.exec("guide.add", json!({ "axis": (["x", "y", "z"][axis]), "at": at })),
+                c @ (viewport::Click::GuideAdd(..) | viewport::Click::GuideCatch(_) | viewport::Click::GuideAt(..)) => self.guide_click(c),
                 viewport::Click::GuideSet(i, at) => self.exec("guide.set", json!({ "index": i, "at": at })),
-                viewport::Click::GuideCancel => (self.guiding, self.guide_drag) = (None, None),
+                viewport::Click::GuideCancel => (self.guiding, self.guide_drag, self.guide_place) = (None, None, None),
                 viewport::Click::None => {}
             }
             if let Some(r) = resp {
