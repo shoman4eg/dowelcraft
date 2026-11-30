@@ -46,6 +46,12 @@ pub enum Click {
     Point([f64; 3]),
     /// Shift+drag drew a frame: parts that are entirely inside it; `true` — Ctrl was held at the start (add to the selection).
     Frame(Vec<usize>, bool),
+    /// The guide line tool placed a line: axis and position, mm.
+    GuideAdd(usize, f64),
+    /// A guide line was dragged: its index and new position, mm.
+    GuideSet(usize, f64),
+    /// Right click with the guide line tool on — turn it off.
+    GuideCancel,
 }
 
 /// Colour of guide lines (front view and 3D).
@@ -442,6 +448,10 @@ pub struct Viewport {
     grid_axis: usize,
     /// For screenshots: look-at point and scale (mm per pixel) used instead of fitting the scene.
     pub fixed: Option<([f32; 3], f32)>,
+    /// The guide line tool is on: in front, left and top views a click places a line.
+    pub guiding: bool,
+    /// A guide line being dragged: its index and where it is now, mm.
+    guide_drag: Option<(usize, f64)>,
 }
 
 impl Default for Viewport {
@@ -462,6 +472,8 @@ impl Default for Viewport {
             fitted: false,
             grid_axis: 1,
             fixed: None,
+            guiding: false,
+            guide_drag: None,
             label: None,
             textures: Vec::new(),
             textures_built: Vec::new(),
@@ -1013,6 +1025,27 @@ impl Viewport {
         Some([axis(r)?, axis(u)?])
     }
 
+    /// Whether the view looks straight along an axis (front, left, top): guide lines are drawn and placed there.
+    pub fn flat(&self) -> bool {
+        self.screen_axes().is_some()
+    }
+
+    /// A guide line across the whole window in a flat view with screen axes `axes`.
+    fn guide_line(&self, rect: egui::Rect, axes: [usize; 2], axis: usize, at: f64) -> [egui::Pos2; 2] {
+        let mut p: [f64; 3] = std::array::from_fn(|k| f64::from(self.camera.target[k]));
+        p[axis] = at;
+        let s = rect.center() + self.to_screen(p);
+        if axis == axes[0] { [egui::Pos2::new(s.x, rect.top()), egui::Pos2::new(s.x, rect.bottom())] } else { [egui::Pos2::new(rect.left(), s.y), egui::Pos2::new(rect.right(), s.y)] }
+    }
+
+    /// Millimetres along `axis` under screen point `m` in a flat view.
+    fn mm_at(&self, rect: egui::Rect, axes: [usize; 2], axis: usize, m: egui::Pos2) -> f64 {
+        let (_, r, u) = self.camera.basis();
+        let off = m - rect.center();
+        let d = if axis == axes[0] { off.x * r[axis].signum() } else { -off.y * u[axis].signum() };
+        f64::from(self.camera.target[axis]) + f64::from(d * self.camera.mm_per_px)
+    }
+
     /// Project point on screen: offset from the window center, egui points.
     /// The mesh vertex nearest to screen point `at` (relative to the view centre), closer than `px`.
     fn snap_vertex(&self, at: Vec2, px: f32) -> Option<[f64; 3]> {
@@ -1139,9 +1172,59 @@ impl Viewport {
         }
         // LMB — rotate, RMB — pan, wheel — zoom about the point under the cursor.
         let mut click = Click::None;
+        if !self.guiding {
+            self.guide_drag = None;
+        }
+        // The guide line tool in a flat view: the mouse places and drags lines instead of selecting and rotating.
+        let guide_axes = if self.guiding { self.screen_axes() } else { None };
+        if let Some(axes) = guide_axes {
+            let tol = 10.0 * f64::from(self.camera.mm_per_px);
+            // Snapped to part edges and the other guide lines closer than 10 px, whole mm.
+            let snap_line = |axis: usize, v: f64, other: Option<usize>| -> f64 {
+                let edges = parts.iter().filter(|p| !skip(p)).flat_map(|p| [p.origin[axis], p.origin[axis] + p.size[axis]]);
+                let lines = self.guides.iter().enumerate().filter(|(j, g)| Some(*j) != other && g.axis == axis).map(|(_, g)| g.at);
+                edges.chain(lines).map(|e| e - v).filter(|d| d.abs() < tol).min_by(|a, b| a.abs().total_cmp(&b.abs())).map_or(v.round(), |b| v + b)
+            };
+            if resp.drag_started_by(egui::PointerButton::Primary)
+                && let Some(o) = ui.input(|i| i.pointer.press_origin())
+                && let Some((i, g)) = self.guides.iter().enumerate().filter(|(_, g)| axes.contains(&g.axis)).find(|(_, g)| {
+                    let l = self.guide_line(rect, axes, g.axis, g.at);
+                    if g.axis == axes[0] { (l[0].x - o.x).abs() < 4.0 } else { (l[0].y - o.y).abs() < 4.0 }
+                })
+            {
+                self.guide_drag = Some((i, g.at));
+            }
+            let label = |at: f64, axis: usize| format!("{} {}", ["X", "Y", "Z"][axis], crate::num(at));
+            if let Some((i, _)) = self.guide_drag {
+                match self.guides.get(i).copied() {
+                    Some(g) => {
+                        let at = ui.input(|inp| inp.pointer.interact_pos()).map_or(g.at, |m| snap_line(g.axis, self.mm_at(rect, axes, g.axis, m), Some(i)));
+                        ui.painter().text(rect.left_top() + Vec2::new(8.0, 28.0), egui::Align2::LEFT_TOP, label(at, g.axis), egui::FontId::proportional(14.0), GUIDE);
+                        self.guide_drag = Some((i, at));
+                        if !resp.dragged() {
+                            self.guide_drag = None;
+                            if at != g.at {
+                                click = Click::GuideSet(i, at);
+                            }
+                        }
+                    }
+                    None => self.guide_drag = None,
+                }
+            } else if let Some(m) = ui.ctx().pointer_hover_pos().filter(|m| rect.contains(*m)) {
+                // A vertical line under the cursor, with Shift — a horizontal one; a click places it.
+                let axis = axes[usize::from(ui.input(|i| i.modifiers.shift))];
+                let at = snap_line(axis, self.mm_at(rect, axes, axis, m), None);
+                ui.painter_at(rect).line_segment(self.guide_line(rect, axes, axis, at), egui::Stroke::new(1.5, GUIDE));
+                ui.painter().text(m + Vec2::new(12.0, 12.0), egui::Align2::LEFT_TOP, label(at, axis), egui::FontId::proportional(13.0), GUIDE);
+                if resp.clicked() {
+                    click = Click::GuideAdd(axis, at);
+                }
+            }
+        }
         // The ruler: the part vertex nearest to the cursor (closer than 10 px) is the point.
         let snap = self.ruler.as_ref().and_then(|_| ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p))).and_then(|h| self.snap_vertex(h - rect.center(), 10.0));
-        if self.ruler.is_some() {
+        if guide_axes.is_some() {
+        } else if self.ruler.is_some() {
             if resp.clicked()
                 && let Some(p) = snap
             {
@@ -1160,7 +1243,10 @@ impl Viewport {
                 None => Click::Empty,
             };
         }
-        if resp.secondary_clicked()
+        if self.guiding && resp.secondary_clicked() {
+            self.guide_drag = None;
+            click = Click::GuideCancel;
+        } else if resp.secondary_clicked()
             && let Some(pos) = resp.interact_pointer_pos()
         {
             click = match self.pick(pos - rect.center()) {
@@ -1171,7 +1257,7 @@ impl Viewport {
         // Size handles, as in the front view: in unrotated windows, for a single selected rectangular panel.
         let sized = match (self.label, self.screen_axes(), selected) {
             // Not while measuring: a click on a handle would resize instead.
-            (Some(_), Some(axes), &[i]) if self.ruler.is_none() && parts[i].id != 0 && parts[i].panel.is_rect() => Some((i, axes)),
+            (Some(_), Some(axes), &[i]) if self.ruler.is_none() && guide_axes.is_none() && parts[i].id != 0 && parts[i].panel.is_rect() => Some((i, axes)),
             _ => None,
         };
         let mut markers = Vec::new();
@@ -1221,7 +1307,7 @@ impl Viewport {
             self.resize = None;
         }
         // Shift+drag — a selection frame: parts entirely inside it.
-        if self.resize.is_none() && resp.drag_started_by(egui::PointerButton::Primary) && ui.input(|i| i.modifiers.shift) {
+        if self.resize.is_none() && guide_axes.is_none() && resp.drag_started_by(egui::PointerButton::Primary) && ui.input(|i| i.modifiers.shift) {
             self.framing = ui.input(|i| i.pointer.press_origin().map(|o| (o, i.modifiers.command)));
         }
         if let Some((start, add)) = self.framing {
@@ -1245,6 +1331,7 @@ impl Viewport {
         // Drag started on a selected part — move it; on empty space or another part — rotate the view.
         if self.resize.is_none()
             && self.framing.is_none()
+            && guide_axes.is_none()
             && self.opening.is_none()
             && resp.drag_started_by(egui::PointerButton::Primary)
             && let Some(o) = ui.input(|i| i.pointer.press_origin())
@@ -1261,7 +1348,7 @@ impl Viewport {
                     click = Click::Move(mv);
                 }
             }
-        } else if self.resize.is_some() || self.framing.is_some() {
+        } else if self.resize.is_some() || self.framing.is_some() || (guide_axes.is_some() && resp.dragged_by(egui::PointerButton::Primary)) {
         } else if resp.dragged_by(egui::PointerButton::Primary) && self.label.is_some() {
             // "Front", "Left", "Top" windows (4 views) don't rotate: dragging pans the view.
             self.camera.pan(resp.drag_delta());
@@ -1419,20 +1506,13 @@ impl Viewport {
             let text = ["X", "Y", "Z"].iter().zip(mv).find(|(_, v)| *v != 0.0).map_or_else(|| crate::i18n::t("offset: 0"), |(a, v)| crate::i18n::t(format!("offset along {a}: {v} mm")));
             ui.painter().text(rect.left_top() + Vec2::new(10.0, 28.0), egui::Align2::LEFT_TOP, text, egui::FontId::proportional(15.0), Color32::from_rgb(0xf5, 0x9e, 0x3b));
         }
-        // Guide lines: the outline of each one's plane over the model (plus a margin), not when it faces the viewer.
-        let (f, _, _) = self.camera.basis();
-        let margin = 200.0f32;
-        for g in self.guides.iter().filter(|g| f[g.axis].abs() < 0.99) {
-            let (a, b) = ((g.axis + 1) % 3, (g.axis + 2) % 3);
-            let corner = |u: f32, v: f32| {
-                let mut p = [0.0f64; 3];
-                p[g.axis] = g.at;
-                p[a] = f64::from(if u < 0.5 { scene.lo[a] - margin } else { scene.hi[a] + margin });
-                p[b] = f64::from(if v < 0.5 { scene.lo[b] - margin } else { scene.hi[b] + margin });
-                rect.center() + self.to_screen(p)
-            };
-            let pts = [corner(0.0, 0.0), corner(1.0, 0.0), corner(1.0, 1.0), corner(0.0, 1.0), corner(0.0, 0.0)];
-            ui.painter_at(rect).extend(egui::Shape::dashed_line(&pts, egui::Stroke::new(1.0, GUIDE), 6.0, 4.0));
+        // Guide lines: dashed across the whole window in front, left and top views (in a turned view a plane is only clutter);
+        // the dragged one where the mouse has taken it.
+        if let Some(axes) = self.screen_axes() {
+            for (i, g) in self.guides.iter().enumerate().filter(|(_, g)| axes.contains(&g.axis)) {
+                let at = self.guide_drag.filter(|(j, _)| *j == i).map_or(g.at, |(_, at)| at);
+                ui.painter_at(rect).extend(egui::Shape::dashed_line(&self.guide_line(rect, axes, g.axis, at), egui::Stroke::new(1.0, GUIDE), 6.0, 4.0));
+            }
         }
         for (_, m) in &markers {
             let hr = egui::Rect::from_center_size(*m, Vec2::splat(9.0));
@@ -1556,6 +1636,23 @@ pub fn ruler_text(a: [f64; 3], b: [f64; 3]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// In the front, left and top views a guide line is drawn where a click on it reads back its own position;
+    /// a turned 3D view has none.
+    #[test]
+    fn guide_lines_in_flat_views() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::new(10.0, 20.0), Vec2::new(800.0, 600.0));
+        for (yaw, pitch) in [(0.0, 0.0), (90.0, 0.0), (0.0, 89.9)] {
+            let mut v = Viewport::with_view(yaw, pitch, "View");
+            v.camera.target = [500.0, 400.0, 300.0];
+            let axes = v.screen_axes().expect("a flat view");
+            for axis in axes {
+                let line = v.guide_line(rect, axes, axis, 650.0);
+                assert!((v.mm_at(rect, axes, axis, line[0]) - 650.0).abs() < 0.5, "view {yaw},{pitch} axis {axis}");
+            }
+        }
+        assert!(!Viewport::default().flat());
+    }
 
     /// Clicks on one spot go deeper and round; a click elsewhere or with a modifier starts again from the nearest.
     #[test]

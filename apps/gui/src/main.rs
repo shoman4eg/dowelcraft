@@ -1012,6 +1012,7 @@ impl eframe::App for App {
             v.grid = viewport::Grid { on: g.on, step: g.step, major: g.major };
             v.ruler = self.ruler.clone();
             v.guides = guides.clone();
+            v.guiding = self.guiding.is_some();
         }
         self.update_opening(&ctx);
         self.help_windows(&ctx);
@@ -2153,6 +2154,11 @@ impl App {
         // The guide tool: pressed within 4 px of a line — drag it; otherwise a vertical line under the cursor
         // (Shift — horizontal), a click places it.
         if self.guiding.is_some() {
+            // Right click turns the tool off (a line being dragged goes back).
+            if resp.secondary_clicked() {
+                (self.guiding, self.guide_drag) = (None, None);
+                return;
+            }
             if resp.drag_started_by(egui::PointerButton::Primary)
                 && let Some(o) = ui.input(|i| i.pointer.press_origin())
                 && let Some((i, g)) = all_guides.iter().enumerate().filter(|(_, g)| g.axis < 2).find(|(_, g)| if g.axis == 0 { (to(g.at, 0.0).x - o.x).abs() < 4.0 } else { (to(0.0, g.at).y - o.y).abs() < 4.0 })
@@ -2540,7 +2546,11 @@ impl App {
             clicks.push(self.viewport.show(ui, frame, parts, self.revision, &selected, skip));
         }
         let mut act = None;
-        for (c, resp) in clicks {
+        for (c, mut resp) in clicks {
+            // The right click that turned the guide tool off doesn't open the menu as well.
+            if matches!(c, viewport::Click::GuideCancel) {
+                resp = None;
+            }
             match c {
                 viewport::Click::Part(i) => self.select(Some(i)),
                 viewport::Click::Empty => self.select(None),
@@ -2585,6 +2595,9 @@ impl App {
                         self.furniture_sel = Some(id);
                     }
                 }
+                viewport::Click::GuideAdd(axis, at) => self.exec("guide.add", json!({ "axis": (["x", "y", "z"][axis]), "at": at })),
+                viewport::Click::GuideSet(i, at) => self.exec("guide.set", json!({ "index": i, "at": at })),
+                viewport::Click::GuideCancel => (self.guiding, self.guide_drag) = (None, None),
                 viewport::Click::None => {}
             }
             if let Some(r) = resp {

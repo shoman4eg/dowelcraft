@@ -137,7 +137,7 @@ impl App {
             if tool(ui, true, Icon::Ruler, "Ruler (M): click two points for each measurement — part corners and contour points snap; they stay until you leave (Esc or M)", self.ruler.is_some()).clicked() {
                 pick = Some(Pick::Ruler);
             }
-            if tool(ui, editable, Icon::Guides, "Guide lines (G): click in the front view — a vertical one, with Shift — a horizontal one; drag a line to move it. Parts snap to them", self.guiding.is_some()).clicked() {
+            if tool(ui, editable, Icon::Guides, "Guide lines (G): click in the front view or in 3D from the front, left or top — a vertical one, with Shift — a horizontal one; drag a line to move it; right click — done. Parts snap to them", self.guiding.is_some()).clicked() {
                 pick = Some(Pick::Guides);
             }
         });
@@ -188,8 +188,9 @@ impl App {
     pub(crate) fn toggle_guides(&mut self) {
         (self.fill, self.modify, self.fastening, self.ruler) = (None, None, false, None);
         self.guiding = if self.guiding.is_some() || self.session.is_none() { None } else { Some(crate::GuideTool::default()) };
+        // Placed in the front view, or right in 3D when it looks from the front, left or top.
         if self.guiding.is_some() {
-            self.show_pane(Pane::Front);
+            self.show_pane(if self.quad || self.viewport.flat() { Pane::Model } else { Pane::Front });
         }
     }
 

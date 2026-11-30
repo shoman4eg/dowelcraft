@@ -853,7 +853,7 @@ remove every guide line	убрать все направляющие
 guide: {}	направляющая: {}
 no guide {}	нет направляющей {}
 axis must be x, y or z, not “{}”	ось должна быть x, y или z, а не «{}»
-Guide lines (G): click in the front view — a vertical one, with Shift — a horizontal one; drag a line to move it. Parts snap to them	Направляющие (G): щелчок на виде спереди — вертикальная, с Shift — горизонтальная; линию можно перетащить. Детали к ним прилипают
+Guide lines (G): click in the front view or in 3D from the front, left or top — a vertical one, with Shift — a horizontal one; drag a line to move it; right click — done. Parts snap to them	Направляющие (G): щелчок на виде спереди или в 3D при виде спереди, слева, сверху — вертикальная, с Shift — горизонтальная; линию можно перетащить; правая кнопка — закончить. Детали к ним прилипают
 Guide lines	Направляющие
 Guides	Направляющие
 Add	Добавить
