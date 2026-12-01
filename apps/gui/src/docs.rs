@@ -115,8 +115,6 @@ impl App {
     }
 
     pub(crate) fn after_switch(&mut self) {
-        self.drag = None;
-        self.handle = None;
         self.problems = None;
         self.error = None;
         self.fill = None;
@@ -327,7 +325,7 @@ mod window_tests {
         let mut app = App::default();
         let mut frame = eframe::Frame::_new_kittest();
         let key = |k| egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
-        for (k, pane) in [(egui::Key::Num3, crate::Pane::Parts), (egui::Key::Num4, crate::Pane::Cut), (egui::Key::Num2, crate::Pane::Front), (egui::Key::Num1, crate::Pane::Model)] {
+        for (k, pane) in [(egui::Key::Num3, crate::Pane::Parts), (egui::Key::Num4, crate::Pane::Cut), (egui::Key::Num1, crate::Pane::Model)] {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), events: vec![key(k)], ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut frame));
             out.textures_delta.clear();

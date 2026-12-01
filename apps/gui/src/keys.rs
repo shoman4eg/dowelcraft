@@ -19,7 +19,6 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("cam.iso", "Camera: axonometric", "4"),
     ("cam.fit", "Zoom to fit", "5"),
     ("view.3d", "Tab: 3D", "Ctrl+1"),
-    ("view.front", "Tab: front", "Ctrl+2"),
     ("view.parts", "Tab: parts", "Ctrl+3"),
     ("view.cut", "Tab: cutting", "Ctrl+4"),
     ("mode.solid", "Display: hidden lines removed", "Alt+1"),

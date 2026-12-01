@@ -54,8 +54,10 @@ pub enum Click {
     GuideAt(f64, f64),
     /// A guide line was dragged: its index and new position, mm.
     GuideSet(usize, f64),
-    /// Right click with the guide line tool on — turn it off.
-    GuideCancel,
+    /// Right click with the guide line or "into opening" tool on — turn it off.
+    ToolCancel,
+    /// The "into opening" tool clicked in the front view: the point in the opening, mm along X and Y.
+    Fill([f64; 2]),
 }
 
 /// A guide line being placed: caught on a part edge, it follows the mouse until a click.
@@ -154,6 +156,15 @@ pub fn place_guide(
             }
         }
     }
+}
+
+/// The "into opening" tool as the 3D front view shows it: what goes in and how thick it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FillGhost {
+    /// horizontal | vertical | front | door | drawers.
+    pub plane: &'static str,
+    pub thickness: f64,
+    pub gaps: [f64; 4],
 }
 
 /// Colour of guide lines (front view and 3D).
@@ -554,6 +565,10 @@ pub struct Viewport {
     pub guiding: bool,
     /// The guide line in hand (caught on a part edge).
     pub placing: Option<Placing>,
+    /// The "into opening" tool is on: in the front view a ghost of the panel follows the mouse, a click places it.
+    pub fill: Option<FillGhost>,
+    /// Overall boxes of cabinets (lo, hi), mm: their width and height are written in the front view.
+    pub dims: Vec<([f64; 3], [f64; 3])>,
     /// A guide line being dragged: its index and where it is now, mm.
     guide_drag: Option<(usize, f64)>,
 }
@@ -578,6 +593,8 @@ impl Default for Viewport {
             fixed: None,
             guiding: false,
             placing: None,
+            fill: None,
+            dims: Vec::new(),
             guide_drag: None,
             label: None,
             textures: Vec::new(),
@@ -1135,6 +1152,47 @@ impl Viewport {
         self.screen_axes().is_some()
     }
 
+    /// Whether the view looks from the front (the "into opening" tool works there).
+    pub fn front(&self) -> bool {
+        self.screen_axes() == Some([0, 1])
+    }
+
+    /// Screen point of a front-view point (`x`, `y` mm) in a window `rect`.
+    fn front_pos(&self, rect: egui::Rect, x: f64, y: f64) -> Pos2 {
+        rect.center() + self.to_screen([x, y, f64::from(self.camera.target[2])])
+    }
+
+    /// The "into opening" tool under the mouse at `m` in the front view: a ghost of what goes in, or a hint;
+    /// a click gives the point in the opening.
+    fn fill_ghost(&self, ui: &egui::Ui, resp: &egui::Response, rect: egui::Rect, parts: &[Part], m: Pos2) -> Click {
+        let Some(t) = &self.fill else { return Click::None };
+        let painter = ui.painter_at(rect);
+        let at = [self.mm_at(rect, [0, 1], 0, m).round(), self.mm_at(rect, [0, 1], 1, m).round()];
+        let ink = Color32::from_rgb(230, 140, 40);
+        if matches!(t.plane, "door" | "drawers") {
+            let hint = if t.plane == "door" { "click — a door in this opening" } else { "click — drawers in this opening" };
+            painter.text(m + Vec2::new(12.0, 12.0), egui::Align2::LEFT_TOP, crate::i18n::t(hint), egui::FontId::proportional(12.0), ink);
+        } else if let Ok(pl) = serde_json::from_value::<dowel::design::Plane>(serde_json::json!(t.plane)) {
+            match dowel::design::fill::fill(parts, pl, at, t.thickness, t.gaps) {
+                Ok(f) => {
+                    let (w, h) = match pl {
+                        dowel::design::Plane::Horizontal => (f.size[0], t.thickness),
+                        dowel::design::Plane::Vertical => (t.thickness, f.size[1]),
+                        dowel::design::Plane::Front => (f.size[0], f.size[1]),
+                    };
+                    let r = egui::Rect::from_two_pos(self.front_pos(rect, f.position[0], f.position[1]), self.front_pos(rect, f.position[0] + w, f.position[1] + h));
+                    painter.rect(r, 0.0, Color32::from_rgba_unmultiplied(255, 170, 70, 90), egui::Stroke::new(1.5, Color32::from_rgb(220, 110, 0)), egui::StrokeKind::Inside);
+                    painter.text(r.center_top() - Vec2::new(0.0, 4.0), egui::Align2::CENTER_BOTTOM, format!("{} × {}", crate::num(f.size[0]), crate::num(f.size[1])), egui::FontId::proportional(13.0), ink);
+                }
+                Err(e) => {
+                    painter.text(m + Vec2::new(12.0, 12.0), egui::Align2::LEFT_TOP, e, egui::FontId::proportional(12.0), Color32::from_rgb(220, 60, 60));
+                    return Click::None;
+                }
+            }
+        }
+        if resp.clicked() { Click::Fill(at) } else { Click::None }
+    }
+
     /// A guide line across the whole window in a flat view with screen axes `axes`.
     fn guide_line(&self, rect: egui::Rect, axes: [usize; 2], axis: usize, at: f64) -> [egui::Pos2; 2] {
         let mut p: [f64; 3] = std::array::from_fn(|k| f64::from(self.camera.target[k]));
@@ -1282,6 +1340,10 @@ impl Viewport {
         }
         // The guide line tool in a flat view: the mouse places and drags lines instead of selecting and rotating.
         let guide_axes = if self.guiding { self.screen_axes() } else { None };
+        // The "into opening" tool works in the front view; there the mouse belongs to it.
+        let front = self.screen_axes() == Some([0, 1]);
+        let filling = self.fill.is_some() && front;
+        let busy = guide_axes.is_some() || filling;
         if let Some(axes) = guide_axes {
             let tol = 10.0 * f64::from(self.camera.mm_per_px);
             // Snapped to part edges and the other guide lines closer than 10 px, whole mm.
@@ -1337,7 +1399,9 @@ impl Viewport {
         }
         // The ruler: the part vertex nearest to the cursor (closer than 10 px) is the point.
         let snap = self.ruler.as_ref().and_then(|_| ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p))).and_then(|h| self.snap_vertex(h - rect.center(), 10.0));
-        if guide_axes.is_some() {
+        if filling && resp.hovered() && let Some(m) = ui.ctx().pointer_hover_pos() {
+            click = self.fill_ghost(ui, &resp, rect, parts, m);
+        } else if busy {
         } else if self.ruler.is_some() {
             if resp.clicked()
                 && let Some(p) = snap
@@ -1357,9 +1421,9 @@ impl Viewport {
                 None => Click::Empty,
             };
         }
-        if self.guiding && resp.secondary_clicked() {
+        if (self.guiding || filling) && resp.secondary_clicked() {
             self.guide_drag = None;
-            click = Click::GuideCancel;
+            click = Click::ToolCancel;
         } else if resp.secondary_clicked()
             && let Some(pos) = resp.interact_pointer_pos()
         {
@@ -1371,7 +1435,7 @@ impl Viewport {
         // Size handles, as in the front view: in unrotated windows, for a single selected rectangular panel.
         let sized = match (self.label, self.screen_axes(), selected) {
             // Not while measuring: a click on a handle would resize instead.
-            (Some(_), Some(axes), &[i]) if self.ruler.is_none() && guide_axes.is_none() && parts[i].id != 0 && parts[i].panel.is_rect() => Some((i, axes)),
+            (_, Some(axes), &[i]) if self.ruler.is_none() && !busy && parts[i].id != 0 && parts[i].panel.is_rect() => Some((i, axes)),
             _ => None,
         };
         let mut markers = Vec::new();
@@ -1421,7 +1485,7 @@ impl Viewport {
             self.resize = None;
         }
         // Shift+drag — a selection frame: parts entirely inside it.
-        if self.resize.is_none() && guide_axes.is_none() && resp.drag_started_by(egui::PointerButton::Primary) && ui.input(|i| i.modifiers.shift) {
+        if self.resize.is_none() && !busy && resp.drag_started_by(egui::PointerButton::Primary) && ui.input(|i| i.modifiers.shift) {
             self.framing = ui.input(|i| i.pointer.press_origin().map(|o| (o, i.modifiers.command)));
         }
         if let Some((start, add)) = self.framing {
@@ -1445,7 +1509,7 @@ impl Viewport {
         // Drag started on a selected part — move it; on empty space or another part — rotate the view.
         if self.resize.is_none()
             && self.framing.is_none()
-            && guide_axes.is_none()
+            && !busy
             && self.opening.is_none()
             && resp.drag_started_by(egui::PointerButton::Primary)
             && let Some(o) = ui.input(|i| i.pointer.press_origin())
@@ -1462,7 +1526,7 @@ impl Viewport {
                     click = Click::Move(mv);
                 }
             }
-        } else if self.resize.is_some() || self.framing.is_some() || (guide_axes.is_some() && resp.dragged_by(egui::PointerButton::Primary)) {
+        } else if self.resize.is_some() || self.framing.is_some() || (busy && resp.dragged_by(egui::PointerButton::Primary)) {
         } else if resp.dragged_by(egui::PointerButton::Primary) && self.label.is_some() {
             // "Front", "Left", "Top" windows (4 views) don't rotate: dragging pans the view.
             self.camera.pan(resp.drag_delta());
@@ -1619,6 +1683,16 @@ impl Viewport {
             let mv = self.drag_offset();
             let text = ["X", "Y", "Z"].iter().zip(mv).find(|(_, v)| *v != 0.0).map_or_else(|| crate::i18n::t("offset: 0"), |(a, v)| crate::i18n::t(format!("offset along {a}: {v} mm")));
             ui.painter().text(rect.left_top() + Vec2::new(10.0, 28.0), egui::Align2::LEFT_TOP, text, egui::FontId::proportional(15.0), Color32::from_rgb(0xf5, 0x9e, 0x3b));
+        }
+        // Overall width and height of each cabinet, in the front view.
+        if front {
+            let ink = Color32::from_rgb(0xdd, 0xe2, 0xea);
+            for (lo, hi) in &self.dims {
+                let (x0, x1, y0, y1) = (lo[0], hi[0], lo[1], hi[1]);
+                let font = egui::FontId::proportional(13.0);
+                ui.painter_at(rect).text(self.front_pos(rect, (x0 + x1) / 2.0, y0) + Vec2::new(0.0, 14.0), egui::Align2::CENTER_CENTER, crate::num(x1 - x0), font.clone(), ink);
+                ui.painter_at(rect).text(self.front_pos(rect, x0, (y0 + y1) / 2.0) - Vec2::new(18.0, 0.0), egui::Align2::CENTER_CENTER, crate::num(y1 - y0), font, ink);
+            }
         }
         // Guide lines: dashed across the whole window in front, left and top views (in a turned view a plane is only clutter);
         // the dragged one where the mouse has taken it.

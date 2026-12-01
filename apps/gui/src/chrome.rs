@@ -165,7 +165,7 @@ impl App {
                 }
             });
             ui.menu_button(crate::i18n::t("View"), |ui| {
-                for (label, pane) in [("3D", Pane::Model), ("Front view", Pane::Front), ("Parts", Pane::Parts), ("Cutting", Pane::Cut)] {
+                for (label, pane) in [("3D", Pane::Model), ("Parts", Pane::Parts), ("Cutting", Pane::Cut)] {
                     if ui.button(crate::i18n::t(label)).clicked() {
                         self.start = false;
                         self.show_pane(pane);

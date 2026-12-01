@@ -77,15 +77,15 @@ The macOS archive also has `Dowel Craft.app`.
 ### Design
 - **Cabinet templates:** floor cabinet, wall cabinet, L-shaped corner unit, countertop. The cabinet buttons open a “New cabinet” window: sizes, plinth (none, board, legs), doors, evenly spaced shelves, materials. Change the width later and every part is recalculated.
 - **Cabinet options:** size, plinth (a board or adjustable legs), back panel (nailed on or in grooves: the sides, bottom and top get a groove 1 mm wider than the back panel, 8 mm deep, 16 mm from the back edge; width, depth and offset are adjustable), partitions, shelves per section, doors, drawers (front heights bottom to top, or “auto” — sharing the free height equally), carcass and front materials, edge banding.
-- **Fill an opening with the mouse:** shelf, partition, door, drawers — click inside an opening in the front view and the part fits between its neighbours. Offsets are adjustable. A second door cannot be placed into an occupied opening.
+- **Fill an opening with the mouse:** shelf, partition, door, drawers — click inside an opening in 3D (it turns to look from the front) and the part fits between its neighbours. Offsets are adjustable. A second door cannot be placed into an occupied opening.
 - **Free panels** in three planes: move, rotate, array copy, mirror, resize with handles. Contour: fillets, chamfers, cut-outs, grooves along an edge.
 - **Grooves** show on part drawings (with width × depth), in “Panels for production” and are kept in `.b3d` export; BAZIS-Raskroy XML does not get them yet.
 - **Explode a template** — the cabinet becomes a set of panels you can edit one by one.
 - **Groups (blocks):** group the selection, move and copy it as a whole.
 - **Open doors and drawers** in 3D: doors swing, drawers slide out; parts that hit something turn red.
 - **Drilling in 3D:** holes are red cylinders of their diameter and depth; legs are a plate, a post and a foot.
-- **Ruler:** measure between part corners and contour points in 3D, “4 windows” and the front view.
-- **Guide lines:** helper lines along X, Y or Z. Press G, click a part edge (front view, or 3D from the front, left or top), move the mouse or type the offset (`-50` for the other side) and click; drag a line to move it; right click cancels. The “Guide lines” panel lists them: add by number, hide or show (eye), edit, remove. They are drawn across the whole window. Right click on a part adds one at its edge. Dragged parts, size handles and the ruler snap to them. They are saved in the project.
+- **Ruler:** measure between part corners and contour points in 3D and “4 windows”.
+- **Guide lines:** helper lines along X, Y or Z. Press G, click a part edge (in 3D from the front, left or top), move the mouse or type the offset (`-50` for the other side) and click; drag a line to move it; right click cancels. The “Guide lines” panel lists them: add by number, hide or show (eye), edit, remove. They are drawn across the whole window. Right click on a part adds one at its edge. Dragged parts, size handles and the ruler snap to them. They are saved in the project.
 - **Selection:** click (click the same spot again to take the part behind it), Ctrl+click, a Shift+drag frame, “Select the same material”; **mass replacement** of a material or edge banding in the whole project or in the selection.
 - **Formulas in fields:** `600-4`, `(W-T)/2` (W, H, D, P, T — cabinet width, height, depth, plinth, thickness).
 - **Undo and redo** for every change; an invalid change (a shelf above the cabinet, etc.) is rejected and the reason is shown at the bottom of the window.
@@ -101,10 +101,10 @@ The macOS archive also has `Dowel Craft.app`.
 ### Viewing
 - **3D** with orbit, pan and zoom; display modes: solid, hidden lines thin, wireframe, transparent (x-ray), textured.
 - **“4 windows”:** front, left, top and 3D at once; any window can be maximized.
-- **Front view** for placing and dragging parts, snapping to neighbours.
+- **Front, left and top views** right in 3D (keys 1–3, or “4 windows”): a selected panel gets size handles, the cabinets' width and height are written in the front view.
 - **Material textures:** an image library with search, Baltlaminat decor lookup by article number, adjustable texture tile size.
 - **Model structure:** the product tree, hiding parts and groups.
-- **Grid** in 3D and the front view, with an adjustable step.
+- **Grid** in 3D, with an adjustable step.
 
 ### Output
 - **Parts:** a table with cut sizes, material and edge banding.
@@ -137,7 +137,7 @@ The macOS archive also has `Dowel Craft.app`.
 |---|---|
 | ![Turning the 3D view](docs/images/rotate.gif) **3D** with Baltlaminat decor textures: drag to turn | ![Display modes](docs/images/views.gif) **Display modes:** textures, solid, hidden lines, wireframe, X-ray, 4 windows |
 | ![X-ray](docs/images/xray.png) **X-ray:** shelves, fasteners and part axes are visible | ![4 windows](docs/images/quad.png) **4 windows:** front, left, top and 3D |
-| ![Wireframe](docs/images/wire.png) **Wireframe** | ![Front view](docs/images/front.png) **Front view:** placing shelves, doors and drawers |
+| ![Wireframe](docs/images/wire.png) **Wireframe** | ![Front view](docs/images/front.png) **3D from the front:** placing shelves, doors and drawers |
 | ![Parts](docs/images/parts.png) **Parts:** cut sizes, material, edge banding | ![Cutting](docs/images/cut.png) **Sheet cutting** with usable offcuts |
 
 ## The window
@@ -162,7 +162,7 @@ Defaults (change them in “Edit → Settings…”):
 |---|---|
 | 1, 2, 3, 4 | 3D camera: front, left, top, axonometric |
 | 5 | zoom to fit |
-| Ctrl+1…4 | tab: 3D, front, parts, cutting |
+| Ctrl+1, 3, 4 | tab: 3D, parts, cutting |
 | Alt+1…5 | 3D display: solid, hidden thin, wireframe, transparent, textured |
 | Ctrl+S | save |
 | Ctrl+Z / Ctrl+Y | undo / redo |

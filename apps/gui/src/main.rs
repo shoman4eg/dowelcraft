@@ -30,7 +30,7 @@ use dowel::design::{self, Part, Project, Session};
 use dowel::job::{self, Job, MaterialCut};
 use dowel::nest::Params;
 use dowel::panel::{self, Side};
-use eframe::egui::{self, Color32, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use eframe::egui::{self, Color32, Rect, Stroke, StrokeKind, Vec2};
 use dowel::i18n::bazis;
 use serde_json::{Value, json};
 
@@ -79,7 +79,6 @@ fn main() -> eframe::Result {
     let pane = match tab.as_deref() {
         Some("parts") => Pane::Parts,
         Some("cut") => Pane::Cut,
-        Some("front") => Pane::Front,
         Some("library") => Pane::Library,
         Some("project") => Pane::Project,
         _ => Pane::Model,
@@ -158,7 +157,6 @@ fn main() -> eframe::Result {
 enum Pane {
     Tools,
     Model,
-    Front,
     Parts,
     Cut,
     Structure,
@@ -173,7 +171,6 @@ impl Pane {
         match self {
             Pane::Tools => "Tools",
             Pane::Model => "3D",
-            Pane::Front => "Front view",
             Pane::Parts => "Parts",
             Pane::Cut => "Cutting",
             Pane::Structure => "Model structure",
@@ -503,14 +500,8 @@ struct App {
     layout: Layout<Pane>,
     /// Selected parts; the last one is the primary (its properties are shown).
     selection: Vec<Sel>,
-    /// Shift+drag selection frame in the front view: where it started and whether Ctrl was held then.
-    framing: Option<(Pos2, bool)>,
     /// Parameters of actions on the selection: move/copy (dx, dy, dz), axis, angle, number of copies.
     actions: ([f64; 3], char, f64, u32),
-    /// Dragging in the front view: offset in mm.
-    drag: Option<[f64; 2]>,
-    /// Resize handle in the front view: (which edge X: −1/0/1, Y: −1/0/1) and offset in mm.
-    handle: Option<([i8; 2], [f64; 2])>,
     /// Ctrl is held (this frame): a click adds to the selection.
     ctx_ctrl: bool,
     params: Params,
@@ -610,8 +601,6 @@ struct App {
     guide_clear_ask: bool,
     /// The "New cabinet" window is open.
     new_cabinet: Option<tools::NewCabinet>,
-    /// Front view: where the last click was and how many times in a row (`viewport::cycle`).
-    clicks: Option<(egui::Pos2, f64, usize)>,
 }
 
 /// The guide line tool: a click in the front view places one; the form adds one by number.
@@ -632,10 +621,7 @@ impl Default for App {
             path: None,
             layout: default_layout(),
             selection: Vec::new(),
-            framing: None,
             actions: ([0.0; 3], 'x', 90.0, 1),
-            drag: None,
-            handle: None,
             ctx_ctrl: false,
             params: Params { sheet: (2800.0, 2070.0), kerf: 4.0, trim: 10.0 },
             cuts: Vec::new(),
@@ -690,7 +676,6 @@ impl Default for App {
             guide_form: GuideTool::default(),
             guide_clear_ask: false,
             new_cabinet: None,
-            clicks: None,
             open: (false, 0.0),
             open_cache: None,
             views: [viewport::Viewport::with_view(0.0, 0.0, "Front"), viewport::Viewport::with_view(90.0, 0.0, "Left"), viewport::Viewport::with_view(0.0, 89.9, "Top")],
@@ -788,7 +773,7 @@ impl App {
 
     /// Make a tab visible (active in its group).
     fn show_pane(&mut self, pane: Pane) {
-        if matches!(pane, Pane::Model | Pane::Front | Pane::Parts | Pane::Cut) {
+        if matches!(pane, Pane::Model | Pane::Parts | Pane::Cut) {
             self.view = pane;
         } else {
             let _ = self.layout.apply(Action::Activate { panel: pane });
@@ -1035,8 +1020,7 @@ impl eframe::App for App {
             let out = DockArea::new(egui::Id::new("dock")).show(ui, &layout, &style, |p| i18n::t(p.label()), permissions, |ui, pane| match pane {
                 Pane::Tools => side(ui, "tools", |ui| self.tools_panel(ui)),
                 // Canvas: the view chosen in the top bar.
-                Pane::Model | Pane::Front | Pane::Parts | Pane::Cut => match self.view {
-                    Pane::Front => self.front_view(ui),
+                Pane::Model | Pane::Parts | Pane::Cut => match self.view {
                     Pane::Parts => egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| self.parts_table(ui)).inner,
                     Pane::Cut => egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| self.cut_view(ui)).inner,
                     _ => self.iso_view(ui, frame),
@@ -1057,12 +1041,20 @@ impl eframe::App for App {
         // Grid settings go to all model views.
         let g = self.settings.grid;
         let guides = self.session.as_ref().map(|s| s.project.guides.clone()).unwrap_or_default();
+        let fill = self.fill.as_ref().map(|t| viewport::FillGhost {
+            plane: t.plane,
+            thickness: self.session.as_ref().and_then(|s| s.project.material(&t.material).ok()).map_or(16.0, |m| m.thickness),
+            gaps: t.gaps,
+        });
+        let dims: Vec<([f64; 3], [f64; 3])> = self.session.as_ref().map_or(Vec::new(), |s| s.project.cabinets.iter().map(|c| (c.position, [c.position[0] + c.width, c.position[1] + c.height, c.position[2] + c.depth])).collect());
         for v in std::iter::once(&mut self.viewport).chain(self.views.iter_mut()) {
             v.grid = viewport::Grid { on: g.on, step: g.step, major: g.major };
             v.ruler = self.ruler.clone();
             v.guides = guides.clone();
             v.guiding = self.guiding.is_some();
             v.placing = self.guide_place.clone();
+            v.fill = fill.clone();
+            v.dims = dims.clone();
         }
         self.update_opening(&ctx);
         self.help_windows(&ctx);
@@ -1121,7 +1113,6 @@ impl App {
                 // Canvas view: like tabs, but in the icon bar.
                 for (pane, icon, text, tip) in [
                     (Pane::Model, Icon::ViewIso, "3D", "Model in 3D (Ctrl+1); the view bar has “4 windows”: front, left, top and 3D"),
-                    (Pane::Front, Icon::ViewFront, "Front", "Front view (Ctrl+2): put shelves, doors and drawers into an opening, drag with the mouse"),
                     (Pane::Parts, Icon::Table, "Parts", "Parts table (Ctrl+3): sizes, material, edge banding"),
                     (Pane::Cut, Icon::CutSheet, "Cutting", "Sheet cutting maps (Ctrl+4)"),
                 ] {
@@ -1168,11 +1159,10 @@ impl App {
                 self.settings.grid.on = !self.settings.grid.on;
                 self.settings.save();
             }
-            "view.3d" | "view.front" | "view.parts" | "view.cut" => {
+            "view.3d" | "view.parts" | "view.cut" => {
                 self.start = false;
                 self.view = match id {
                     "view.3d" => Pane::Model,
-                    "view.front" => Pane::Front,
                     "view.parts" => Pane::Parts,
                     _ => Pane::Cut,
                 };
@@ -2103,379 +2093,20 @@ impl App {
     }
 
     /// The "into opening" mode panel: toggle, plane, material, gaps.
-    fn front_view(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            self.doors_toggle(ui);
-            self.open_toggle(ui);
-        });
-        let parts = match &self.parts {
-            Ok(p) => p.clone(),
-            Err(e) => {
-                ui.colored_label(Color32::RED, e);
-                return;
+    /// The "into opening" tool clicked at `at` (mm in the front view): a shelf, partition or front panel, a door or drawers.
+    fn fill_at(&mut self, at: [f64; 2]) {
+        let Some(t) = &self.fill else { return };
+        let (cmd, args) = match t.plane {
+            "door" => ("door.add", json!({ "at": at, "material": t.material, "mount": t.mount, "double": t.double })),
+            "drawers" => {
+                // "auto" (in either language) or 0 — an auto front.
+                let auto = crate::i18n::t("auto").to_lowercase();
+                let heights: Vec<f64> = t.heights.split_whitespace().filter_map(|v| if v.to_lowercase() == "auto" || v.to_lowercase() == auto { Some(0.0) } else { v.replace(',', ".").parse().ok() }).collect();
+                ("drawers.add", json!({ "at": at, "material": t.material, "mount": t.mount, "heights": heights }))
             }
+            plane => ("panel.fill", json!({ "material": t.material, "plane": plane, "at": at, "gaps": t.gaps })),
         };
-        if parts.is_empty() {
-            ui.label(crate::i18n::t("Empty. Add a material, then a module or a panel."));
-            return;
-        }
-        let hidden = self.hidden_parts();
-        let rects: Vec<_> = design::front_view(&parts, self.show_doors).into_iter().filter(|r| !hidden.contains(&r.part)).collect();
-        let Some((lo, hi)) = design::bounds(&rects) else { return };
-        // Guide lines across the view: X and Y (Z goes into the screen).
-        let guides: Vec<design::Guide> = self.session.as_ref().map(|s| s.project.guides.iter().filter(|g| g.axis < 2 && !g.hidden).copied().collect()).unwrap_or_default();
-        let (resp, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
-        let area = resp.rect.shrink(30.0);
-        let k = ((area.width() as f64) / (hi[0] - lo[0]).max(1.0)).min((area.height() as f64) / (hi[1] - lo[1]).max(1.0));
-        let to = |x: f64, y: f64| Pos2::new(area.left() + ((x - lo[0]) * k) as f32, area.bottom() - ((y - lo[1]) * k) as f32);
-        // Canvas as in cadcraft: dark background, full-screen grid (every tenth line brighter), axes through the origin.
-        painter.rect_filled(resp.rect, 0.0, theme::T.canvas);
-        {
-            let (minor, major) = (Color32::from_rgb(0x29, 0x30, 0x3a), Color32::from_rgb(0x31, 0x39, 0x45));
-            let g = self.settings.grid;
-            let step = viewport::adaptive(f64::from(g.step), k, 8.0);
-            let every = f64::from(g.major.max(1));
-            let mm = |p: Pos2| [(p.x - area.left()) as f64 / k + lo[0], (area.bottom() - p.y) as f64 / k + lo[1]];
-            let (a, b) = (mm(resp.rect.left_bottom()), mm(resp.rect.right_top()));
-            let is_major = |v: f64| ((v / (step * every)) - (v / (step * every)).round()).abs() < 1e-6;
-            let mut x = (a[0] / step).ceil() * step;
-            while g.on && x <= b[0] {
-                let px = to(x, 0.0).x;
-                painter.line_segment([Pos2::new(px, resp.rect.top()), Pos2::new(px, resp.rect.bottom())], Stroke::new(1.0, if is_major(x) { major } else { minor }));
-                x += step;
-            }
-            let mut y = (a[1] / step).ceil() * step;
-            while g.on && y <= b[1] {
-                let py = to(0.0, y).y;
-                painter.line_segment([Pos2::new(resp.rect.left(), py), Pos2::new(resp.rect.right(), py)], Stroke::new(1.0, if is_major(y) { major } else { minor }));
-                y += step;
-            }
-            let o = to(0.0, 0.0);
-            if resp.rect.y_range().contains(o.y) {
-                painter.line_segment([Pos2::new(resp.rect.left(), o.y), Pos2::new(resp.rect.right(), o.y)], Stroke::new(1.0, Color32::from_rgb(0x56, 0x28, 0x29)));
-            }
-            if resp.rect.x_range().contains(o.x) {
-                painter.line_segment([Pos2::new(o.x, resp.rect.top()), Pos2::new(o.x, resp.rect.bottom())], Stroke::new(1.0, Color32::from_rgb(0x28, 0x4a, 0x2e)));
-            }
-        }
-        let selected = self.selected_all();
-        // Dragging the selection: offset in mm with edges snapping to other parts' edges (10 pixel threshold).
-        let moving = self.drag.map(|d| {
-            let (lo, hi) = self.selection_bounds().unwrap_or(([0.0; 3], [0.0; 3]));
-            let snap = |axis: usize, d: f64| -> f64 {
-                let tol = 10.0 / k;
-                let edges = parts.iter().enumerate().filter(|(i, _)| !selected.contains(i)).flat_map(|(_, p)| [p.origin[axis], p.origin[axis] + p.size[axis]]);
-                let edges = edges.chain(guides.iter().filter(|g| g.axis == axis).map(|g| g.at));
-                let best = edges.flat_map(|e| [e - (lo[axis] + d), e - (hi[axis] + d)]).filter(|c| c.abs() < tol).min_by(|a, b| a.abs().total_cmp(&b.abs()));
-                best.map_or(d.round(), |b| d + b)
-            };
-            [snap(0, d[0]), snap(1, d[1])]
-        });
-        // The part nearest to the viewer under the cursor is the last one drawn; `under` — all of them, nearest first.
-        let mut hovered: Option<usize> = None;
-        let mut under: Vec<usize> = Vec::new();
-        // Screen rectangles of the parts, for a Shift+drag selection frame.
-        let mut screen: Vec<(usize, Rect)> = Vec::new();
-        for fr in &rects {
-            let mv = moving.filter(|_| selected.contains(&fr.part)).unwrap_or([0.0; 2]);
-            let r = Rect::from_two_pos(to(fr.x + mv[0], fr.y + mv[1]), to(fr.x + fr.w + mv[0], fr.y + fr.h + mv[1]));
-            screen.push((fr.part, r));
-            let fill = match fr.kind {
-                _ if selected.contains(&fr.part) => Color32::from_rgb(255, 170, 70),
-                design::Kind::Door | design::Kind::Drawer => Color32::from_rgba_unmultiplied(170, 200, 230, 150),
-                design::Kind::Back => Color32::from_gray(225),
-                design::Kind::Body => Color32::from_rgb(236, 220, 190),
-            };
-            painter.rect(r, 0.0, fill, Stroke::new(1.0, Color32::from_gray(60)), StrokeKind::Inside);
-            if ui.ctx().pointer_hover_pos().is_some_and(|m| resp.rect.contains(m) && r.contains(m)) {
-                hovered = Some(fr.part);
-                under.retain(|&p| p != fr.part);
-                under.insert(0, fr.part);
-            }
-        }
-        // Overall dimensions of cabinets.
-        if let Some(s) = &self.session {
-            for c in &s.project.cabinets {
-                painter.text(to(c.position[0] + c.width / 2.0, c.position[1]) + Vec2::new(0.0, 14.0), egui::Align2::CENTER_CENTER, format!("{}", c.width), egui::FontId::proportional(13.0), Color32::from_rgb(0xdd, 0xe2, 0xea));
-                painter.text(to(c.position[0], c.position[1] + c.height / 2.0) - Vec2::new(16.0, 0.0), egui::Align2::CENTER_CENTER, format!("{}", c.height), egui::FontId::proportional(13.0), Color32::from_rgb(0xdd, 0xe2, 0xea));
-            }
-        }
-        // Guide lines: dashed across the whole view; the dragged one where the mouse has taken it.
-        let guide_line = |axis: usize, at: f64| {
-            let p = to(at, at);
-            if axis == 0 { [Pos2::new(p.x, resp.rect.top()), Pos2::new(p.x, resp.rect.bottom())] } else { [Pos2::new(resp.rect.left(), p.y), Pos2::new(resp.rect.right(), p.y)] }
-        };
-        let all_guides = self.session.as_ref().map(|s| s.project.guides.clone()).unwrap_or_default();
-        for (i, g) in all_guides.iter().enumerate().filter(|(_, g)| g.axis < 2 && !g.hidden) {
-            let at = self.guide_drag.filter(|(j, _)| *j == i).map_or(g.at, |(_, at)| at);
-            painter.extend(egui::Shape::dashed_line(&guide_line(g.axis, at), Stroke::new(1.0, viewport::GUIDE), 6.0, 4.0));
-        }
-        // Snapped to part edges and the other guide lines closer than 10 px, whole mm.
-        let snap_line = |axis: usize, v: f64, skip: Option<usize>| -> f64 {
-            let edges = rects.iter().flat_map(|fr| if axis == 0 { [fr.x, fr.x + fr.w] } else { [fr.y, fr.y + fr.h] });
-            let lines = all_guides.iter().enumerate().filter(|(j, g)| Some(*j) != skip && g.axis == axis && !g.hidden).map(|(_, g)| g.at);
-            let best = edges.chain(lines).map(|e| e - v).filter(|d| d.abs() < 10.0 / k).min_by(|a, b| a.abs().total_cmp(&b.abs()));
-            best.map_or(v.round(), |b| v + b)
-        };
-        let mm_of = |p: Pos2, axis: usize| if axis == 0 { (p.x - area.left()) as f64 / k + lo[0] } else { (area.bottom() - p.y) as f64 / k + lo[1] };
-        // The guide tool: pressed within 4 px of a line — drag it; otherwise a vertical line under the cursor
-        // (Shift — horizontal), a click places it.
-        if self.guiding.is_some() {
-            // Right click turns the tool off (a line being dragged goes back).
-            if resp.secondary_clicked() {
-                (self.guiding, self.guide_drag, self.guide_place) = (None, None, None);
-                return;
-            }
-            if resp.drag_started_by(egui::PointerButton::Primary)
-                && self.guide_place.is_none()
-                && let Some(o) = ui.input(|i| i.pointer.press_origin())
-                && let Some((i, g)) = all_guides.iter().enumerate().filter(|(_, g)| g.axis < 2 && !g.hidden).find(|(_, g)| if g.axis == 0 { (to(g.at, 0.0).x - o.x).abs() < 4.0 } else { (to(0.0, g.at).y - o.y).abs() < 4.0 })
-            {
-                self.guide_drag = Some((i, g.at));
-            }
-            if let Some((i, _)) = self.guide_drag {
-                let Some(g) = all_guides.get(i).copied() else {
-                    self.guide_drag = None;
-                    return;
-                };
-                let at = ui.input(|inp| inp.pointer.interact_pos()).map_or(g.at, |m| snap_line(g.axis, mm_of(m, g.axis), Some(i)));
-                self.guide_drag = Some((i, at));
-                painter.text(resp.rect.left_top() + Vec2::new(8.0, 8.0), egui::Align2::LEFT_TOP, format!("{} {}", ["X", "Y"][g.axis], num(at)), egui::FontId::proportional(14.0), viewport::GUIDE);
-                if !resp.dragged() {
-                    self.guide_drag = None;
-                    if at != g.at {
-                        self.exec("guide.set", json!({ "index": i, "at": at }));
-                    }
-                }
-                return;
-            }
-            let edges = || rects.iter().flat_map(|fr| viewport::rect_edges([0, 1], [fr.x, fr.y], [fr.x + fr.w, fr.y + fr.h], to)).collect();
-            let c = viewport::place_guide(ui, &resp, resp.rect, [0, 1], self.guide_place.as_ref(), edges, |axis, m| mm_of(m, axis), guide_line, |axis, v| snap_line(axis, v, None));
-            self.guide_click(c);
-            return;
-        }
-        // "Into opening" mode: a ghost of the future panel under the cursor; a click places it.
-        let mm_at = |p: Pos2| [((p.x - area.left()) as f64 / k + lo[0]).round(), ((area.bottom() - p.y) as f64 / k + lo[1]).round()];
-        if let (Some(t), Some(m)) = (&self.fill, ui.ctx().pointer_hover_pos().filter(|m| resp.rect.contains(*m))) {
-            let at = mm_at(m);
-            if matches!(t.plane, "door" | "drawers") {
-                painter.text(m + Vec2::new(12.0, 12.0), egui::Align2::LEFT_TOP, if t.plane == "door" { "click — a door in this opening" } else { "click — drawers in this opening" }, egui::FontId::proportional(12.0), Color32::from_rgb(160, 70, 0));
-                if resp.clicked() {
-                    // "auto" (in either language) or 0 — an auto front.
-                    let auto = crate::i18n::t("auto").to_lowercase();
-                    let heights: Vec<f64> = t
-                        .heights
-                        .split_whitespace()
-                        .filter_map(|v| if v.to_lowercase() == "auto" || v.to_lowercase() == auto { Some(0.0) } else { v.replace(',', ".").parse().ok() })
-                        .collect();
-                    let (cmd, args) = if t.plane == "door" {
-                        ("door.add", json!({ "at": at, "material": t.material, "mount": t.mount, "double": t.double }))
-                    } else {
-                        ("drawers.add", json!({ "at": at, "material": t.material, "mount": t.mount, "heights": heights }))
-                    };
-                    self.exec(cmd, args);
-                }
-                return;
-            }
-            let plane: Option<design::Plane> = serde_json::from_value(json!(t.plane)).ok();
-            let thick = self.session.as_ref().and_then(|s| s.project.material(&t.material).ok()).map_or(16.0, |m| m.thickness);
-            match plane.map(|pl| (pl, design::fill::fill(&parts, pl, at, thick, t.gaps))) {
-                Some((pl, Ok(f))) => {
-                    let (w, h) = match pl {
-                        design::Plane::Horizontal => (f.size[0], thick),
-                        design::Plane::Vertical => (thick, f.size[1]),
-                        design::Plane::Front => (f.size[0], f.size[1]),
-                    };
-                    let r = Rect::from_two_pos(to(f.position[0], f.position[1]), to(f.position[0] + w, f.position[1] + h));
-                    painter.rect(r, 0.0, Color32::from_rgba_unmultiplied(255, 170, 70, 90), Stroke::new(1.5, Color32::from_rgb(220, 110, 0)), StrokeKind::Inside);
-                    painter.text(r.center_top() - Vec2::new(0.0, 4.0), egui::Align2::CENTER_BOTTOM, format!("{} × {}", num(f.size[0]), num(f.size[1])), egui::FontId::proportional(13.0), Color32::from_rgb(160, 70, 0));
-                    if resp.clicked() {
-                        let cmd = json!({ "material": t.material, "plane": t.plane, "at": at, "gaps": t.gaps });
-                        self.exec("panel.fill", cmd);
-                        return;
-                    }
-                }
-                Some((_, Err(e))) => {
-                    painter.text(m + Vec2::new(12.0, 12.0), egui::Align2::LEFT_TOP, e, egui::FontId::proportional(12.0), Color32::from_rgb(200, 40, 40));
-                }
-                None => {}
-            }
-            return;
-        }
-        // Resize handles: on a single selected rectangular tree panel, along the axes other than thickness.
-        let target = (selected.len() == 1 && self.ruler.is_none()).then(|| selected[0]).filter(|&i| parts[i].id != 0 && parts[i].panel.is_rect() && self.session.is_some());
-        if let Some(i) = target {
-            let p = &parts[i];
-            let f = p.panel.frame.unwrap_or(dowel::geom::Frame::IDENTITY);
-            let locked = |k: usize| f.z[k].abs() > 0.5;
-            let (lo, hi) = ([p.origin[0], p.origin[1]], [p.origin[0] + p.size[0], p.origin[1] + p.size[1]]);
-            let tol = 10.0 / k;
-            let others: Vec<&Part> = parts.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, q)| q).collect();
-            let snap = |axis: usize, v: f64| -> f64 {
-                let lines = guides.iter().filter(|g| g.axis == axis).map(|g| g.at);
-                let best = others.iter().flat_map(|q| [q.origin[axis], q.origin[axis] + q.size[axis]]).chain(lines).map(|e| e - v).filter(|d| d.abs() < tol).min_by(|a, b| a.abs().total_cmp(&b.abs()));
-                best.map_or(v.round(), |b| v + b)
-            };
-            // New bounding box while dragging a handle.
-            let moved = |h: [i8; 2], d: [f64; 2]| -> ([f64; 2], [f64; 2]) {
-                let (mut a, mut b) = (lo, hi);
-                for ax in 0..2 {
-                    match h[ax] {
-                        -1 => a[ax] = snap(ax, lo[ax] + d[ax]).min(b[ax] - 1.0),
-                        1 => b[ax] = snap(ax, hi[ax] + d[ax]).max(a[ax] + 1.0),
-                        _ => {}
-                    }
-                }
-                (a, b)
-            };
-            // When the part is dragged, the handles move with it.
-            let mv = moving.unwrap_or([0.0; 2]);
-            let (pa, pb) = match self.handle { Some((h, d)) => moved(h, d), None => ([lo[0] + mv[0], lo[1] + mv[1]], [hi[0] + mv[0], hi[1] + mv[1]]) };
-            let r = Rect::from_two_pos(to(pa[0], pa[1]), to(pb[0], pb[1]));
-            if self.handle.is_some() {
-                painter.rect(r, 0.0, Color32::from_rgba_unmultiplied(255, 170, 70, 60), Stroke::new(1.5, Color32::from_rgb(220, 110, 0)), StrokeKind::Inside);
-                painter.text(r.center_top() - Vec2::new(0.0, 4.0), egui::Align2::CENTER_BOTTOM, format!("{} × {}", pb[0] - pa[0], pb[1] - pa[1]), egui::FontId::proportional(13.0), Color32::from_rgb(160, 70, 0));
-            }
-            let mut grabbed = None;
-            for hx in [-1i8, 0, 1] {
-                for hy in [-1i8, 0, 1] {
-                    if (hx, hy) == (0, 0) || (hx != 0 && locked(0)) || (hy != 0 && locked(1)) {
-                        continue;
-                    }
-                    let x = match hx { -1 => r.left(), 1 => r.right(), _ => r.center().x };
-                    let y = match hy { -1 => r.bottom(), 1 => r.top(), _ => r.center().y };
-                    let hr = Rect::from_center_size(Pos2::new(x, y), Vec2::splat(9.0));
-                    painter.rect(hr, 1.0, Color32::WHITE, Stroke::new(1.2, Color32::from_rgb(220, 110, 0)), StrokeKind::Inside);
-                    // Where it was pressed, not where the mouse is now: dragging starts once it has already moved a few points.
-                    if resp.drag_started() && ui.input(|i| i.pointer.press_origin()).is_some_and(|m| hr.expand(4.0).contains(m)) {
-                        grabbed = Some([hx, hy]);
-                    }
-                }
-            }
-            if let Some(h) = grabbed {
-                self.handle = Some((h, [0.0; 2]));
-            }
-            if let Some((h, d)) = &mut self.handle {
-                let delta = resp.drag_delta();
-                d[0] += delta.x as f64 / k;
-                d[1] -= delta.y as f64 / k;
-                if resp.drag_stopped() {
-                    let (h, d) = (*h, *d);
-                    self.handle = None;
-                    let (a, b) = moved(h, d);
-                    if (a, b) != (lo, hi) {
-                        let id = p.id;
-                        let lo3 = [a[0], a[1], p.origin[2]];
-                        let hi3 = [b[0], b[1], p.origin[2] + p.size[2]];
-                        self.exec("panel.box", json!({ "id": id, "lo": lo3, "hi": hi3 }));
-                    }
-                }
-                return;
-            }
-        }
-        // The ruler: part corners snap (closer than 10 px); clicks measure instead of selecting.
-        if self.ruler.is_some() {
-            let hover = ui.input(|i| i.pointer.hover_pos()).filter(|p| resp.rect.contains(*p));
-            // Where guide lines cross part edges and each other.
-            let (gx, gy): (Vec<f64>, Vec<f64>) = (guides.iter().filter(|g| g.axis == 0).map(|g| g.at).collect(), guides.iter().filter(|g| g.axis == 1).map(|g| g.at).collect());
-            let crossings: Vec<(f64, f64)> = rects
-                .iter()
-                .flat_map(|fr| {
-                    let v = gx.iter().filter(|&&x| x >= fr.x && x <= fr.x + fr.w).flat_map(|&x| [(x, fr.y), (x, fr.y + fr.h)]);
-                    let h = gy.iter().filter(|&&y| y >= fr.y && y <= fr.y + fr.h).flat_map(|&y| [(fr.x, y), (fr.x + fr.w, y)]);
-                    v.chain(h).collect::<Vec<_>>()
-                })
-                .chain(gx.iter().flat_map(|&x| gy.iter().map(move |&y| (x, y))))
-                .collect();
-            let snap = hover.and_then(|h| {
-                rects
-                    .iter()
-                    .flat_map(|fr| [(fr.x, fr.y), (fr.x + fr.w, fr.y), (fr.x, fr.y + fr.h), (fr.x + fr.w, fr.y + fr.h)])
-                    .chain(crossings.iter().copied())
-                    .map(|(x, y)| ([x, y, 0.0], (to(x, y) - h).length()))
-                    .filter(|(_, d)| *d < 10.0)
-                    .min_by(|a, b| a.1.total_cmp(&b.1))
-                    .map(|(p, _)| p)
-            });
-            if resp.clicked()
-                && let Some(p) = snap
-            {
-                self.ruler_point(p, true);
-            }
-            if let Some(r) = &self.ruler {
-                r.draw(&painter, true, |p| to(p[0], p[1]), snap);
-            }
-            return;
-        }
-        if resp.clicked()
-            && let Some(pos) = resp.interact_pointer_pos()
-        {
-            let (step, now) = ui.input(|i| (i.modifiers.is_none(), i.time));
-            let pick = viewport::cycle(&mut self.clicks, pos, now, &under, step);
-            self.select(pick);
-        }
-        if resp.secondary_clicked() {
-            self.menu_pick(hovered);
-        }
-        let mut act = None;
-        resp.context_menu(|ui| act = self.menu_items(ui));
-        if let Some(a) = act {
-            self.menu_apply(a);
-            return;
-        }
-        // Shift+drag — a selection frame: parts entirely inside it (Ctrl+Shift adds to the selection).
-        if resp.drag_started_by(egui::PointerButton::Primary) && ui.input(|i| i.modifiers.shift) {
-            self.framing = ui.input(|i| i.pointer.press_origin().map(|o| (o, i.modifiers.command)));
-        }
-        if let Some((start, add)) = self.framing {
-            let now = ui.input(|i| i.pointer.interact_pos()).unwrap_or(start);
-            let frame = Rect::from_two_pos(start, now);
-            painter.rect(frame, 0.0, Color32::from_rgba_unmultiplied(90, 150, 230, 30), Stroke::new(1.0, Color32::from_rgb(90, 150, 230)), StrokeKind::Middle);
-            if resp.drag_stopped() || !resp.dragged() {
-                self.framing = None;
-                // A tiny Shift+drag is a slip of the hand: the selection stays.
-                if frame.width() <= 4.0 && frame.height() <= 4.0 {
-                    return;
-                }
-                if !add {
-                    self.selection.clear();
-                    self.furniture_sel = None;
-                }
-                for (i, _) in screen.iter().filter(|(_, r)| frame.contains_rect(*r)) {
-                    let s = Sel::of(&parts, *i);
-                    if !self.selection.contains(&s) {
-                        self.selection.push(s);
-                    }
-                }
-            }
-            return;
-        }
-        if resp.drag_started_by(egui::PointerButton::Primary) && hovered.is_some_and(|h| selected.contains(&h)) && self.session.is_some() {
-            self.drag = Some([0.0; 2]);
-        }
-        if let Some(d) = &mut self.drag {
-            let delta = resp.drag_delta();
-            d[0] += delta.x as f64 / k;
-            d[1] -= delta.y as f64 / k;
-            if let Some(m) = moving {
-                painter.text(resp.rect.left_top() + Vec2::new(8.0, 8.0), egui::Align2::LEFT_TOP, format!("offset: X {} Y {}", m[0], m[1]), egui::FontId::proportional(14.0), Color32::from_rgb(160, 70, 0));
-            }
-            if resp.drag_stopped() {
-                self.drag = None;
-                if let Some(m) = moving.filter(|m| *m != [0.0, 0.0]) {
-                    let ids = self.targets();
-                    self.exec("object.move", json!({ "ids": ids, "d": [m[0], m[1], 0.0] }));
-                }
-            }
-            return;
-        }
-        if let Some(i) = hovered {
-            let p = &parts[i];
-            let (l, w) = p.panel.cut_size();
-            resp.on_hover_text(format!("{} {}: {}×{}×{}{}\n{}", p.panel.pos, p.panel.name, num(l), num(w), num(p.panel.thickness), crate::i18n::t(" mm"), panel::material_name(&p.panel.material)));
-        }
+        self.exec(cmd, args);
     }
 
     /// The "Open doors and drawers" icon (O): they swing and slide out smoothly; what they hit turns red.
@@ -2612,7 +2243,7 @@ impl App {
         let mut act = None;
         for (c, mut resp) in clicks {
             // The right click that turned the guide tool off doesn't open the menu as well.
-            if matches!(c, viewport::Click::GuideCancel) {
+            if matches!(c, viewport::Click::ToolCancel) {
                 resp = None;
             }
             match c {
@@ -2661,7 +2292,8 @@ impl App {
                 }
                 c @ (viewport::Click::GuideAdd(..) | viewport::Click::GuideCatch(_) | viewport::Click::GuideAt(..)) => self.guide_click(c),
                 viewport::Click::GuideSet(i, at) => self.exec("guide.set", json!({ "index": i, "at": at })),
-                viewport::Click::GuideCancel => (self.guiding, self.guide_drag, self.guide_place) = (None, None, None),
+                viewport::Click::ToolCancel => (self.guiding, self.guide_drag, self.guide_place, self.fill) = (None, None, None, None),
+                viewport::Click::Fill(at) => self.fill_at(at),
                 viewport::Click::None => {}
             }
             if let Some(r) = resp {

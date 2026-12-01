@@ -186,9 +186,9 @@ impl App {
     pub(crate) fn toggle_guides(&mut self) {
         (self.fill, self.modify, self.fastening, self.ruler) = (None, None, false, None);
         self.guiding = if self.guiding.is_some() || self.session.is_none() { None } else { Some(crate::GuideTool::default()) };
-        // Placed in the front view, or right in 3D when it looks from the front, left or top.
+        // Placed in 3D looking from the front, left or top: a turned view turns to the front.
         if self.guiding.is_some() {
-            self.show_pane(if self.quad || self.viewport.flat() { Pane::Model } else { Pane::Front });
+            self.show_3d_front(true);
         }
     }
 
@@ -306,7 +306,17 @@ impl App {
             double: prev.as_ref().is_some_and(|f| f.double),
             heights: prev.map_or_else(|| "140 280 280".into(), |f| f.heights),
         });
-        self.show_pane(Pane::Front);
+        self.show_3d_front(false);
+    }
+
+    /// The 3D view, turned to look from the front unless it already does (or, with `flat`, looks from the front, left
+    /// or top); "4 views" already have a front one.
+    pub(crate) fn show_3d_front(&mut self, flat: bool) {
+        self.show_pane(Pane::Model);
+        let ok = if flat { self.viewport.flat() } else { self.viewport.front() };
+        if !self.quad && !ok {
+            self.viewport.set_view(0.0, 0.0);
+        }
     }
 
     /// New module or panel with default dimensions; placed to the right of the modules and selected at once.
