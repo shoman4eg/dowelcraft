@@ -191,6 +191,10 @@ impl App {
                 if ui.button(crate::i18n::t("Guide lines…")).clicked() {
                     self.show_pane(Pane::Guides);
                 }
+                // A panel pulled out into a window can't always be docked back by dragging.
+                if ui.button(crate::i18n::t("Put the panels back")).clicked() {
+                    self.layout = crate::default_layout();
+                }
                 ui.separator();
                 for (mode, label) in Mode::ALL {
                     ui.radio_value(&mut self.viewport.mode, mode, crate::i18n::t(label));

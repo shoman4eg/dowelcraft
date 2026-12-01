@@ -63,6 +63,9 @@ pub struct Material {
     /// Price per m² for the estimate; 0 — not set.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub price: f64,
+    /// The price is entered and shown per sheet (it is still kept per m²).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub price_per_sheet: bool,
     /// Weight of 1 m², kg (a sheet's weight divided by its area); 0 — not set.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub weight: f64,
@@ -605,7 +608,7 @@ pub fn import(name: &str, panels: &[Panel], blocks: &[BlockInfo], panel_block: &
             None => {
                 let taken = p.materials.iter().any(|m| m.name == mat_name);
                 let key = if taken { format!("{mat_name} ({})", src.thickness) } else { mat_name.to_string() };
-                p.materials.push(Material { name: key.clone(), article: article.into(), thickness: src.thickness, sheet: default_sheet(), price: 0.0, weight: 0.0, coef: default_coef(), trim: None, kerf: None, texture: None, texture_size: None });
+                p.materials.push(Material { name: key.clone(), article: article.into(), thickness: src.thickness, sheet: default_sheet(), price: 0.0, price_per_sheet: false, weight: 0.0, coef: default_coef(), trim: None, kerf: None, texture: None, texture_size: None });
                 seen.push(((src.material.as_str(), src.thickness), key.clone()));
                 key
             }

@@ -342,7 +342,102 @@ impl App {
         };
         self.fill = None;
         self.modify = None;
+        // A cabinet is set up in the "New cabinet" window first.
+        if matches!(kind, "cabinet" | "wall") {
+            self.new_cabinet = Some(NewCabinet { args, shelves: 1 });
+            return;
+        }
         if let Some(id) = self.exec_ret(cmd, args).and_then(|v| v.get("id").and_then(Value::as_u64)) {
+            self.select_object(id as u32);
+        }
+    }
+
+    /// The "New cabinet" window: sizes, plinth, doors, shelves and materials, then "Create".
+    pub(crate) fn cabinet_window(&mut self, ctx: &egui::Context) {
+        use crate::i18n::t;
+        let Some(s) = &self.session else {
+            self.new_cabinet = None;
+            return;
+        };
+        let Some(nc) = &mut self.new_cabinet else { return };
+        let project = &s.project;
+        let names: Vec<String> = project.materials.iter().map(|m| m.name.clone()).collect();
+        let edges: Vec<String> = project.edges.iter().map(|e| e.name.clone()).collect();
+        let a = &mut nc.args;
+        let num = |a: &Value, k: &str| a.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+        let (mut open, mut create) = (true, false);
+        egui::Window::new(t("New cabinet")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+            crate::editors::props(ui, "new_cabinet", |ui| {
+                for (key, label, min) in [("width", "Width", 100.0), ("height", "Height", 100.0), ("depth", "Depth", 100.0)] {
+                    crate::editors::caption(ui, label);
+                    if let Some(v) = crate::editors::mm(ui, num(a, key), min..=3000.0) {
+                        a[key] = json!(v);
+                    }
+                    ui.end_row();
+                }
+                crate::editors::caption(ui, "Plinth");
+                ui.horizontal(|ui| {
+                    let (plinth, legs) = (num(a, "plinth"), a.get("legs").and_then(Value::as_bool).unwrap_or(false));
+                    let mut kind = if plinth <= 0.0 { 0 } else if legs { 2 } else { 1 };
+                    for (k, label) in [(0, "none"), (1, "board"), (2, "legs")] {
+                        ui.selectable_value(&mut kind, k, t(label));
+                    }
+                    a["legs"] = json!(kind == 2);
+                    if kind == 0 {
+                        a["plinth"] = json!(0);
+                    } else {
+                        let h = if plinth > 0.0 { plinth } else { 100.0 };
+                        a["plinth"] = json!(crate::editors::mm(ui, h, 10.0..=300.0).unwrap_or(h));
+                    }
+                });
+                ui.end_row();
+                crate::editors::caption(ui, "Doors");
+                let mut doors = a.get("doors").and_then(Value::as_u64).unwrap_or(0);
+                ui.add(egui::DragValue::new(&mut doors).range(0..=8));
+                a["doors"] = json!(doors);
+                ui.end_row();
+                crate::editors::caption(ui, "Shelves");
+                // As many as fit with at least 50 mm between them.
+                let most = ((shelf_space(project, a) - 50.0) / (thickness(project, a) + 50.0)).floor().max(0.0) as u32;
+                nc.shelves = nc.shelves.min(most);
+                ui.add(egui::DragValue::new(&mut nc.shelves).range(0..=most));
+                ui.end_row();
+                for (key, label, list, none) in [("material", "Material", &names, false), ("door_material", "Door material", &names, true), ("back", "Back panel", &names, true), ("edge", "Edge banding", &edges, true)] {
+                    crate::editors::caption(ui, label);
+                    let value = a.get(key).and_then(Value::as_str).map(str::to_owned);
+                    if let Some(v) = crate::editors::choose(ui, ("new_cab", key), value.as_deref(), list, none) {
+                        a[key] = json!(v);
+                    }
+                    ui.end_row();
+                }
+            });
+            ui.separator();
+            create = ui.button(t("Create")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter));
+        });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            open = false;
+        }
+        if create {
+            let (args, shelves) = (nc.args.clone(), nc.shelves);
+            self.new_cabinet = None;
+            self.create_cabinet(args, shelves);
+        } else if !open {
+            self.new_cabinet = None;
+        }
+    }
+
+    /// Adds the cabinet from the "New cabinet" window with `shelves` shelves spaced evenly inside it — one undo step,
+    /// all or nothing — and selects it. A floor cabinet goes to the right of what is there now.
+    fn create_cabinet(&mut self, mut args: Value, shelves: u32) {
+        let Some(s) = &self.session else { return };
+        let (space, t) = (shelf_space(&s.project, &args), thickness(&s.project, &args));
+        // Shelf heights are from the inner bottom; the gaps between them are equal.
+        let gap = (space - f64::from(shelves) * t) / f64::from(shelves + 1);
+        args["shelves"] = json!((1..=shelves).map(|i| json!({ "section": 0, "height": (gap * f64::from(i) + t * f64::from(i - 1)).round() })).collect::<Vec<_>>());
+        if args.get("position").and_then(|p| p.get(1)).and_then(Value::as_f64).unwrap_or(0.0) <= 0.0 {
+            args["position"][0] = json!(self.free_x());
+        }
+        if let Some(id) = self.exec_ret("cabinet.add", args).and_then(|v| v.get("id").and_then(Value::as_u64)) {
             self.select_object(id as u32);
         }
     }
@@ -619,4 +714,21 @@ impl App {
             Some(_) => "Drag the selected part with the mouse to move it along an axis. Properties are on the right. Del deletes, right click opens the menu, Esc clears the selection.".into(),
         }
     }
+}
+
+/// The "New cabinet" window: the `cabinet.add` parameters being set up and how many shelves to put in.
+pub(crate) struct NewCabinet {
+    pub args: Value,
+    pub shelves: u32,
+}
+
+/// Board thickness of the cabinet being set up (its material), mm.
+fn thickness(p: &design::Project, args: &Value) -> f64 {
+    args.get("material").and_then(Value::as_str).and_then(|m| p.material(m).ok()).map_or(16.0, |m| m.thickness)
+}
+
+/// Height inside the cabinet being set up, between the bottom and the top, mm.
+fn shelf_space(p: &design::Project, args: &Value) -> f64 {
+    let get = |k: &str| args.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+    get("height") - get("plinth") - 2.0 * thickness(p, args)
 }

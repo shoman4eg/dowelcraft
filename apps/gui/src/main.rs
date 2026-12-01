@@ -608,6 +608,8 @@ struct App {
     /// The "Guide lines" panel: its "by number" form and whether "Remove all" waits for a confirmation.
     guide_form: GuideTool,
     guide_clear_ask: bool,
+    /// The "New cabinet" window is open.
+    new_cabinet: Option<tools::NewCabinet>,
     /// Front view: where the last click was and how many times in a row (`viewport::cycle`).
     clicks: Option<(egui::Pos2, f64, usize)>,
 }
@@ -687,6 +689,7 @@ impl Default for App {
             guide_place: None,
             guide_form: GuideTool::default(),
             guide_clear_ask: false,
+            new_cabinet: None,
             clicks: None,
             open: (false, 0.0),
             open_cache: None,
@@ -1065,6 +1068,7 @@ impl eframe::App for App {
         self.help_windows(&ctx);
         self.close_window(&ctx);
         self.texture_window(&ctx);
+        self.cabinet_window(&ctx);
         self.script_window(&ctx);
         self.problems_window(&ctx);
         self.take_screenshot(&ctx);
@@ -1292,16 +1296,34 @@ impl App {
                             }
                             ui.end_row();
                         }
-                        // For the estimate: price per m² and weight of 1 m² (a sheet's weight divided by its area).
-                        for (key, label, value) in [("price", "Price per m²", m.price), ("weight", "Weight of 1 m², kg", m.weight)] {
-                            editors::caption(ui, label);
-                            let mut v = value;
-                            let r = crate::expr::add(ui, &mut v, |d| d.range(0.0..=1e6).speed(0.1));
-                            if done(&r) && v != value {
-                                cmds.push(("material.set", json!({ "name": m.name, key: v })));
+                        // For the estimate: the price per m² or per sheet (kept per m², converted by the sheet area).
+                        editors::caption(ui, "Price");
+                        ui.horizontal(|ui| {
+                            let area = m.sheet.0 * m.sheet.1 / 1e6;
+                            let k = if m.price_per_sheet && area > 0.0 { area } else { 1.0 };
+                            let shown = (m.price * k * 100.0).round() / 100.0;
+                            let mut v = shown;
+                            let r = crate::expr::add(ui, &mut v, |d| d.range(0.0..=1e7).speed(0.1));
+                            if done(&r) && v != shown {
+                                cmds.push(("material.set", json!({ "name": m.name, "price": v / k })));
                             }
-                            ui.end_row();
+                            let mut per_sheet = m.price_per_sheet;
+                            egui::ComboBox::from_id_salt(("price_unit", &m.name)).selected_text(i18n::t(if per_sheet { "per sheet" } else { "per m²" })).show_ui(ui, |ui| {
+                                ui.selectable_value(&mut per_sheet, false, i18n::t("per m²"));
+                                ui.add_enabled_ui(area > 0.0, |ui| ui.selectable_value(&mut per_sheet, true, i18n::t("per sheet")));
+                            });
+                            if per_sheet != m.price_per_sheet {
+                                cmds.push(("material.set", json!({ "name": m.name, "price_per_sheet": per_sheet })));
+                            }
+                        });
+                        ui.end_row();
+                        editors::caption(ui, "Weight of 1 m², kg");
+                        let mut v = m.weight;
+                        let r = crate::expr::add(ui, &mut v, |d| d.range(0.0..=1e6).speed(0.1));
+                        if done(&r) && v != m.weight {
+                            cmds.push(("material.set", json!({ "name": m.name, "weight": v })));
                         }
+                        ui.end_row();
                     });
                 });
             }

@@ -854,6 +854,10 @@ fn estimate_has_prices_and_weight() {
     // Negative prices are refused and leave the material as it was.
     assert!(s.execute("material.set", &json!({"name": "Chipboard 16", "price": -1})).is_err());
     assert_eq!(s.project.materials[0].price, 500.0);
+    // "Per sheet" only changes how the price is shown: it is kept and counted per m², and the flag is saved.
+    s.execute("material.set", &json!({"name": "Chipboard 16", "price_per_sheet": true})).unwrap();
+    assert_eq!(s.project.materials[0].price, 500.0);
+    assert_eq!(serde_json::to_value(&s.project).unwrap()["materials"][0]["price_per_sheet"], json!(true));
     let csv = crate::report::materials_csv(&rows);
     assert!(csv.lines().last().unwrap().contains(&crate::report::money(cost)), "{csv}");
 }

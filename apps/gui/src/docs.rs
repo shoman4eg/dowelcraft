@@ -122,6 +122,7 @@ impl App {
         self.fill = None;
         self.modify = None;
         (self.guiding, self.guide_drag) = (None, None);
+        self.new_cabinet = None;
         self.start = false;
         self.refresh();
         self.viewport.refit();

@@ -75,7 +75,7 @@ The macOS archive also has `Dowel Craft.app`.
 ## Features
 
 ### Design
-- **Cabinet templates:** floor cabinet, wall cabinet, L-shaped corner unit, countertop. Change the width and every part is recalculated.
+- **Cabinet templates:** floor cabinet, wall cabinet, L-shaped corner unit, countertop. The cabinet buttons open a “New cabinet” window: sizes, plinth (none, board, legs), doors, evenly spaced shelves, materials. Change the width later and every part is recalculated.
 - **Cabinet options:** size, plinth (a board or adjustable legs), back panel (nailed on or in grooves: the sides, bottom and top get a groove 1 mm wider than the back panel, 8 mm deep, 16 mm from the back edge; width, depth and offset are adjustable), partitions, shelves per section, doors, drawers (front heights bottom to top, or “auto” — sharing the free height equally), carcass and front materials, edge banding.
 - **Fill an opening with the mouse:** shelf, partition, door, drawers — click inside an opening in the front view and the part fits between its neighbours. Offsets are adjustable. A second door cannot be placed into an occupied opening.
 - **Free panels** in three planes: move, rotate, array copy, mirror, resize with handles. Contour: fillets, chamfers, cut-outs, grooves along an edge.
@@ -113,7 +113,7 @@ The macOS archive also has `Dowel Craft.app`.
   - cutting maps and “Panels for production” (printable HTML, PDF);
   - a BAZIS-Raskroy project (XML, the same as Mebelshchik writes it);
   - an OBJ 3D model for visualisation (Blender, 3ds Max, SketchUp Pro): parts as named objects, hardware meshes, materials with textures in a .mtl, mm;
-  - specification and cost estimate (CSV for Excel): boards in m², edge banding in m, hardware in pcs; with prices (per m², per metre, per piece) — sums, the total cost and the weight of the product (from the weight of 1 m² of each board);
+  - specification and cost estimate (CSV for Excel): boards in m², edge banding in m, hardware in pcs; with prices (per m² or per sheet, per metre, per piece) — sums, the total cost and the weight of the product (from the weight of 1 m² of each board);
   - assembly and part drawings (A4, HTML or PDF);
   - a model for Bazis-Mebelshchik (`.b3d`).
   - every one of them, made from a sample kitchen: [examples/kitchen](examples/kitchen).
@@ -128,7 +128,7 @@ The macOS archive also has `Dowel Craft.app`.
 - Interface scale 75–200% (Edit → Settings).
 - Saving never leaves a half-written file: the project is written beside the old one and replaces it only when complete.
 - English and Russian: the window (Edit → Settings → Language; English by default), and the command line and MCP server with `--lang ru` or `DOWEL_LANG=ru` (messages, part names, cutting maps, drawings, CSV).
-- Every hotkey is configurable.
+- Every hotkey is configurable. A panel pulled out into a window comes back with “View → Put the panels back”.
 - An AI assistant can edit the project right in the open window (Linux and macOS).
 
 ## Screenshots

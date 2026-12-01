@@ -19,7 +19,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("guide.clear", "remove every guide line"),
     ("guide.hide_all", "hide every guide line (they stay in the project)"),
     ("guide.show_all", "show every guide line"),
-    ("material.add", "{name, thickness, article?, sheet?: [length, width], coef?, trim?: edge trim, kerf?: saw kerf, price?: per m², weight?: kg per m²}"),
+    ("material.add", "{name, thickness, article?, sheet?: [length, width], coef?, trim?: edge trim, kerf?: saw kerf, price?: per m², price_per_sheet?: true — show the price per sheet, weight?: kg per m²}"),
     ("material.set", "{name, ...fields} — change a material"),
     ("material.replace", "{from, to, ids?} → {changed} — replace a material everywhere (carcass, doors, back panels, countertops, panels) or only in objects ids; changed counts template fields and panels"),
     ("edge.replace", "{from, to, ids?} → {changed} — replace an edge banding everywhere or only in objects ids; changed counts template fields and panels"),
