@@ -55,6 +55,12 @@ impl Frame {
         Frame { origin: self.apply(child.origin), x: self.dir(child.x), y: self.dir(child.y), z: self.dir(child.z) }
     }
 
+    /// System `world`, given in this one's parent coordinates, expressed in this one (the inverse of `then`).
+    pub fn relative(&self, world: &Frame) -> Frame {
+        let d = |v: [f64; 3]| [dot(v, self.x), dot(v, self.y), dot(v, self.z)];
+        Frame { origin: self.local(world.origin), x: d(world.x), y: d(world.y), z: d(world.z) }
+    }
+
     /// Axes are unit, mutually perpendicular and right-handed (no mirroring).
     pub fn check(&self) -> Result<(), String> {
         let ok = |v: f64, want: f64| (v - want).abs() < 1e-9;

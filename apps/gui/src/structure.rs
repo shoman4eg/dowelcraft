@@ -39,6 +39,21 @@ struct Acts {
     furniture: Option<u32>,
     ungroup: Option<u32>,
     rename: Option<(u32, String)>,
+    /// An object dragged onto a block (none — to the top level).
+    reparent: Option<(u32, Option<u32>)>,
+}
+
+/// What is being dragged in the tree: the number of a panel, block or hardware.
+struct Dragged(u32);
+
+/// A tree row's name: selectable, and draggable to another group when it is a project object (`id`, not 0).
+fn row_label(ui: &mut egui::Ui, selected: bool, text: String, id: u32) -> egui::Response {
+    let sense = if id != 0 { egui::Sense::click_and_drag() } else { egui::Sense::click() };
+    let r = ui.add(egui::Button::selectable(selected, text).sense(sense));
+    if id != 0 {
+        r.dnd_set_drag_payload(Dragged(id));
+    }
+    r
 }
 
 fn kind_title(k: Kind) -> &'static str {
@@ -122,7 +137,7 @@ impl App {
                     let p = &parts[*i].panel;
                     ui.horizontal(|ui| {
                         self.eye(ui, &[*i], acts);
-                        let r = ui.selectable_label(all.contains(i), format!("{} {}", p.pos, p.name).trim().to_string());
+                        let r = row_label(ui, all.contains(i), format!("{} {}", p.pos, p.name).trim().to_string(), parts[*i].id);
                         if r.clicked() {
                             acts.select = Some(vec![*i]);
                             acts.add = ui.input(|i| i.modifiers.command);
@@ -136,7 +151,7 @@ impl App {
                 Row::Furniture(id, name) => {
                     ui.horizontal(|ui| {
                         ui.add_space(22.0);
-                        if ui.selectable_label(self.furniture_sel == Some(*id), crate::i18n::t(format!("Hardware: {name}"))).clicked() {
+                        if row_label(ui, self.furniture_sel == Some(*id), crate::i18n::t(format!("Hardware: {name}")), *id).clicked() {
                             acts.furniture = Some(*id);
                         }
                     });
@@ -154,7 +169,16 @@ impl App {
                         .show_header(ui, |ui| {
                             self.eye(ui, &idx, acts);
                             let chosen = !idx.is_empty() && idx.iter().all(|i| all.contains(i));
-                            let r = ui.selectable_label(chosen, crate::i18n::t(format!("{title} ({})", idx.len())));
+                            let r = row_label(ui, chosen, crate::i18n::t(format!("{title} ({})", idx.len())), block.unwrap_or(0));
+                            // A project block takes what is dropped on its name.
+                            if let Some(b) = block {
+                                if r.dnd_hover_payload::<Dragged>().is_some_and(|d| d.0 != *b) {
+                                    ui.painter().rect_stroke(r.rect, 2.0, egui::Stroke::new(1.5, crate::viewport::GUIDE), egui::StrokeKind::Outside);
+                                }
+                                if let Some(d) = r.dnd_release_payload::<Dragged>().filter(|d| d.0 != *b) {
+                                    acts.reparent = Some((d.0, Some(*b)));
+                                }
+                            }
                             if r.clicked() {
                                 acts.select = Some(idx.clone());
                                 acts.add = ui.input(|i| i.modifiers.command);
@@ -199,6 +223,15 @@ impl App {
         });
         ui.separator();
         self.rows(ui, &rows, &mut acts);
+        // While something is dragged: a place to drop it at the top level, out of every block.
+        if editable && egui::DragAndDrop::has_payload_of_type::<Dragged>(ui.ctx()) {
+            let (_, r) = ui.dnd_drop_zone::<Dragged, ()>(egui::Frame::new().inner_margin(6), |ui| {
+                ui.weak(crate::i18n::t("Drop here — out of the block, to the top level"));
+            });
+            if let Some(d) = r {
+                acts.reparent = Some((d.0, None));
+            }
+        }
         self.apply_structure(acts);
     }
 
@@ -275,6 +308,9 @@ impl App {
         if let Some(id) = a.ungroup {
             self.exec("block.explode", json!({ "id": id }));
             self.selection.clear();
+        }
+        if let Some((id, to)) = a.reparent {
+            self.exec("object.reparent", json!({ "ids": [id], "block": to }));
         }
         if let Some((id, name)) = a.rename {
             self.exec("block.set", json!({ "id": id, "name": name }));

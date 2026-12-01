@@ -103,7 +103,7 @@ The macOS archive also has `Dowel Craft.app`.
 - **“4 windows”:** front, left, top and 3D at once; any window can be maximized.
 - **Front, left and top views** right in 3D (keys 1–3, or “4 windows”): a selected panel gets size handles, the cabinets' width and height are written in the front view.
 - **Material textures:** an image library with search, Baltlaminat decor lookup by article number, adjustable texture tile size.
-- **Model structure:** the product tree, hiding parts and groups.
+- **Model structure:** the product tree, hiding parts and groups, dragging parts and groups from one group to another.
 - **Grid** in 3D, with an adjustable step.
 
 ### Output

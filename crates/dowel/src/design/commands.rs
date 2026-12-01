@@ -55,6 +55,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("object.mirror", "{ids, axis: x|y|z, at: plane coordinate, copy?: true — a mirrored copy} → {ids}"),
     ("object.copy", "{ids, d: [dx, dy, dz], count?: n} → {ids} — copies offset by d, 2d, … (an array)"),
     ("object.remove", "{ids} — delete objects"),
+    ("object.reparent", "{ids, block?: block id; none — the project root} — move panels, blocks and hardware into another block; they stay where they are"),
     ("block.create", "{ids, name?} → {id} — group panels and blocks into a block"),
     ("block.explode", "{id} — explode a block: its contents move to the project root"),
     ("fastener.add", "{kind: fastener name, a, b: numbers of two joined panels (the edge of one on the face of the other), positions?: [mm along the joint], outside?: true — cam cup outside} → {id}. Holes with coordinates appear on both panels; built-in kinds: “Confirmat 7x50”, “Minifix 15 cam”, “Dowel 8x30”, “Shelf support 5”"),
@@ -406,7 +407,7 @@ fn apply(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String> {
         }
         "fastener.add" | "fastener.remove" | "fastener.set" | "fastener.auto" | "fastener.def" => return fastener_cmd(pr, cmd, p),
         "panel.contour" | "panel.corner" | "panel.cutout" | "panel.resize" | "panel.box" => return shape::command(pr, cmd, p),
-        "object.move" | "object.rotate" | "object.mirror" | "object.copy" | "object.remove" | "block.create" | "block.explode" => return actions::command(pr, cmd, p),
+        "object.move" | "object.rotate" | "object.mirror" | "object.copy" | "object.remove" | "object.reparent" | "block.create" | "block.explode" => return actions::command(pr, cmd, p),
         "cabinet.explode" | "corner.explode" | "countertop.explode" => return explode(pr, idx(p, "id")? as u32),
         "panel.set" | "block.set" => {
             let id = idx(p, "id")? as u32;

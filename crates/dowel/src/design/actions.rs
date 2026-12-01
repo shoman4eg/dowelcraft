@@ -157,6 +157,80 @@ fn compose(o: &mut Object, parent: &Frame) {
     }
 }
 
+/// The position of the block holding object `id` in project coordinates (`acc` at the root); none — no such object.
+fn parent_world(objects: &[Object], id: u32, acc: Frame) -> Option<Frame> {
+    for o in objects {
+        if o.id() == id {
+            return Some(acc);
+        }
+        if let Object::Block(b) = o
+            && let Some(f) = parent_world(&b.children, id, acc.then(&b.frame))
+        {
+            return Some(f);
+        }
+    }
+    None
+}
+
+/// The block directly holding object `id`: `Some(None)` — the root; none — no such object.
+fn parent_of(objects: &[Object], id: u32, here: Option<u32>) -> Option<Option<u32>> {
+    objects.iter().find_map(|o| {
+        if o.id() == id {
+            return Some(here);
+        }
+        match o {
+            Object::Block(b) => parent_of(&b.children, id, Some(b.id)),
+            _ => None,
+        }
+    })
+}
+
+fn frame_mut(o: &mut Object) -> &mut Frame {
+    match o {
+        Object::Panel(p) => &mut p.frame,
+        Object::Block(b) => &mut b.frame,
+        Object::Furniture(f) => &mut f.frame,
+    }
+}
+
+/// Moves tree objects `ids` into block `to` (none — the project root); they stay where they are in space.
+fn reparent(pr: &mut Project, ids: &[u32], to: Option<u32>) -> Result<(), String> {
+    for &id in ids {
+        if Some(id) == to {
+            return Err(format!("object {id} cannot go into itself"));
+        }
+        if pr.cabinets.iter().any(|c| c.id == id) || pr.corners.iter().any(|c| c.id == id) || pr.countertops.iter().any(|c| c.id == id) {
+            return Err(format!("object {id} is a template: move it into a block after “Explode”"));
+        }
+        // Already there: nothing changes (the rows keep their order, no undo step).
+        if parent_of(&pr.objects, id, None) == Some(to) {
+            continue;
+        }
+        let from = parent_world(&pr.objects, id, Frame::IDENTITY).ok_or_else(|| format!("no object {id}"))?;
+        // A block can't go into one of its own blocks.
+        if let (Some(to), Some(Object::Block(b))) = (to, find_mut(&mut pr.objects, id))
+            && find_mut(&mut b.children, to).is_some()
+        {
+            return Err(format!("block {id} cannot go into its own block {to}"));
+        }
+        let mut o = remove(&mut pr.objects, id).ok_or_else(|| format!("no object {id}"))?;
+        compose(&mut o, &from);
+        match to {
+            None => pr.objects.push(o),
+            Some(to) => {
+                let at = parent_world(&pr.objects, to, Frame::IDENTITY);
+                let Some(Object::Block(b)) = find_mut(&mut pr.objects, to) else { return Err(format!("no block {to}")) };
+                let world = at.unwrap_or(Frame::IDENTITY).then(&b.frame);
+                let f = frame_mut(&mut o);
+                let r = world.relative(f);
+                *f = Frame { origin: clean3(r.origin), x: clean3(r.x), y: clean3(r.y), z: clean3(r.z) };
+                b.children.push(o);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Copies an object (template or tree object) with new ids; returns the copy's id.
 fn duplicate(pr: &mut Project, id: u32) -> Result<u32, String> {
     let new = pr.next_id();
@@ -254,6 +328,13 @@ pub fn command(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String> 
             for &id in &a.ids {
                 remove_any(pr, id)?;
             }
+        }
+        "object.reparent" => {
+            let to = match p.get("block") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(v.as_u64().and_then(|v| u32::try_from(v).ok()).ok_or("block: a block number or null (the root)")?),
+            };
+            reparent(pr, &a.ids, to)?;
         }
         "block.create" => {
             let mut children = Vec::new();

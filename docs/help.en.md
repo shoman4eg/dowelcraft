@@ -52,6 +52,7 @@ dowel-craft designs cabinet furniture: wardrobes, kitchens, chests of drawers, s
 
 - The item tree: cabinets (inside — “Carcass”, “Back panels”, “Doors”, “Drawers”), groups (blocks) and free panels. Click a part to select it, a group name to select the whole group.
 - **The eye** on a row hides or shows a part or a whole group in 3D (hidden parts stay in the parts table and cutting). “Show hidden” brings everything back.
+- **Moving between groups:** drag the row of a part, group or hardware onto another group's name and it moves there (it stays where it is in space). While dragging, a place at the bottom of the list takes it out to the top level. Cabinet parts don't move — explode the cabinet first. Ctrl+Z undoes it.
 - **Group** puts the selection into a group that moves and copies as one. Right-click a group to rename or ungroup it.
 
 ## Cabinets and free panels

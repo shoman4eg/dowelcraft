@@ -378,6 +378,23 @@ fn object_actions() {
     let b = id(s.execute("block.create", &json!({"ids": [p1, m], "name": "Sides"})).unwrap());
     s.execute("block.set", &json!({"id": b, "frame": {"origin": [0, 100, 0], "x": [1, 0, 0], "y": [0, 1, 0], "z": [0, 0, 1]}})).unwrap();
     let lifted = part(&s, p1).origin;
+    // Out of the lifted block to the root and back into it: the part stays where it is.
+    s.execute("object.reparent", &json!({"ids": [p1]})).unwrap();
+    assert_eq!(part(&s, p1).origin, lifted);
+    s.execute("object.reparent", &json!({"ids": [p1], "block": b})).unwrap();
+    assert_eq!(part(&s, p1).origin, lifted);
+    assert!(s.execute("object.reparent", &json!({"ids": [b], "block": b})).is_err());
+    // Into the block it is already in: no change, no undo step.
+    let before = s.project.clone();
+    s.execute("object.reparent", &json!({"ids": [p1], "block": b})).unwrap();
+    assert_eq!(s.project, before);
+    // A block inside another one, which can't then go into its own child.
+    let inner = id(s.execute("block.create", &json!({"ids": [m], "name": "Inner"})).unwrap());
+    s.execute("object.reparent", &json!({"ids": [inner], "block": b})).unwrap();
+    assert!(s.execute("object.reparent", &json!({"ids": [b], "block": inner})).unwrap_err().contains("own block"));
+    s.execute("object.reparent", &json!({"ids": [inner]})).unwrap();
+    s.execute("block.explode", &json!({"id": inner})).unwrap();
+    assert!(s.execute("object.reparent", &json!({"ids": [1], "block": b})).unwrap_err().contains("Explode"));
     s.execute("block.explode", &json!({"id": b})).unwrap();
     assert_eq!(part(&s, p1).origin, lifted);
     assert!(s.execute("block.create", &json!({"ids": [1]})).is_err());
