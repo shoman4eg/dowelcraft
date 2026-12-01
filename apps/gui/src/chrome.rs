@@ -188,9 +188,8 @@ impl App {
                 if ui.checkbox(&mut self.show_doors, crate::i18n::t("Doors and fronts")).changed() {
                     self.revision += 1;
                 }
-                let guides = self.session.as_ref().is_some_and(|s| !s.project.guides.is_empty());
-                if ui.add_enabled(guides, egui::Button::new(crate::i18n::t("Remove all guide lines"))).clicked() {
-                    self.exec("guide.clear", json!({}));
+                if ui.button(crate::i18n::t("Guide lines…")).clicked() {
+                    self.show_pane(Pane::Guides);
                 }
                 ui.separator();
                 for (mode, label) in Mode::ALL {

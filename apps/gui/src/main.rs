@@ -165,6 +165,7 @@ enum Pane {
     Project,
     Properties,
     Library,
+    Guides,
 }
 
 impl Pane {
@@ -179,6 +180,7 @@ impl Pane {
             Pane::Project => "Project",
             Pane::Properties => "Properties",
             Pane::Library => "Hardware",
+            Pane::Guides => "Guide lines",
         }
     }
 }
@@ -198,7 +200,7 @@ fn default_layout() -> Layout<Pane> {
                 axis: SplitAxis::Horizontal,
                 size: SplitSize::FixedSecond(380.0),
                 first: tabs(vec![Pane::Model]),
-                second: stack(vec![(Pane::Structure, true, Some(300.0)), (Pane::Properties, true, None)]),
+                second: stack(vec![(Pane::Structure, true, Some(300.0)), (Pane::Guides, false, Some(220.0)), (Pane::Properties, true, None)]),
             }),
         }),
         floating: Vec::new(),
@@ -603,6 +605,9 @@ struct App {
     guide_drag: Option<(usize, f64)>,
     /// The guide line in hand: caught on a part edge, it follows the mouse until a click.
     guide_place: Option<viewport::Placing>,
+    /// The "Guide lines" panel: its "by number" form and whether "Remove all" waits for a confirmation.
+    guide_form: GuideTool,
+    guide_clear_ask: bool,
     /// Front view: where the last click was and how many times in a row (`viewport::cycle`).
     clicks: Option<(egui::Pos2, f64, usize)>,
 }
@@ -680,6 +685,8 @@ impl Default for App {
             guiding: None,
             guide_drag: None,
             guide_place: None,
+            guide_form: GuideTool::default(),
+            guide_clear_ask: false,
             clicks: None,
             open: (false, 0.0),
             open_cache: None,
@@ -1035,6 +1042,7 @@ impl eframe::App for App {
                 Pane::Project => side(ui, "project", |ui| self.project_panel(ui)),
                 Pane::Properties => side(ui, "props", |ui| self.properties_panel(ui)),
                 Pane::Library => egui::Frame::new().inner_margin(8).show(ui, |ui| self.library_panel(ui)).inner,
+                Pane::Guides => side(ui, "guides", |ui| self.guides_panel(ui)),
             });
             for a in out.actions {
                 if let Err(e) = self.layout.apply_with_permissions(a, permissions) {
@@ -1754,7 +1762,7 @@ impl App {
             let mut remove = None;
             for (i, d) in self.library.dirs.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    if ui.small_button("✕").on_hover_text(crate::i18n::t("Remove the folder from the library (files are not deleted)")).clicked() {
+                    if ui.small_button("×").on_hover_text(crate::i18n::t("Remove the folder from the library (files are not deleted)")).clicked() {
                         remove = Some(i);
                     }
                     ui.add(egui::Label::new(d.as_str()).truncate()).on_hover_text(d.as_str());
@@ -2095,7 +2103,7 @@ impl App {
         let rects: Vec<_> = design::front_view(&parts, self.show_doors).into_iter().filter(|r| !hidden.contains(&r.part)).collect();
         let Some((lo, hi)) = design::bounds(&rects) else { return };
         // Guide lines across the view: X and Y (Z goes into the screen).
-        let guides: Vec<design::Guide> = self.session.as_ref().map(|s| s.project.guides.iter().filter(|g| g.axis < 2).copied().collect()).unwrap_or_default();
+        let guides: Vec<design::Guide> = self.session.as_ref().map(|s| s.project.guides.iter().filter(|g| g.axis < 2 && !g.hidden).copied().collect()).unwrap_or_default();
         let (resp, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
         let area = resp.rect.shrink(30.0);
         let k = ((area.width() as f64) / (hi[0] - lo[0]).max(1.0)).min((area.height() as f64) / (hi[1] - lo[1]).max(1.0));
@@ -2178,14 +2186,14 @@ impl App {
             if axis == 0 { [Pos2::new(p.x, resp.rect.top()), Pos2::new(p.x, resp.rect.bottom())] } else { [Pos2::new(resp.rect.left(), p.y), Pos2::new(resp.rect.right(), p.y)] }
         };
         let all_guides = self.session.as_ref().map(|s| s.project.guides.clone()).unwrap_or_default();
-        for (i, g) in all_guides.iter().enumerate().filter(|(_, g)| g.axis < 2) {
+        for (i, g) in all_guides.iter().enumerate().filter(|(_, g)| g.axis < 2 && !g.hidden) {
             let at = self.guide_drag.filter(|(j, _)| *j == i).map_or(g.at, |(_, at)| at);
             painter.extend(egui::Shape::dashed_line(&guide_line(g.axis, at), Stroke::new(1.0, viewport::GUIDE), 6.0, 4.0));
         }
         // Snapped to part edges and the other guide lines closer than 10 px, whole mm.
         let snap_line = |axis: usize, v: f64, skip: Option<usize>| -> f64 {
             let edges = rects.iter().flat_map(|fr| if axis == 0 { [fr.x, fr.x + fr.w] } else { [fr.y, fr.y + fr.h] });
-            let lines = all_guides.iter().enumerate().filter(|(j, g)| Some(*j) != skip && g.axis == axis).map(|(_, g)| g.at);
+            let lines = all_guides.iter().enumerate().filter(|(j, g)| Some(*j) != skip && g.axis == axis && !g.hidden).map(|(_, g)| g.at);
             let best = edges.chain(lines).map(|e| e - v).filter(|d| d.abs() < 10.0 / k).min_by(|a, b| a.abs().total_cmp(&b.abs()));
             best.map_or(v.round(), |b| v + b)
         };
@@ -2201,7 +2209,7 @@ impl App {
             if resp.drag_started_by(egui::PointerButton::Primary)
                 && self.guide_place.is_none()
                 && let Some(o) = ui.input(|i| i.pointer.press_origin())
-                && let Some((i, g)) = all_guides.iter().enumerate().filter(|(_, g)| g.axis < 2).find(|(_, g)| if g.axis == 0 { (to(g.at, 0.0).x - o.x).abs() < 4.0 } else { (to(0.0, g.at).y - o.y).abs() < 4.0 })
+                && let Some((i, g)) = all_guides.iter().enumerate().filter(|(_, g)| g.axis < 2 && !g.hidden).find(|(_, g)| if g.axis == 0 { (to(g.at, 0.0).x - o.x).abs() < 4.0 } else { (to(0.0, g.at).y - o.y).abs() < 4.0 })
             {
                 self.guide_drag = Some((i, g.at));
             }

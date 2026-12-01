@@ -193,7 +193,7 @@ impl TextureLib {
                 let mut remove = None;
                 for (i, d) in self.dirs.iter().enumerate() {
                     ui.horizontal(|ui| {
-                        if ui.small_button("✕").on_hover_text(crate::i18n::t("Remove the folder from the library (files are not deleted)")).clicked() {
+                        if ui.small_button("×").on_hover_text(crate::i18n::t("Remove the folder from the library (files are not deleted)")).clicked() {
                             remove = Some(i);
                         }
                         ui.add(egui::Label::new(d.as_str()).truncate()).on_hover_text(d.as_str());

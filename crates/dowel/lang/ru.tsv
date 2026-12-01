@@ -870,3 +870,11 @@ Guide lines: click in the front view — a vertical line, with Shift — a horiz
 Interface scale	Масштаб интерфейса
 or type a number	или наберите число
 click a part edge	щёлкните по краю детали
+Hide all	Скрыть все
+Show all	Показать все
+Hide: not drawn, nothing snaps to it	Скрыть: не рисуется, к ней ничего не прилипает
+No guide lines yet: press G and click a part edge	Направляющих пока нет: нажмите G и щёлкните по краю детали
+Remove all {} guide lines?	Удалить все направляющие ({})?
+Remove all	Удалить все
+Guide lines…	Направляющие…
+Open or create a project	Откройте или создайте проект

@@ -98,12 +98,13 @@ pub fn position_editor(ui: &mut egui::Ui, pos: [f64; 3]) -> Option<[f64; 3]> {
 /// Pick from a list of names; `none` — allow "—". Returns the choice if it changed.
 pub fn choose(ui: &mut egui::Ui, key: impl std::hash::Hash + std::fmt::Debug, value: Option<&str>, names: &[String], none: bool) -> Option<Option<String>> {
     let mut chosen = value.map(str::to_owned);
-    egui::ComboBox::from_id_salt(key).width(VALUE_W).selected_text(value.unwrap_or("—")).show_ui(ui, |ui| {
+    // Built-in names (fasteners) are stored in English and shown in the interface language.
+    egui::ComboBox::from_id_salt(key).width(VALUE_W).selected_text(value.map_or_else(|| "—".to_string(), crate::i18n::t)).show_ui(ui, |ui| {
         if none {
             ui.selectable_value(&mut chosen, None, "—");
         }
         for n in names {
-            ui.selectable_value(&mut chosen, Some(n.clone()), n);
+            ui.selectable_value(&mut chosen, Some(n.clone()), crate::i18n::t(n));
         }
     });
     (chosen.as_deref() != value).then_some(chosen)

@@ -14,9 +14,11 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("project.get", "the whole project as JSON"),
     ("project.rename", "{name}"),
     ("guide.add", "{axis: x|y|z, at: mm} → {index}. A guide line across the model: x — vertical in the front view, y — horizontal, z — depth; dragged and resized parts snap to it"),
-    ("guide.set", "{index, at} — move a guide line"),
+    ("guide.set", "{index, at?, hidden?: true|false} — move, hide or show a guide line"),
     ("guide.remove", "{index}"),
     ("guide.clear", "remove every guide line"),
+    ("guide.hide_all", "hide every guide line (they stay in the project)"),
+    ("guide.show_all", "show every guide line"),
     ("material.add", "{name, thickness, article?, sheet?: [length, width], coef?, trim?: edge trim, kerf?: saw kerf, price?: per m², weight?: kg per m²}"),
     ("material.set", "{name, ...fields} — change a material"),
     ("material.replace", "{from, to, ids?} → {changed} — replace a material everywhere (carcass, doors, back panels, countertops, panels) or only in objects ids; changed counts template fields and panels"),
@@ -218,20 +220,34 @@ fn apply(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String> {
         "guide.add" => {
             let g: Guide = serde_json::from_value(p.clone()).map_err(|e| format!("guide: {e}"))?;
             if let Some(i) = pr.guides.iter().position(|o| o.axis == g.axis && (o.at - g.at).abs() < 0.5) {
+                // A hidden line in that place comes back.
+                pr.guides[i].hidden = false;
                 return Ok(json!({ "index": i }));
             }
             pr.guides.push(g);
             return Ok(json!({ "index": pr.guides.len() - 1 }));
         }
         "guide.set" => {
-            let at = f(p, "at")?;
             let i = idx(p, "index")?;
             let axis = pr.guides.get(i).ok_or_else(|| format!("no guide {i}"))?.axis;
-            // Moved onto another line of the same axis: one line stays.
-            if pr.guides.iter().enumerate().any(|(j, o)| j != i && o.axis == axis && (o.at - at).abs() < 0.5) {
-                pr.guides.remove(i);
-            } else {
-                pr.guides[i].at = at;
+            if let Some(h) = p.get("hidden") {
+                pr.guides[i].hidden = h.as_bool().ok_or("hidden: true or false")?;
+            }
+            if p.get("at").is_some() {
+                let at = f(p, "at")?;
+                // Moved onto another line of the same axis: one line stays.
+                if let Some(j) = pr.guides.iter().enumerate().position(|(j, o)| j != i && o.axis == axis && (o.at - at).abs() < 0.5) {
+                    // The line that stays is shown: a visible line dropped there must not vanish.
+                    pr.guides[j].hidden = false;
+                    pr.guides.remove(i);
+                } else {
+                    pr.guides[i].at = at;
+                }
+            }
+        }
+        "guide.hide_all" | "guide.show_all" => {
+            for g in &mut pr.guides {
+                g.hidden = cmd == "guide.hide_all";
             }
         }
         "guide.remove" => {

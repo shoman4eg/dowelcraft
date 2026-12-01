@@ -164,11 +164,9 @@ impl App {
             None => {}
         }
         // Parameters of the active tool.
-        if self.fill.is_some() || self.modify.is_some() || self.fastening || self.guiding.is_some() {
+        if self.fill.is_some() || self.modify.is_some() || self.fastening {
             ui.separator();
-            if self.guiding.is_some() {
-                self.guide_params(ui);
-            } else if self.fill.is_some() {
+            if self.fill.is_some() {
                 self.fill_params(ui);
             } else if self.modify.is_some() {
                 self.modify_params(ui);
@@ -214,35 +212,73 @@ impl App {
         }
     }
 
-    /// The guide line tool's form: a line by number along any axis (Z too) and the list with removal.
-    fn guide_params(&mut self, ui: &mut egui::Ui) {
-        let Some(mut t) = self.guiding else { return };
-        ui.strong(crate::i18n::t("Guide lines"));
+    /// The "Guide lines" panel: a line by number, the list (hide, position, remove), hide, show and remove them all.
+    pub(crate) fn guides_panel(&mut self, ui: &mut egui::Ui) {
+        use crate::i18n::t;
+        let Some(guides) = self.session.as_ref().map(|s| s.project.guides.clone()) else {
+            ui.weak(t("Open or create a project"));
+            return;
+        };
+        let mut form = self.guide_form;
         ui.horizontal(|ui| {
             for (axis, name) in ["X", "Y", "Z"].into_iter().enumerate() {
-                ui.radio_value(&mut t.axis, axis, name);
+                ui.radio_value(&mut form.axis, axis, name);
             }
-            ui.add(egui::DragValue::new(&mut t.at).speed(1.0).suffix(crate::i18n::t(" mm")));
-            if ui.button(crate::i18n::t("Add")).clicked() {
-                self.exec("guide.add", json!({ "axis": (["x", "y", "z"][t.axis]), "at": t.at }));
+            ui.add(egui::DragValue::new(&mut form.at).speed(1.0).suffix(t(" mm")));
+            if ui.button(t("Add")).clicked() {
+                self.exec("guide.add", json!({ "axis": (["x", "y", "z"][form.axis]), "at": form.at }));
             }
         });
-        self.guiding = Some(t);
-        let guides = self.session.as_ref().map(|s| s.project.guides.clone()).unwrap_or_default();
-        let mut remove = None;
+        self.guide_form = form;
+        ui.horizontal(|ui| {
+            if ui.add_enabled(guides.iter().any(|g| !g.hidden), egui::Button::new(t("Hide all"))).clicked() {
+                self.exec("guide.hide_all", json!({}));
+            }
+            if ui.add_enabled(guides.iter().any(|g| g.hidden), egui::Button::new(t("Show all"))).clicked() {
+                self.exec("guide.show_all", json!({}));
+            }
+        });
+        ui.separator();
+        if guides.is_empty() {
+            self.guide_clear_ask = false;
+            ui.weak(t("No guide lines yet: press G and click a part edge"));
+            return;
+        }
+        let mut cmd = None;
         for (i, g) in guides.iter().enumerate() {
             ui.horizontal(|ui| {
-                ui.label(format!("{} {}", ["X", "Y", "Z"][g.axis], crate::num(g.at)));
-                if ui.small_button("✕").on_hover_text(crate::i18n::t("Remove the guide line")).clicked() {
-                    remove = Some(i);
+                if crate::icons::button(ui, if g.hidden { crate::icons::Icon::EyeOff } else { crate::icons::Icon::Eye }, 18.0, if g.hidden { "Show" } else { "Hide: not drawn, nothing snaps to it" }, false).clicked() {
+                    cmd = Some(("guide.set", json!({ "index": i, "hidden": !g.hidden })));
+                }
+                ui.label(["X", "Y", "Z"][g.axis]);
+                let mut at = g.at;
+                // Applied on release so that a drag is one undo step.
+                let r = crate::expr::add(ui, &mut at, |d| d.speed(1.0).suffix(t(" mm")));
+                if (r.drag_stopped() || (r.changed() && !r.dragged())) && at != g.at {
+                    cmd = Some(("guide.set", json!({ "index": i, "at": at })));
+                }
+                if ui.small_button("×").on_hover_text(t("Remove the guide line")).clicked() {
+                    cmd = Some(("guide.remove", json!({ "index": i })));
                 }
             });
         }
-        if let Some(i) = remove {
-            self.exec("guide.remove", json!({ "index": i }));
+        if let Some((c, p)) = cmd {
+            self.exec(c, p);
         }
-        if !guides.is_empty() && ui.button(crate::i18n::t("Remove all guide lines")).clicked() {
-            self.exec("guide.clear", json!({}));
+        ui.separator();
+        if self.guide_clear_ask {
+            ui.label(t(format!("Remove all {} guide lines?", guides.len())));
+            ui.horizontal(|ui| {
+                if ui.button(t("Remove all")).clicked() {
+                    self.exec("guide.clear", json!({}));
+                    self.guide_clear_ask = false;
+                }
+                if ui.button(t("Cancel")).clicked() {
+                    self.guide_clear_ask = false;
+                }
+            });
+        } else if ui.button(t("Remove all guide lines")).clicked() {
+            self.guide_clear_ask = true;
         }
     }
 

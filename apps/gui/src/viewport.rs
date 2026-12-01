@@ -165,7 +165,7 @@ fn resized(parts: &[Part], guides: &[Guide], i: usize, axes: [usize; 2], h: [i8;
     let p = &parts[i];
     let (mut lo, mut hi) = (p.origin, std::array::from_fn(|k| p.origin[k] + p.size[k]));
     let snap = |k: usize, v: f64| -> f64 {
-        let lines = guides.iter().filter(|g| g.axis == k).map(|g| g.at);
+        let lines = guides.iter().filter(|g| g.axis == k && !g.hidden).map(|g| g.at);
         let best = parts.iter().enumerate().filter(|(j, _)| *j != i).flat_map(|(_, q)| [q.origin[k], q.origin[k] + q.size[k]]).chain(lines).map(|e| e - v).filter(|e| e.abs() < tol).min_by(|a, b| a.abs().total_cmp(&b.abs()));
         best.map_or(v.round(), |b| v + b)
     };
@@ -1287,13 +1287,13 @@ impl Viewport {
             // Snapped to part edges and the other guide lines closer than 10 px, whole mm.
             let snap_line = |axis: usize, v: f64, other: Option<usize>| -> f64 {
                 let edges = parts.iter().filter(|p| !skip(p)).flat_map(|p| [p.origin[axis], p.origin[axis] + p.size[axis]]);
-                let lines = self.guides.iter().enumerate().filter(|(j, g)| Some(*j) != other && g.axis == axis).map(|(_, g)| g.at);
+                let lines = self.guides.iter().enumerate().filter(|(j, g)| Some(*j) != other && g.axis == axis && !g.hidden).map(|(_, g)| g.at);
                 edges.chain(lines).map(|e| e - v).filter(|d| d.abs() < tol).min_by(|a, b| a.abs().total_cmp(&b.abs())).map_or(v.round(), |b| v + b)
             };
             if resp.drag_started_by(egui::PointerButton::Primary)
                 && self.placing.is_none()
                 && let Some(o) = ui.input(|i| i.pointer.press_origin())
-                && let Some((i, g)) = self.guides.iter().enumerate().filter(|(_, g)| axes.contains(&g.axis)).find(|(_, g)| {
+                && let Some((i, g)) = self.guides.iter().enumerate().filter(|(_, g)| axes.contains(&g.axis) && !g.hidden).find(|(_, g)| {
                     let l = self.guide_line(rect, axes, g.axis, g.at);
                     if g.axis == axes[0] { (l[0].x - o.x).abs() < 4.0 } else { (l[0].y - o.y).abs() < 4.0 }
                 })
@@ -1623,7 +1623,7 @@ impl Viewport {
         // Guide lines: dashed across the whole window in front, left and top views (in a turned view a plane is only clutter);
         // the dragged one where the mouse has taken it.
         if let Some(axes) = self.screen_axes() {
-            for (i, g) in self.guides.iter().enumerate().filter(|(_, g)| axes.contains(&g.axis)) {
+            for (i, g) in self.guides.iter().enumerate().filter(|(_, g)| axes.contains(&g.axis) && !g.hidden) {
                 let at = self.guide_drag.filter(|(j, _)| *j == i).map_or(g.at, |(_, at)| at);
                 ui.painter_at(rect).extend(egui::Shape::dashed_line(&self.guide_line(rect, axes, g.axis, at), egui::Stroke::new(1.0, GUIDE), 6.0, 4.0));
             }
@@ -1891,7 +1891,7 @@ mod tests {
         let (_, hi) = resized(&parts, &[], 0, [0, 1], [0, 1], [0.0, 50.4], 10.0);
         assert_eq!(hi[1], 650.0);
         // A guide line at 655 nearby: the top snaps to it.
-        let (_, hi) = resized(&parts, &[Guide { axis: 1, at: 655.0 }], 0, [0, 1], [0, 1], [0.0, 50.4], 10.0);
+        let (_, hi) = resized(&parts, &[Guide { axis: 1, at: 655.0, hidden: false }], 0, [0, 1], [0, 1], [0.0, 50.4], 10.0);
         assert_eq!(hi[1], 655.0);
     }
 

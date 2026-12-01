@@ -967,7 +967,7 @@ fn guide_lines() {
     s.execute("redo", &json!({})).unwrap();
     assert!(s.execute("guide.add", &json!({"axis": "w", "at": 1})).is_err());
     s.execute("guide.set", &json!({"index": 0, "at": 650})).unwrap();
-    assert_eq!(s.project.guides, vec![Guide { axis: 0, at: 650.0 }, Guide { axis: 2, at: 300.0 }]);
+    assert_eq!(s.project.guides, vec![Guide { axis: 0, at: 650.0, hidden: false }, Guide { axis: 2, at: 300.0, hidden: false }]);
     let file = serde_json::to_value(&s.project).unwrap();
     assert_eq!(file["guides"], json!([{"axis": "x", "at": 650.0}, {"axis": "z", "at": 300.0}]));
     assert_eq!(Project::load(&file.to_string()).unwrap().guides, s.project.guides);
@@ -979,7 +979,23 @@ fn guide_lines() {
     assert_eq!(s.project.guides.len(), 2);
     s.execute("guide.remove", &json!({"index": 0})).unwrap();
     assert!(s.execute("guide.remove", &json!({"index": 5})).is_err());
-    assert_eq!(s.project.guides, vec![Guide { axis: 2, at: 300.0 }]);
+    assert_eq!(s.project.guides, vec![Guide { axis: 2, at: 300.0, hidden: false }]);
+    // Hidden lines stay in the project and are written with the flag; adding one in the same place shows it again.
+    s.execute("guide.set", &json!({"index": 0, "hidden": true})).unwrap();
+    assert!(s.project.guides[0].hidden && s.project.guides[0].at == 300.0);
+    assert_eq!(serde_json::to_value(&s.project).unwrap()["guides"], json!([{"axis": "z", "at": 300.0, "hidden": true}]));
+    assert!(s.execute("guide.set", &json!({"index": 0, "hidden": 1})).is_err());
+    s.execute("guide.add", &json!({"axis": "z", "at": 300})).unwrap();
+    assert!(!s.project.guides[0].hidden);
+    // A line moved onto a hidden one merges with it, and the result is shown.
+    s.execute("guide.add", &json!({"axis": "z", "at": 500})).unwrap();
+    s.execute("guide.set", &json!({"index": 0, "hidden": true})).unwrap();
+    s.execute("guide.set", &json!({"index": 1, "at": 300.2})).unwrap();
+    assert_eq!(s.project.guides, vec![Guide { axis: 2, at: 300.0, hidden: false }]);
+    s.execute("guide.hide_all", &json!({})).unwrap();
+    assert!(s.project.guides[0].hidden);
+    s.execute("guide.show_all", &json!({})).unwrap();
+    assert!(!s.project.guides[0].hidden);
     s.execute("guide.clear", &json!({})).unwrap();
     assert!(s.project.guides.is_empty());
     s.execute("undo", &json!({})).unwrap();

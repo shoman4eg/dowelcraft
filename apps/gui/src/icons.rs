@@ -516,7 +516,10 @@ pub fn tool(ui: &mut egui::Ui, enabled: bool, icon: Icon, tooltip: &str, selecte
     let icon_rect = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 19.0), egui::vec2(30.0, 30.0));
     paint(ui.painter(), icon_rect, icon, !enabled);
     let color = if enabled { Color32::from_rgb(0xd7, 0xdb, 0xe0) } else { Color32::from_rgb(0x87, 0x8d, 0x96).gamma_multiply(0.7) };
-    let galley = ui.painter().layout(text, egui::FontId::proportional(11.0), color, rect.width());
+    // A long caption (Russian "Guide lines") gets a smaller font rather than breaking mid-word.
+    let wide = ui.painter().layout_no_wrap(text.clone(), egui::FontId::proportional(11.0), color).size().x;
+    let size = if wide > rect.width() - 2.0 { (11.0 * (rect.width() - 2.0) / wide).max(8.0) } else { 11.0 };
+    let galley = ui.painter().layout(text, egui::FontId::proportional(size), color, rect.width());
     ui.painter().galley(egui::pos2(rect.center().x - galley.size().x / 2.0, rect.top() + 37.0), galley, color);
     remember_hover(&resp, &if enabled { tooltip.clone() } else { crate::i18n::t(format!("{tooltip} (not available now)")) });
     resp.on_hover_text(tooltip)

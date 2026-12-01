@@ -431,6 +431,9 @@ pub struct Guide {
     #[serde(with = "axis_name")]
     pub axis: usize,
     pub at: f64,
+    /// Hidden: not drawn, nothing snaps to it, but kept in the project.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 /// An axis as "x", "y" or "z" in the project file and commands.
