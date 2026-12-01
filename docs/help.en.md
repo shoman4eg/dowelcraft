@@ -59,7 +59,7 @@ dowel-craft designs cabinet furniture: wardrobes, kitchens, chests of drawers, s
 
 Cabinets, corner units and countertops are **templates**: change the width and all parts are recalculated. To edit one part of a template (cut-out, fillet, own size), select it and press “Explode” — the template becomes a set of free panels.
 
-A free panel (the “Free panel” icon) can be placed in any of three planes, moved, rotated, copied as an array, mirrored. Its contour is edited in “Properties”: corner fillets and chamfers, cut-outs.
+A free panel **is drawn by two corners**: the “Free panel” icon → 3D looks from the front, left or top → click the first corner, then the opposite one (part corners attract the mouse, otherwise whole millimetres). From the front it is a front panel, from the top a horizontal one, from the left a vertical one; its thickness is that of the material chosen below the palette. Right click or Esc cancels. A panel can be moved, rotated, copied as an array, mirrored. Its contour is edited in “Properties”: corner fillets and chamfers, cut-outs.
 
 ## Hardware and fasteners
 

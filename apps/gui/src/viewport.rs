@@ -58,6 +58,8 @@ pub enum Click {
     ToolCancel,
     /// The "into opening" tool clicked in the front view: the point in the opening, mm along X and Y.
     Fill([f64; 2]),
+    /// The panel tool drew a rectangle: `panel.add` plane, contour size and the min corner of the box, mm.
+    Draw(&'static str, [f64; 2], [f64; 3]),
 }
 
 /// A guide line being placed: caught on a part edge, it follows the mouse until a click.
@@ -155,6 +157,16 @@ pub fn place_guide(
                 }
             }
         }
+    }
+}
+
+/// A panel drawn in the plane across axis `depth` with corners `lo`, `hi`: its `panel.add` plane and contour size
+/// (front — width × height, horizontal — width × depth, vertical — depth × height).
+fn panel_plane(depth: usize, lo: [f64; 3], hi: [f64; 3]) -> (&'static str, [f64; 2]) {
+    match depth {
+        2 => ("front", [hi[0] - lo[0], hi[1] - lo[1]]),
+        1 => ("horizontal", [hi[0] - lo[0], hi[2] - lo[2]]),
+        _ => ("vertical", [hi[2] - lo[2], hi[1] - lo[1]]),
     }
 }
 
@@ -569,6 +581,10 @@ pub struct Viewport {
     pub fill: Option<FillGhost>,
     /// Overall boxes of cabinets (lo, hi), mm: their width and height are written in the front view.
     pub dims: Vec<([f64; 3], [f64; 3])>,
+    /// The panel tool is on: in a front, left or top view two clicks draw a panel's rectangle.
+    pub drawing: bool,
+    /// The panel tool's first corner, mm, and the screen axes of the view it was set in.
+    draw_from: Option<([usize; 2], [f64; 3])>,
     /// A guide line being dragged: its index and where it is now, mm.
     guide_drag: Option<(usize, f64)>,
 }
@@ -595,6 +611,8 @@ impl Default for Viewport {
             placing: None,
             fill: None,
             dims: Vec::new(),
+            drawing: false,
+            draw_from: None,
             guide_drag: None,
             label: None,
             textures: Vec::new(),
@@ -1193,6 +1211,43 @@ impl Viewport {
         if resp.clicked() { Click::Fill(at) } else { Click::None }
     }
 
+    /// The panel tool under the mouse at `m` in a flat view: the first click sets a corner (a part corner within 10 px,
+    /// otherwise whole mm), the second one the opposite corner — the rectangle of a panel in the screen plane.
+    fn draw_panel(&mut self, ui: &egui::Ui, resp: &egui::Response, rect: egui::Rect, axes: [usize; 2], m: Pos2) -> Click {
+        let depth = 3 - axes[0] - axes[1];
+        let p = self.snap_vertex(m - rect.center(), 10.0).unwrap_or_else(|| {
+            let mut q = [0.0; 3];
+            for a in axes {
+                q[a] = self.mm_at(rect, axes, a, m).round();
+            }
+            q
+        });
+        let painter = ui.painter_at(rect);
+        let ink = Color32::from_rgb(230, 140, 40);
+        let at = |q: [f64; 3]| rect.center() + self.to_screen(q);
+        painter.circle(at(p), 4.0, Color32::WHITE, egui::Stroke::new(1.5, ink));
+        let Some((_, a)) = self.draw_from else {
+            painter.text(m + Vec2::new(12.0, 12.0), egui::Align2::LEFT_TOP, crate::i18n::t("click the first corner"), egui::FontId::proportional(12.0), ink);
+            if resp.clicked() {
+                self.draw_from = Some((axes, p));
+            }
+            return Click::None;
+        };
+        let mut b = p;
+        b[depth] = a[depth];
+        let (lo, hi): ([f64; 3], [f64; 3]) = (std::array::from_fn(|k| a[k].min(b[k])), std::array::from_fn(|k| a[k].max(b[k])));
+        let r = egui::Rect::from_two_pos(at(a), at(b));
+        painter.rect(r, 0.0, Color32::from_rgba_unmultiplied(255, 170, 70, 70), egui::Stroke::new(1.5, Color32::from_rgb(220, 110, 0)), egui::StrokeKind::Middle);
+        let size = [hi[axes[0]] - lo[axes[0]], hi[axes[1]] - lo[axes[1]]];
+        painter.text(r.center_top() - Vec2::new(0.0, 4.0), egui::Align2::CENTER_BOTTOM, format!("{} × {}", crate::num(size[0]), crate::num(size[1])), egui::FontId::proportional(13.0), ink);
+        if !resp.clicked() || size[0] < 1.0 || size[1] < 1.0 {
+            return Click::None;
+        }
+        self.draw_from = None;
+        let (plane, size) = panel_plane(depth, lo, hi);
+        Click::Draw(plane, size, lo)
+    }
+
     /// A guide line across the whole window in a flat view with screen axes `axes`.
     fn guide_line(&self, rect: egui::Rect, axes: [usize; 2], axis: usize, at: f64) -> [egui::Pos2; 2] {
         let mut p: [f64; 3] = std::array::from_fn(|k| f64::from(self.camera.target[k]));
@@ -1343,7 +1398,12 @@ impl Viewport {
         // The "into opening" tool works in the front view; there the mouse belongs to it.
         let front = self.screen_axes() == Some([0, 1]);
         let filling = self.fill.is_some() && front;
-        let busy = guide_axes.is_some() || filling;
+        let draw_axes = if self.drawing { self.screen_axes() } else { None };
+        // A corner set in another view (or before the tool went off) is dropped.
+        if self.draw_from.is_some_and(|(axes, _)| Some(axes) != draw_axes) {
+            self.draw_from = None;
+        }
+        let busy = guide_axes.is_some() || filling || draw_axes.is_some();
         if let Some(axes) = guide_axes {
             let tol = 10.0 * f64::from(self.camera.mm_per_px);
             // Snapped to part edges and the other guide lines closer than 10 px, whole mm.
@@ -1401,6 +1461,11 @@ impl Viewport {
         let snap = self.ruler.as_ref().and_then(|_| ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p))).and_then(|h| self.snap_vertex(h - rect.center(), 10.0));
         if filling && resp.hovered() && let Some(m) = ui.ctx().pointer_hover_pos() {
             click = self.fill_ghost(ui, &resp, rect, parts, m);
+        } else if let Some(axes) = draw_axes
+            && resp.hovered()
+            && let Some(m) = ui.ctx().pointer_hover_pos()
+        {
+            click = self.draw_panel(ui, &resp, rect, axes, m);
         } else if busy {
         } else if self.ruler.is_some() {
             if resp.clicked()
@@ -1421,8 +1486,9 @@ impl Viewport {
                 None => Click::Empty,
             };
         }
-        if (self.guiding || filling) && resp.secondary_clicked() {
+        if (self.guiding || filling || self.drawing) && resp.secondary_clicked() {
             self.guide_drag = None;
+            self.draw_from = None;
             click = Click::ToolCancel;
         } else if resp.secondary_clicked()
             && let Some(pos) = resp.interact_pointer_pos()
@@ -1840,6 +1906,15 @@ mod tests {
             }
         }
         assert!(!Viewport::default().flat());
+    }
+
+    /// A rectangle drawn from the front, top and left becomes a front, horizontal and vertical panel of that size.
+    #[test]
+    fn drawn_rectangle_is_a_panel_in_the_view_plane() {
+        let (lo, hi) = ([100.0, 200.0, 300.0], [700.0, 920.0, 860.0]);
+        assert_eq!(panel_plane(2, lo, hi), ("front", [600.0, 720.0]));
+        assert_eq!(panel_plane(1, lo, hi), ("horizontal", [600.0, 560.0]));
+        assert_eq!(panel_plane(0, lo, hi), ("vertical", [560.0, 720.0]));
     }
 
     /// A line caught on an edge at 720: a typed 50 goes towards the mouse, "-50" away from it, nothing typed — where the mouse is.

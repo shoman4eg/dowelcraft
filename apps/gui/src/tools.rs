@@ -77,9 +77,9 @@ impl App {
                 (Icon::WallCabinet, "wall", "Wall cabinet — above the floor ones"),
                 (Icon::Corner, "corner", "Corner unit (L-shaped)"),
                 (Icon::Countertop, "countertop", "Countertop over the floor cabinets"),
-                (Icon::PanelFree, "panel", "Free panel — size and position in “Properties”"),
+                (Icon::PanelFree, "panel", "Panel by two corners: click a corner, then the opposite one (in 3D from the front, left or top); its thickness is the material's"),
             ] {
-                if tool(ui, can_add, icon, tip, false).clicked() {
+                if tool(ui, can_add, icon, tip, kind == "panel" && self.drawing.is_some()).clicked() {
                     pick = Some(Pick::Add(kind));
                 }
             }
@@ -142,6 +142,7 @@ impl App {
             }
         });
         match pick {
+            Some(Pick::Add("panel")) => self.toggle_draw(),
             Some(Pick::Add(kind)) => self.add_object(kind),
             Some(Pick::Fill(plane)) => self.toggle_fill(plane),
             Some(Pick::Modify(m)) => {
@@ -149,12 +150,13 @@ impl App {
                 self.fastening = false;
                 self.ruler = None;
                 self.guiding = None;
+                self.drawing = None;
                 self.modify = (self.modify != Some(m)).then_some(m);
             }
             Some(Pick::Menu(a)) => self.menu_apply(a),
             Some(Pick::Library) => self.show_pane(Pane::Library),
             Some(Pick::Fasteners) => {
-                (self.fill, self.modify, self.ruler, self.guiding) = (None, None, None, None);
+                (self.fill, self.modify, self.ruler, self.guiding, self.drawing) = (None, None, None, None, None);
                 self.fastening = !self.fastening;
             }
             Some(Pick::Analyze) => self.analyze(),
@@ -164,7 +166,10 @@ impl App {
             None => {}
         }
         // Parameters of the active tool.
-        if self.fill.is_some() || self.modify.is_some() || self.fastening {
+        if self.drawing.is_some() {
+            ui.separator();
+            self.draw_params(ui);
+        } else if self.fill.is_some() || self.modify.is_some() || self.fastening {
             ui.separator();
             if self.fill.is_some() {
                 self.fill_params(ui);
@@ -178,13 +183,13 @@ impl App {
 
     /// The ruler on or off; the other tools step aside.
     pub(crate) fn toggle_ruler(&mut self) {
-        (self.fill, self.modify, self.fastening, self.guiding) = (None, None, false, None);
+        (self.fill, self.modify, self.fastening, self.guiding, self.drawing) = (None, None, false, None, None);
         self.ruler = if self.ruler.is_some() { None } else { Some(crate::viewport::Ruler::default()) };
     }
 
     /// The guide line tool on or off (in the front view, where it is clicked); the other tools step aside.
     pub(crate) fn toggle_guides(&mut self) {
-        (self.fill, self.modify, self.fastening, self.ruler) = (None, None, false, None);
+        (self.fill, self.modify, self.fastening, self.ruler, self.drawing) = (None, None, false, None, None);
         self.guiding = if self.guiding.is_some() || self.session.is_none() { None } else { Some(crate::GuideTool::default()) };
         // Placed in 3D looking from the front, left or top: a turned view turns to the front.
         if self.guiding.is_some() {
@@ -284,6 +289,7 @@ impl App {
 
     /// Toggle the "into opening" tool and show the front view, where it is clicked.
     pub(crate) fn toggle_fill(&mut self, plane: &'static str) {
+        self.drawing = None;
         self.modify = None;
         self.fastening = false;
         self.ruler = None;
@@ -307,6 +313,42 @@ impl App {
             heights: prev.map_or_else(|| "140 280 280".into(), |f| f.heights),
         });
         self.show_3d_front(false);
+    }
+
+    /// The panel tool on or off: the other tools step aside, the material is the last one used or the first one.
+    pub(crate) fn toggle_draw(&mut self) {
+        (self.fill, self.modify, self.fastening, self.ruler, self.guiding) = (None, None, false, None, None);
+        let names: Vec<String> = self.session.as_ref().map_or(Vec::new(), |s| s.project.materials.iter().map(|m| m.name.clone()).collect());
+        // The last material used, while the project still has it.
+        let last = self.draw_material.clone().filter(|m| names.contains(m));
+        self.drawing = if self.drawing.is_some() { None } else { last.or_else(|| names.first().cloned()) };
+        if self.drawing.is_some() {
+            self.show_3d_front(true);
+        }
+    }
+
+    /// The panel tool's form: the material (its thickness is the panel's).
+    fn draw_params(&mut self, ui: &mut egui::Ui) {
+        let Some(s) = &self.session else { return };
+        let names: Vec<String> = s.project.materials.iter().map(|m| m.name.clone()).collect();
+        ui.strong(crate::i18n::t("Panel by two corners"));
+        crate::editors::props(ui, "draw_params", |ui| {
+            crate::editors::caption(ui, "Material");
+            if let Some(Some(m)) = crate::editors::choose(ui, "draw_mat", self.drawing.as_deref(), &names, false) {
+                self.drawing = Some(m);
+            }
+            ui.end_row();
+        });
+        ui.weak(crate::i18n::t("Click a corner, then the opposite one; corners of parts attract the mouse. Right click or Esc — cancel."));
+    }
+
+    /// The panel tool drew a rectangle: the panel is added, selected, and the tool is done.
+    pub(crate) fn draw_at(&mut self, plane: &str, size: [f64; 2], position: [f64; 3]) {
+        let Some(material) = self.drawing.take() else { return };
+        self.draw_material = Some(material.clone());
+        if let Some(id) = self.exec_ret("panel.add", json!({ "material": material, "plane": plane, "size": size, "position": position })).and_then(|v| v.get("id").and_then(Value::as_u64)) {
+            self.select_object(id as u32);
+        }
     }
 
     /// The 3D view, turned to look from the front unless it already does (or, with `flat`, looks from the front, left

@@ -599,6 +599,10 @@ struct App {
     /// The "Guide lines" panel: its "by number" form and whether "Remove all" waits for a confirmation.
     guide_form: GuideTool,
     guide_clear_ask: bool,
+    /// The panel tool is on, with this material: two clicks in a flat 3D view draw a panel.
+    drawing: Option<String>,
+    /// The material the panel tool used last.
+    draw_material: Option<String>,
     /// The "New cabinet" window is open.
     new_cabinet: Option<tools::NewCabinet>,
 }
@@ -676,6 +680,8 @@ impl Default for App {
             guide_form: GuideTool::default(),
             guide_clear_ask: false,
             new_cabinet: None,
+            drawing: None,
+            draw_material: None,
             open: (false, 0.0),
             open_cache: None,
             views: [viewport::Viewport::with_view(0.0, 0.0, "Front"), viewport::Viewport::with_view(90.0, 0.0, "Left"), viewport::Viewport::with_view(0.0, 89.9, "Top")],
@@ -956,8 +962,8 @@ impl eframe::App for App {
         }
         // Esc leaves the tool, and with no tool active, clears the selection.
         if !ctx.text_edit_focused() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            if self.fill.is_some() || self.modify.is_some() || self.fastening || self.ruler.is_some() || self.guiding.is_some() {
-                (self.fill, self.modify, self.fastening, self.ruler, self.guiding, self.guide_drag) = (None, None, false, None, None, None);
+            if self.fill.is_some() || self.modify.is_some() || self.fastening || self.ruler.is_some() || self.guiding.is_some() || self.drawing.is_some() {
+                (self.fill, self.modify, self.fastening, self.ruler, self.guiding, self.guide_drag, self.drawing) = (None, None, false, None, None, None, None);
             } else {
                 self.menu_apply(MenuAct::Deselect);
             }
@@ -1055,6 +1061,7 @@ impl eframe::App for App {
             v.placing = self.guide_place.clone();
             v.fill = fill.clone();
             v.dims = dims.clone();
+            v.drawing = self.drawing.is_some();
         }
         self.update_opening(&ctx);
         self.help_windows(&ctx);
@@ -2292,8 +2299,9 @@ impl App {
                 }
                 c @ (viewport::Click::GuideAdd(..) | viewport::Click::GuideCatch(_) | viewport::Click::GuideAt(..)) => self.guide_click(c),
                 viewport::Click::GuideSet(i, at) => self.exec("guide.set", json!({ "index": i, "at": at })),
-                viewport::Click::ToolCancel => (self.guiding, self.guide_drag, self.guide_place, self.fill) = (None, None, None, None),
+                viewport::Click::ToolCancel => (self.guiding, self.guide_drag, self.guide_place, self.fill, self.drawing) = (None, None, None, None, None),
                 viewport::Click::Fill(at) => self.fill_at(at),
+                viewport::Click::Draw(plane, size, position) => self.draw_at(plane, size, position),
                 viewport::Click::None => {}
             }
             if let Some(r) = resp {
