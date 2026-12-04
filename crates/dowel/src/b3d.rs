@@ -239,14 +239,19 @@ pub fn write(file: &File) -> Vec<u8> {
 }
 
 fn section_bytes(root: &Node) -> Vec<u8> {
-    fn collect<'a>(n: &'a Node, names: &mut Vec<&'a str>) {
-        if !n.name.is_empty() && !names.contains(&n.name.as_str()) {
+    use std::collections::HashMap;
+    // Keep the first-seen dictionary order on disk; index lookups must not
+    // become quadratic when an export contains many drilling definitions.
+    fn collect<'a>(n: &'a Node, names: &mut Vec<&'a str>, indices: &mut HashMap<&'a str, i32>) {
+        if !n.name.is_empty() && !indices.contains_key(n.name.as_str()) {
+            indices.insert(&n.name, names.len() as i32);
             names.push(&n.name);
         }
-        n.children.iter().for_each(|c| collect(c, names));
+        n.children.iter().for_each(|c| collect(c, names, indices));
     }
     let mut names = vec![""];
-    collect(root, &mut names);
+    let mut indices = HashMap::new();
+    collect(root, &mut names, &mut indices);
     let mut out = Vec::new();
     out.extend_from_slice(&(names.len() as u32).to_le_bytes());
     for n in &names {
@@ -255,7 +260,7 @@ fn section_bytes(root: &Node) -> Vec<u8> {
         out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
         out.extend_from_slice(&bytes);
     }
-    let index = |name: &str| -> i32 { if name.is_empty() { -1 } else { names.iter().position(|n| *n == name).expect("name in the dictionary") as i32 } };
+    let index = |name: &str| -> i32 { if name.is_empty() { -1 } else { *indices.get(name).expect("name in the dictionary") } };
     fn node(n: &Node, index: &dyn Fn(&str) -> i32, out: &mut Vec<u8>, root: bool) {
         // The section root is written with its own name index; list elements with −1.
         let i = if root && n.name.is_empty() { 0 } else { index(&n.name) };

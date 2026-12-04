@@ -244,11 +244,16 @@ pub struct WorldHole {
 /// stores holes in its own coordinates; an instance (Type 3001) places them into the model. Standalone holes — Type 3000.
 pub fn world_holes(file: &File) -> Vec<WorldHole> {
     let Some(model) = file.section("Document").and_then(|d| d.get("Model")) else { return Vec::new() };
-    let defs: Vec<(i64, &Node)> = file
-        .section("Document")
-        .and_then(|d| d.get("FurnList"))
-        .map(|l| l.children.iter().filter_map(|f| Some((f.int("FastID")?, f))).collect())
-        .unwrap_or_default();
+    // Preserve the original first-definition-wins behavior for duplicate IDs.
+    // Index once rather than scanning FurnList for every drilling carrier.
+    let mut defs = std::collections::HashMap::new();
+    if let Some(list) = file.section("Document").and_then(|d| d.get("FurnList")) {
+        for f in &list.children {
+            if let Some(id) = f.int("FastID") {
+                defs.entry(id).or_insert(f);
+            }
+        }
+    }
     let mut world = Vec::new();
     fn holes(n: &Node) -> impl Iterator<Item = ([f64; 3], [f64; 3], f64, f64)> + '_ {
         n.children.iter().filter(|h| h.name == "Hole").map(|h| {
@@ -256,7 +261,7 @@ pub fn world_holes(file: &File) -> Vec<WorldHole> {
             ([g("X"), g("Y"), g("Z")], [g("DirX"), g("DirY"), g("DirZ")], 2.0 * g("Radius"), g("Depth"))
         })
     }
-    fn collect(n: &Node, parent: &Xform, defs: &[(i64, &Node)], out: &mut Vec<WorldHole>) {
+    fn collect(n: &Node, parent: &Xform, defs: &std::collections::HashMap<i64, &Node>, out: &mut Vec<WorldHole>) {
         let xf = if n.get("Type").is_some() { parent.then(n) } else { *parent };
         let mut put = |p: [f64; 3], d: [f64; 3], diameter: f64, depth: f64| {
             let r = &xf.r;
@@ -264,7 +269,7 @@ pub fn world_holes(file: &File) -> Vec<WorldHole> {
         };
         match n.int("Type") {
             Some(3001) => {
-                if let Some((_, def)) = n.int("FastID").and_then(|id| defs.iter().find(|(f, _)| *f == id))
+                if let Some(def) = n.int("FastID").and_then(|id| defs.get(&id))
                     && let Some(hs) = def.get("Holes")
                 {
                     holes(hs).for_each(|(p, d, dia, depth)| put(p, d, dia, depth));
