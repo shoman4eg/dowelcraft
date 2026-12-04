@@ -127,7 +127,8 @@ fn panel_node(p: &Part, id: i32) -> Node {
                     f("Thickness", 0.0),
                     leaf("Contour", Value::Blob(contour_blob(&profile))),
                     leaf("Trajectory", Value::Blob(contour_blob(&[Seg::Line { a: g.path[0], b: g.path[1] }]))),
-                    leaf("Front", Value::False),
+                    // Keep the native back-groove flag (wire tag 2).
+                    leaf("Front", Value::True),
                 ])
             })
             .collect();
@@ -249,7 +250,8 @@ pub fn file(pr: &Project) -> Result<File, String> {
             f("LDistance", 0.0),
             f("LDistance.Min", 0.0),
             f("LDistance.Max", 0.0),
-            leaf("Furniture", Value::True),
+            // Keep the native article flag (wire tag 1).
+            leaf("Furniture", Value::False),
             leaf("FileType", Value::U8(1)),
             obj("ExtraInfo", Vec::new()),
             obj("RotationList", Vec::new()),
@@ -284,6 +286,37 @@ mod tests {
         let fr = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]);
         let q = quaternion(&fr);
         assert!((q[0] + 0.5f64.sqrt()).abs() < 1e-12 && q[1] == 0.0 && q[2] == 0.0 && (q[3] - 0.5f64.sqrt()).abs() < 1e-12, "{q:?}");
+    }
+
+    #[test]
+    fn clipped_and_unclipped_edges_survive_export() {
+        let mut s = Session::new(Project::new("Edge clipping"));
+        s.execute("material.add", &json!({"name": "Chipboard 16", "thickness": 16})).unwrap();
+        s.execute("edge.add", &json!({"name": "PVC thin", "article": "A", "thickness": 0.4, "width": 19})).unwrap();
+        s.execute("edge.add", &json!({"name": "PVC thick", "article": "B", "thickness": 2, "width": 22})).unwrap();
+        let id = s.execute("panel.add", &json!({"material": "Chipboard 16", "plane": "vertical", "size": [560, 720]})).unwrap()["id"].clone();
+        for (segment, edge, clip, allowance) in [
+            (0, "PVC thin", true, 0.0),
+            (1, "PVC thick", false, 0.3),
+            (2, "PVC thick", true, 0.2),
+            (3, "PVC thin", false, 0.0),
+        ] {
+            s.execute("panel.edge", &json!({"id": id, "segments": [segment], "edge": edge, "clip": clip, "allowance": allowance})).unwrap();
+        }
+        let parts = design::build(&s.project).unwrap();
+        let data = b3d(&s.project).unwrap();
+        let parsed = crate::b3d::parse(&data).unwrap();
+        let exported = crate::panel::panels(&parsed);
+        assert!(exported.skipped.is_empty());
+        assert_eq!(exported.panels.len(), 1);
+        let source = &parts[0].panel;
+        let result = &exported.panels[0];
+        assert_eq!(source.edges.len(), 4);
+        assert_eq!(result.edges, source.edges);
+        assert_eq!(result.size, (560.0, 720.0));
+        assert_eq!(result.blank(), source.blank());
+        assert_eq!(result.cut_size(), source.cut_size());
+        assert_eq!(result.edges.iter().filter(|e| e.clip).count(), 2);
     }
 
     /// Our project → .b3d → parse: same slabs, sizes, edge banding, placement and drilling.
