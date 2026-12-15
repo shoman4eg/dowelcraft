@@ -104,8 +104,10 @@ fn panel_node(p: &Part, id: i32) -> Node {
                 s("Sign", crate::panel::material_name(&e.material)),
                 f("Overhung", 0.0),
                 f("Allowance", e.allowance),
-                leaf("Clip", if e.clip { Value::True } else { Value::False }),
             ]);
+            if e.clip {
+                b.push(leaf("Clip", Value::False));
+            }
             obj("Butt", b)
         })
         .collect();
@@ -316,5 +318,52 @@ mod tests {
         // Blocks: one per top-level object.
         assert_eq!(ex.blocks.len(), 3);
         assert_eq!(back.section("Header").and_then(|h| h.get("Article")).and_then(|a| a.str("Name")), Some("Export"));
+    }
+
+    #[test]
+    fn clip_panel_matches_native_b3d() {
+        fn find_panel(n: &Node) -> Option<&Node> {
+            if n.int("Type") == Some(4002) {
+                return Some(n);
+            }
+            n.children.iter().find_map(find_panel)
+        }
+
+        let mut s = Session::new(Project::new("Clip"));
+        s.execute("material.add", &json!({"name": "Chipboard 16", "thickness": 16})).unwrap();
+        s.execute("edge.add", &json!({"name": "PVC 2", "thickness": 2, "width": 19})).unwrap();
+        s.execute("edge.add", &json!({"name": "PVC 0.5", "thickness": 0.5, "width": 19})).unwrap();
+        let id = s.execute("panel.add", &json!({"material": "Chipboard 16", "plane": "front", "size": [500, 700], "position": [0, 0, 0]})).unwrap()["id"].clone();
+        s.execute("panel.edge", &json!({"id": id, "segments": [0, 2], "edge": "PVC 2", "clip": true, "allowance": 0.25})).unwrap();
+        s.execute("panel.edge", &json!({"id": id, "segments": [1, 3], "edge": "PVC 0.5", "clip": false})).unwrap();
+
+        let back = crate::b3d::parse(&b3d(&s.project).unwrap()).unwrap();
+        let model = back.section("Document").and_then(|d| d.get("Model")).unwrap();
+        let raw = find_panel(model).unwrap();
+        let butts = &raw.get("Butts").unwrap().children;
+        assert_eq!(butts.len(), 4);
+        for butt in butts {
+            let segment = butt.int("Elem").unwrap();
+            let clip = butt.get("Clip").map(|c| &c.value);
+            if segment == 0 || segment == 2 {
+                assert!(matches!(clip, Some(Value::False)));
+                assert_eq!((butt.str("Mat"), butt.f64("Thick"), butt.f64("Width"), butt.f64("Allowance")), (Some("PVC 2"), Some(2.0), Some(19.0), Some(0.25)));
+            } else {
+                assert!(clip.is_none());
+                assert_eq!((butt.str("Mat"), butt.f64("Thick"), butt.f64("Width"), butt.f64("Allowance")), (Some("PVC 0.5"), Some(0.5), Some(19.0), Some(0.0)));
+            }
+        }
+
+        let ex = crate::panel::panels(&back);
+        assert!(ex.skipped.is_empty());
+        assert_eq!(ex.panels.len(), 1);
+        let panel = &ex.panels[0];
+        assert_eq!(panel.size, (500.0, 700.0));
+        assert_eq!(panel.blank(), (500.0, 696.5));
+        assert_eq!(panel.cut_size(), (500.0, 696.5));
+        assert_eq!(panel.edges.len(), 4);
+        for edge in &panel.edges {
+            assert_eq!(edge.clip, edge.segment == 0 || edge.segment == 2);
+        }
     }
 }
