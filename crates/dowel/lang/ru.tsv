@@ -316,7 +316,7 @@ Edge {}: {} mm	Торец {}: {} мм
 model	модель
 folder: {}	папка: {}
 Place	Поставить
-Placed to the right of the modules; then move it in “Properties”	Встанет справа от модулей; дальше — сдвиг в «Свойствах»
+With a door and body panel selected — automatic hinge placement (left/right/up/down); with one door or drawer front selected — automatic handle placement; otherwise placed to the right of the modules; then move it in “Properties”	С выделенными дверцей и корпусной панелью — автоматическая установка петель (влево/вправо/вверх/вниз); с одной дверцей или фасадом ящика — автоматическая установка ручки; иначе — справа от модулей, затем сдвиг в «Свойствах»
 Found: {}	Найдено: {}
 Hidden lines removed	Без невидимых
 Hidden lines thin	Невидимые тонкие
@@ -861,6 +861,7 @@ Remove all guide lines	Убрать все направляющие
 Guide line at the edge	Направляющая по краю
 Left edge	Левый край
 Right edge	Правый край
+Auto (opposite hinges)	Авто (противоположно петлям)
 Bottom edge	Нижний край
 Top edge	Верхний край
 Back edge	Задний край
@@ -890,3 +891,31 @@ Panel by two corners: click a corner, then the opposite one (in 3D from the fron
 Panel by two corners	Панель по двум углам
 click the first corner	щёлкните в первый угол
 Click a corner, then the opposite one; corners of parts attract the mouse. Right click or Esc — cancel.	Щёлкните в угол, затем в противоположный; углы деталей притягивают мышь. Правая кнопка или Esc — отмена.
+Handle placement	Размещение ручки
+Hinge placement	Размещение петли
+Orientation	Ориентация
+Auto	Авто
+Horizontal	Горизонтально
+Vertical	Вертикально
+Horizontal position	Расположение по горизонтали
+Vertical position	Расположение по вертикали
+Center	По центру
+Offset	Отступ
+Hinge count	Количество петель
+Automatic by door height	Автоматически по высоте дверцы
+Count	Количество
+End offset	Отступ от края
+32 mm grid	Сетка 32 мм
+Grid origin	Начало сетки
+Reset to defaults	Сбросить настройки
+With a door and body panel selected — hinge placement settings; with one door or drawer front selected — handle placement settings; otherwise placed to the right of the modules; then move it in “Properties”	Если выбраны дверца и панель корпуса — открываются настройки размещения петли; если выбраны одна дверца или фасад ящика — настройки размещения ручки; иначе модель ставится справа от модулей, затем её можно передвинуть в «Свойствах»
+Placement scheme	Схема размещения
+Current settings	Текущие настройки
+Scheme name	Название схемы
+Save scheme	Сохранить схему
+Delete scheme	Удалить схему
+Enter a scheme name	Укажите название схемы
+Count rules by door size	Количество петель по размеру дверцы
+Up to	До
+hinges	петель
++ Add row	+ Добавить строку

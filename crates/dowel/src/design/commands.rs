@@ -65,13 +65,14 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("door.add", "{at: [x, y] a point in the opening in the front view, material, mount?: overlay|half|inset (overlay by default), double?: true, gap?: 2, edge?, hinges?: left|right|none} → {block id}. A door with hinges: a ⌀35 cup in the door, the plate in the side; the number of hinges depends on height"),
     ("drawers.add", "{at, material, heights: [fronts, bottom up; 0 — auto, sharing the rest of the opening], mount?: overlay|half|inset, gap?: 2, depth?: runner length, bottom?: bottom material, edge?} → {block id}. Drawers into an opening: boxes, fronts, runners with drilling in the sides"),
     ("furniture.add", "{path: a .fr3d file, position?: [x,y,z] min corner of the box, name?} → {id}. A hardware model: its holes go into the panels it touches; move it with object.move/rotate"),
+    ("furniture.place", "{path, hosts: {front: PartRef} | {door, body: PartRef}, layout?: ...} → {id, count, ...}. With one door or drawer front ({front}) places one FR3D handle: actual mounting holes along local -Z, automatic orientation by front proportions, or orientation?: auto|horizontal|vertical; scheme?: center|top|side with top_offset? (50), side?: left|right, side_offset? (50), vertical_offset? (0), or anchor?: {horizontal?: center|left|right|auto, horizontal_offset? (50), vertical?: center|top|bottom, vertical_offset? (50)} (anchor cannot be combined with scheme; horizontal auto puts the handle on the edge opposite the door's hinge side, taken from already-placed hinge cups or, failing that, from the cabinet body); offsets are measured from the relevant front edge to the mounting-pattern center. With a door and body panel ({door, body}) places complete FR3D hinges on a vertical side (left/right) or horizontal top/bottom panel (up/down); layout?: {count?, count_rules?: [{max_span, count}], end_offset?, system32?, grid_origin?}. count_rules selects the hinge count by door span and cannot be combined with count; hinge end_offset defaults to 100 mm and system32 aligns mounting-plate holes to the 32 mm grid. When FurnType is recognized it must match the selected profile; when DatumMode is present handles require mode 1 and hinges require a multi-face mode other than 1; missing metadata falls back to geometry. Handle recognition merges concentric mounting bores; hinge recognition detects the cup geometrically, merges duplicate operations, ignores markers/opposite/service holes and stores only the selected door and mounting-plate operations"),
     ("fastener.def", "{name, holes: [{panel: a|b, at, at_t?, at_tb?, dir, diameter, depth, depth_t?}], offset, step, min, max, grid?: 32 — spacing a multiple of it, centred, rows?: [below, above] — spare holes in A} — a custom fastener for the catalogue (joint coordinates: X into panel b, Y along b's normal, Z along the joint)"),
     ("panel.set", "{id, name?, material?, frame?: {origin, x, y, z}, ...fields} — a panel of the object tree"),
     ("panel.remove", "{id}"),
     ("block.set", "{id, name?, frame?} — a block of the object tree"),
     ("block.remove", "{id} — a block with all its contents"),
     ("cabinet.explode", "{id} — explode a cabinet: its parts become panels of a block with the same number (likewise corner.explode, countertop.explode)"),
-    ("parts", "the parts list: name, material, length, width, thickness, cabinet"),
+    ("parts", "the parts list: ref {owner,id,nth}, name, kind, material, length, width, thickness, origin, size, cabinet"),
     ("check", "model check: overlapping panels, fasteners and hardware without a panel, parts larger than a sheet → [{kind, message, parts}]"),
     ("undo", "undo the last change"),
     ("redo", "redo what was undone"),
@@ -134,10 +135,14 @@ impl Session {
                 return Ok(Value::Array(
                     parts
                         .iter()
-                        .map(|part| {
+                        .enumerate()
+                        .map(|(i, part)| {
+                            let nth = parts[..i].iter().filter(|p| p.owner == part.owner && p.id == part.id).count();
                             let (l, w) = part.panel.cut_size();
                             json!({
+                                "ref": {"owner": part.owner, "id": part.id, "nth": nth},
                                 "pos": part.panel.pos, "name": part.panel.name, "owner": part.owner,
+                                "kind": part.kind, "origin": part.origin, "size": part.size,
                                 "material": crate::panel::material_name(&part.panel.material),
                                 "length": l, "width": w, "thickness": part.panel.thickness,
                             })
@@ -405,6 +410,7 @@ fn apply(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String> {
             pr.objects.push(Object::Furniture(Furniture { id, name, kind: m.kind, source: path.to_string(), frame: Frame { origin, ..Frame::IDENTITY }, holes: m.holes, lo: m.lo, hi: m.hi }));
             return Ok(json!({ "id": id }));
         }
+        "furniture.place" => return crate::hardware::place_fr3d(pr, p),
         "fastener.add" | "fastener.remove" | "fastener.set" | "fastener.auto" | "fastener.def" => return fastener_cmd(pr, cmd, p),
         "panel.contour" | "panel.corner" | "panel.cutout" | "panel.resize" | "panel.box" => return shape::command(pr, cmd, p),
         "object.move" | "object.rotate" | "object.mirror" | "object.copy" | "object.remove" | "object.reparent" | "block.create" | "block.explode" => return actions::command(pr, cmd, p),

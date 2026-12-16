@@ -975,6 +975,43 @@ fn doors_and_drawers_open() {
     assert!(clashes(&parts, &motions(&parts, &[])).is_empty());
 }
 
+#[test]
+fn up_and_down_doors_open() {
+    use super::motion::{Motion, clashes, moved, motions, turned};
+    let mut s = Session::new(Project::new("Horizontal hinges"));
+    s.execute("material.add", &json!({"name": "Chipboard 16", "thickness": 16})).unwrap();
+    s.execute("cabinet.add", &json!({"width": 600, "height": 720, "depth": 500, "material": "Chipboard 16", "plinth": 0, "doors": 1})).unwrap();
+    let parts = build(&s.project).unwrap();
+    let door = (0..parts.len()).find(|&i| parts[i].kind == Kind::Door).unwrap();
+    let d = &parts[door];
+    let (bottom, top, front) = (d.origin[1], d.origin[1] + d.size[1], d.origin[2] + d.size[2]);
+    let top_hinge = [d.origin[0] + 100.0, top - 14.0, d.origin[2]];
+    let bottom_hinge = [d.origin[0] + 100.0, bottom + 14.0, d.origin[2]];
+    let top_motion = motions(&parts, &[top_hinge])[door].unwrap();
+    let bottom_motion = motions(&parts, &[bottom_hinge])[door].unwrap();
+    assert!(matches!(top_motion, Motion::SwingX { y, z, side } if y == top && z == front && side == -1.0));
+    assert!(matches!(bottom_motion, Motion::SwingX { y, z, side } if y == bottom && z == front && side == 1.0));
+    let f = 90.0 / super::motion::DOOR_ANGLE;
+    let top_far = moved(top_motion, f, [d.origin[0], bottom, d.origin[2]]);
+    let bottom_far = moved(bottom_motion, f, [d.origin[0], top, d.origin[2]]);
+    assert!((top_far[1] - (top - d.size[2])).abs() < 1e-6 && (top_far[2] - (front + d.size[1])).abs() < 1e-6, "{top_far:?}");
+    assert!((bottom_far[1] - (bottom + d.size[2])).abs() < 1e-6 && (bottom_far[2] - (front + d.size[1])).abs() < 1e-6, "{bottom_far:?}");
+    assert_eq!(moved(top_motion, f, [d.origin[0], top, front]), [d.origin[0], top, front]);
+    assert_eq!(moved(bottom_motion, f, [d.origin[0], bottom, front]), [d.origin[0], bottom, front]);
+    let top_normal = turned(top_motion, f, [0.0, 0.0, 1.0]);
+    let bottom_normal = turned(bottom_motion, f, [0.0, 0.0, 1.0]);
+    assert!((top_normal[1] - 1.0).abs() < 1e-6 && top_normal[2].abs() < 1e-6);
+    assert!((bottom_normal[1] + 1.0).abs() < 1e-6 && bottom_normal[2].abs() < 1e-6);
+    let mut obstacle = d.clone();
+    obstacle.kind = Kind::Body;
+    obstacle.origin = [d.origin[0], top, front + 100.0];
+    obstacle.size = [d.size[0], 100.0, 100.0];
+    let pair = vec![d.clone(), obstacle];
+    let hit = clashes(&pair, &motions(&pair, &[top_hinge]));
+    assert_eq!(hit, [0, 1]);
+    assert!(clashes(&pair, &motions(&pair, &[bottom_hinge])).is_empty());
+}
+
 /// Guide lines: added (the same place twice is one line), moved, removed, saved in the file as "x"/"y"/"z", undone.
 #[test]
 fn guide_lines() {
