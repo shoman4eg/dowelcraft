@@ -24,7 +24,22 @@ fn hinge_holes() -> Vec<WorldHole> {
     ]
 }
 
+fn handle_holes() -> Vec<WorldHole> {
+    vec![
+        hole([-64.0, 0.0, 0.0], [0.0, 0.0, -1.0], 5.0, 18.0),
+        hole([64.0, 0.0, 0.0], [0.0, 0.0, -1.0], 5.0, 18.0),
+        hole([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 4.0, 3.0),
+        hole([-64.0, 0.0, 1.0], [0.0, 0.0, -1.0], 5.0, 1.0),
+        hole([0.0, 10.0, 0.0], [1.0, 0.0, 0.0], 3.0, 5.0),
+        hole([0.0, 0.0, 0.0], [0.0, 0.0, -1.0], 2.0, 0.1),
+    ]
+}
+
 fn write_model(holes: &[WorldHole]) -> std::path::PathBuf {
+    write_model_with_metadata(holes, None, None)
+}
+
+fn write_model_with_metadata(holes: &[WorldHole], furn_type: Option<&str>, datum_mode: Option<u8>) -> std::path::PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let nodes = holes.iter().map(|h| Node {
         name: String::new(),
@@ -41,16 +56,28 @@ fn write_model(holes: &[WorldHole]) -> std::path::PathBuf {
             leaf("Depth", BValue::F64(h.depth)),
         ],
     });
-    let file = File { sections: vec![Node { name: "Document".into(), value: BValue::Obj, children: vec![Node { name: "Model".into(), value: BValue::Obj, children: nodes.collect() }] }] };
+    let mut article = vec![leaf("Name", BValue::Str("Test model".into()))];
+    if let Some(furn_type) = furn_type {
+        article.push(leaf("FurnType", BValue::Str(furn_type.into())));
+    }
+    if let Some(datum_mode) = datum_mode {
+        article.push(leaf("DatumMode", BValue::U8(datum_mode)));
+    }
+    let header = Node { name: "Header".into(), value: BValue::Obj, children: vec![Node { name: "Article".into(), value: BValue::Obj, children: article }] };
+    let file = File { sections: vec![header, Node { name: "Document".into(), value: BValue::Obj, children: vec![Node { name: "Model".into(), value: BValue::Obj, children: nodes.collect() }] }] };
     let path = std::env::temp_dir().join(format!("dowel-hinge-{}-{}.fr3d", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     dowel::write(&path, dowel::b3d::write(&file)).unwrap();
     path
 }
 
 fn project() -> Session {
-    let mut s = Session::new(Project::new("Hinges"));
+    project_sized(600.0, 720.0)
+}
+
+fn project_sized(width: f64, height: f64) -> Session {
+    let mut s = Session::new(Project::new("Hardware"));
     s.execute("material.add", &json!({"name": "Chipboard 16", "thickness": 16})).unwrap();
-    s.execute("cabinet.add", &json!({"width": 600, "height": 720, "depth": 500, "material": "Chipboard 16", "doors": 1})).unwrap();
+    s.execute("cabinet.add", &json!({"width": width, "height": height, "depth": 500, "material": "Chipboard 16", "doors": 1})).unwrap();
     s
 }
 
@@ -486,7 +513,7 @@ fn complete_vendor_hinges_place_when_local_library_is_available() {
         let mut s = project();
         let door = part_ref(&mut s, "Door");
         let side = part_ref(&mut s, "Left side");
-        let out = s.execute("furniture.place", &request(&path, door, side)).unwrap_or_else(|e| panic!("{marker}: {e}"));
+        let out = s.execute("furniture.place", &request(&path, door, side)).unwrap_or_else(|e| panic!("{marker} ({}): {e}", path.display()));
         assert_eq!(out["count"], 2);
         assert!(dowel::design::furniture_lost_holes(&s.project).is_empty());
         let parts = build(&s.project).unwrap();
@@ -499,4 +526,545 @@ fn complete_vendor_hinges_place_when_local_library_is_available() {
     if checked > 0 {
         assert_eq!(checked, markers.len());
     }
+}
+
+fn handle_request(path: &std::path::Path, front: PartRef) -> Value {
+    json!({"path": path, "hosts": {"front": front}})
+}
+
+#[test]
+fn handle_center_uses_actual_screws_filters_service_holes_and_persists() {
+    let path = write_model(&handle_holes());
+    let model = dowel::library::read(&path).unwrap();
+    let mut s = project();
+    let front = part_ref(&mut s, "Door");
+    let before = s.project.clone();
+    let out = s.execute("furniture.place", &handle_request(&path, front)).unwrap();
+    assert_eq!(out["count"], 1);
+    assert_eq!(out["kind"], "handle");
+    assert_eq!(out["orientation"], "vertical");
+    assert_eq!(out["scheme"], "center");
+    assert_eq!(out["offsets"], json!({}));
+    close(out["pattern_span"].as_f64().unwrap(), 128.0);
+    assert_eq!(out["hole_centers"].as_array().unwrap().len(), 2);
+    let id = out["id"].as_u64().unwrap() as u32;
+    let furniture = s.project.objects.iter().find_map(|o| match o {
+        Object::Furniture(f) if f.id == id => Some(f),
+        _ => None,
+    }).unwrap();
+    assert_eq!(furniture.kind, dowel::i18n::bazis("library.handle"));
+    assert_eq!(furniture.holes, model.holes[..2].to_vec());
+    furniture.frame.check().unwrap();
+    let parts = build(&s.project).unwrap();
+    let door = front.resolve(&parts).unwrap();
+    let (x0, y0) = (door.origin[0], door.origin[1]);
+    let (w, h) = (door.size[0], door.size[1]);
+    let face = door.origin[2] + door.size[2];
+    let mut centers: Vec<[f64; 3]> = out["hole_centers"].as_array().unwrap().iter().map(|v| serde_json::from_value(v.clone()).unwrap()).collect();
+    centers.sort_by(|a, b| a[1].total_cmp(&b[1]));
+    for (center, y) in centers.iter().zip([y0 + h / 2.0 - 64.0, y0 + h / 2.0 + 64.0]) {
+        close(center[0], x0 + w / 2.0);
+        close(center[1], y);
+        close(center[2], face);
+    }
+    assert_eq!(door.panel.holes.len(), 2);
+    for hole in &door.panel.holes {
+        assert_eq!(hole.diameter, 5.0);
+        close(hole.depth, 18.0);
+    }
+    assert!(dowel::design::furniture_lost_holes(&s.project).is_empty());
+    let after = s.project.clone();
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(s.project, before);
+    s.execute("redo", &json!({})).unwrap();
+    assert_eq!(s.project, after);
+    assert_eq!(Project::load(&s.project.save()).unwrap(), s.project);
+}
+
+#[test]
+fn handle_orientation_and_schemes_use_front_geometry_and_store_offsets() {
+    let path = write_model(&handle_holes());
+    let mut s = project_sized(1000.0, 500.0);
+    let front = part_ref(&mut s, "Door");
+    let out = s.execute("furniture.place", &handle_request(&path, front)).unwrap();
+    assert_eq!(out["orientation"], "horizontal");
+    assert_eq!(out["scheme"], "center");
+    let parts = build(&s.project).unwrap();
+    let door = front.resolve(&parts).unwrap();
+    let (x0, y0) = (door.origin[0], door.origin[1]);
+    let (w, h) = (door.size[0], door.size[1]);
+    let face = door.origin[2] + door.size[2];
+    let mut centers: Vec<[f64; 3]> = out["hole_centers"].as_array().unwrap().iter().map(|v| serde_json::from_value(v.clone()).unwrap()).collect();
+    centers.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    for (center, x) in centers.iter().zip([x0 + w / 2.0 - 64.0, x0 + w / 2.0 + 64.0]) {
+        close(center[0], x);
+        close(center[1], y0 + h / 2.0);
+        close(center[2], face);
+    }
+
+    let mut s = project_sized(1000.0, 500.0);
+    let front = part_ref(&mut s, "Door");
+    let args = json!({"path": path, "hosts": {"front": front}, "layout": {"scheme": "top", "top_offset": 40}});
+    let out = s.execute("furniture.place", &args).unwrap();
+    let parts = build(&s.project).unwrap();
+    let door = front.resolve(&parts).unwrap();
+    assert_eq!(out["scheme"], "top");
+    assert_eq!(out["offsets"], json!({"top_offset": 40.0}));
+    for center in out["hole_centers"].as_array().unwrap() {
+        close(center[1].as_f64().unwrap(), door.origin[1] + door.size[1] - 40.0);
+    }
+
+    let mut s = project();
+    let front = part_ref(&mut s, "Door");
+    let args = json!({
+        "path": path,
+        "hosts": {"front": front},
+        "layout": {"orientation": "vertical", "scheme": "side", "side": "right", "side_offset": 45, "vertical_offset": -30}
+    });
+    let out = s.execute("furniture.place", &args).unwrap();
+    let parts = build(&s.project).unwrap();
+    let door = front.resolve(&parts).unwrap();
+    assert_eq!(out["orientation"], "vertical");
+    assert_eq!(out["scheme"], "side");
+    assert_eq!(out["offsets"], json!({"side": "right", "side_offset": 45.0, "vertical_offset": -30.0}));
+    let mut centers: Vec<[f64; 3]> = out["hole_centers"].as_array().unwrap().iter().map(|v| serde_json::from_value(v.clone()).unwrap()).collect();
+    centers.sort_by(|a, b| a[1].total_cmp(&b[1]));
+    let (x, y) = (door.origin[0] + door.size[0] - 45.0, door.origin[1] + door.size[1] / 2.0 - 30.0);
+    for (center, cy) in centers.iter().zip([y - 64.0, y + 64.0]) {
+        close(center[0], x);
+        close(center[1], cy);
+    }
+
+    let mut s = project();
+    let front = part_ref(&mut s, "Door");
+    let args = json!({"path": path, "hosts": {"front": front}, "layout": {"orientation": "horizontal"}});
+    let out = s.execute("furniture.place", &args).unwrap();
+    assert_eq!(out["orientation"], "horizontal");
+    let mut centers: Vec<[f64; 3]> = out["hole_centers"].as_array().unwrap().iter().map(|v| serde_json::from_value(v.clone()).unwrap()).collect();
+    centers.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    close((centers[1][0] - centers[0][0]).abs(), 128.0);
+    close(centers[0][1], centers[1][1]);
+}
+
+#[test]
+fn handle_single_hole_knob_is_centered() {
+    let path = write_model(&[hole([0.0, 0.0, 0.0], [0.0, 0.0, -1.0], 5.0, 10.0)]);
+    let mut s = project();
+    let front = part_ref(&mut s, "Door");
+    let out = s.execute("furniture.place", &handle_request(&path, front)).unwrap();
+    assert_eq!(out["count"], 1);
+    assert_eq!(out["orientation"], "vertical");
+    close(out["pattern_span"].as_f64().unwrap(), 0.0);
+    assert_eq!(out["hole_centers"].as_array().unwrap().len(), 1);
+    let parts = build(&s.project).unwrap();
+    let door = front.resolve(&parts).unwrap();
+    let center: [f64; 3] = serde_json::from_value(out["hole_centers"][0].clone()).unwrap();
+    close(center[0], door.origin[0] + door.size[0] / 2.0);
+    close(center[1], door.origin[1] + door.size[1] / 2.0);
+    close(center[2], door.origin[2] + door.size[2]);
+    assert_eq!(door.panel.holes.len(), 1);
+    assert!(dowel::design::furniture_lost_holes(&s.project).is_empty());
+}
+
+#[test]
+fn invalid_handles_and_hosts_are_atomic() {
+    let valid = write_model(&handle_holes());
+    let empty = write_model(&[]);
+    let outward = write_model(&[hole([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 5.0, 10.0)]);
+    let marker = write_model(&[hole([0.0, 0.0, 0.0], [0.0, 0.0, -1.0], 2.0, 0.1)]);
+    let nonunit = write_model(&[hole([-64.0, 0.0, 0.0], [0.0, 0.0, -2.0], 5.0, 10.0)]);
+    let noncollinear = write_model(&[
+        hole([-64.0, 0.0, 0.0], [0.0, 0.0, -1.0], 5.0, 10.0),
+        hole([64.0, 0.0, 0.0], [0.0, 0.0, -1.0], 5.0, 10.0),
+        hole([0.0, 20.0, 0.0], [0.0, 0.0, -1.0], 5.0, 10.0),
+    ]);
+    let mut s = project();
+    let before = s.project.clone();
+    let front = part_ref(&mut s, "Door");
+    let side = part_ref(&mut s, "Left side");
+    let cases = vec![
+        handle_request(&empty, front),
+        handle_request(&outward, front),
+        handle_request(&marker, front),
+        handle_request(&nonunit, front),
+        handle_request(&noncollinear, front),
+        handle_request(&valid, side),
+        json!({"path": valid, "hosts": {"front": front}, "layout": {"unknown": true}}),
+        json!({"path": valid, "hosts": {"front": front}, "layout": {"top_offset": 40}}),
+        json!({"path": valid, "hosts": {"front": front}, "layout": {"scheme": "side"}}),
+        json!({"path": valid, "hosts": {"front": front}, "layout": {"scheme": "top", "side": "left"}}),
+        json!({"path": valid, "hosts": {"front": front}, "layout": {"scheme": "top", "top_offset": -1}}),
+        json!({"path": valid, "hosts": {"front": front}, "layout": {"scheme": "top", "top_offset": 0}}),
+        json!({"path": valid, "hosts": {"front": front}, "layout": {"scheme": "side", "side": "left", "side_offset": 0}}),
+    ];
+    for args in cases {
+        assert!(s.execute("furniture.place", &args).is_err(), "{args}");
+        assert_eq!(s.project, before);
+    }
+}
+
+#[test]
+fn duplicate_handles_and_coincident_holes_are_rejected() {
+    let path = write_model(&handle_holes());
+    let same_geometry_other_file = write_model(&handle_holes());
+    let mut s = project();
+    let front = part_ref(&mut s, "Door");
+    let args = handle_request(&path, front);
+    s.execute("furniture.place", &args).unwrap();
+    let placed = s.project.clone();
+    for duplicate in [handle_request(&path, front), handle_request(&same_geometry_other_file, front)] {
+        let error = s.execute("furniture.place", &duplicate).unwrap_err();
+        assert!(error.contains("already placed") || error.contains("coincident"), "{error}");
+        assert_eq!(s.project, placed);
+    }
+}
+
+#[test]
+fn complete_vendor_handles_and_knob_place_when_local_library_is_available() {
+    fn find(root: &std::path::Path, marker: &str) -> Option<std::path::PathBuf> {
+        fn walk(dir: &std::path::Path, marker: &str) -> Option<std::path::PathBuf> {
+            for entry in std::fs::read_dir(dir).ok()? {
+                let path = entry.ok()?.path();
+                if path.is_dir() {
+                    if let Some(found) = walk(&path, marker) {
+                        return Some(found);
+                    }
+                } else if path.file_name().is_some_and(|n| n.to_string_lossy().contains(marker)) {
+                    return Some(path);
+                }
+            }
+            None
+        }
+        walk(root, marker)
+    }
+    let Some(root) = std::env::var_os("DOWEL_HARDWARE_DIR") else {
+        eprintln!("skipping vendor handle test: DOWEL_HARDWARE_DIR is not set");
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let samples = [("ADAGIO RS452AB", 128.0, 2usize), ("128_178", 128.0, 2usize), ("BERGAMO", 0.0, 1usize)];
+    let mut checked = 0;
+    for (marker, span, holes) in samples {
+        let Some(path) = find(&root, marker) else { continue };
+        let mut s = project_sized(1000.0, 500.0);
+        let front = part_ref(&mut s, "Door");
+        let out = s.execute("furniture.place", &handle_request(&path, front)).unwrap_or_else(|e| panic!("{marker}: {e}"));
+        assert_eq!(out["count"], 1);
+        close(out["pattern_span"].as_f64().unwrap(), span);
+        assert_eq!(out["hole_centers"].as_array().unwrap().len(), holes);
+        assert!(dowel::design::furniture_lost_holes(&s.project).is_empty());
+        let parts = build(&s.project).unwrap();
+        let door = front.resolve(&parts).unwrap();
+        assert_eq!(door.panel.holes.len(), holes);
+        checked += 1;
+    }
+    if checked > 0 {
+        eprintln!("checked vendor handle samples: {checked}");
+    }
+}
+
+#[test]
+fn handle_drawer_front_uses_drawer_kind_and_horizontal_default() {
+    let path = write_model(&handle_holes());
+    let mut s = Session::new(Project::new("Drawer handle"));
+    s.execute("material.add", &json!({"name": "Chipboard 16", "thickness": 16})).unwrap();
+    s.execute("cabinet.add", &json!({"width": 600, "height": 720, "depth": 500, "material": "Chipboard 16", "doors": 0})).unwrap();
+    s.execute("drawers.add", &json!({"at": [300, 100], "material": "Chipboard 16", "heights": [150]})).unwrap();
+    let rows = s.execute("parts", &json!({})).unwrap();
+    let row = rows.as_array().unwrap().iter().find(|p| p["kind"] == "drawer").unwrap();
+    let front: PartRef = serde_json::from_value(row["ref"].clone()).unwrap();
+    let out = s.execute("furniture.place", &handle_request(&path, front)).unwrap();
+    assert_eq!(out["orientation"], "horizontal");
+    let parts = build(&s.project).unwrap();
+    let drawer = front.resolve(&parts).unwrap();
+    assert_eq!(drawer.kind, Kind::Drawer);
+    assert_eq!(drawer.panel.holes.len(), 2);
+    assert!(dowel::design::furniture_lost_holes(&s.project).is_empty());
+}
+
+#[test]
+fn handle_metadata_profile_and_topology_are_checked_atomically() {
+    let typed = write_model_with_metadata(&handle_holes(), Some("Handle"), Some(1));
+    let model = dowel::library::read(&typed).unwrap();
+    assert_eq!(model.kind, "Handle");
+    assert_eq!(model.datum_mode, Some(1));
+    let mut s = project();
+    let front = part_ref(&mut s, "Door");
+    s.execute("furniture.place", &handle_request(&typed, front)).unwrap();
+
+    let partial = write_model_with_metadata(&handle_holes(), Some("Handle"), None);
+    let mut s = project();
+    let front = part_ref(&mut s, "Door");
+    s.execute("furniture.place", &handle_request(&partial, front)).unwrap();
+
+    let unknown = write_model_with_metadata(&handle_holes(), Some("Series X"), Some(1));
+    let mut s = project();
+    let front = part_ref(&mut s, "Door");
+    s.execute("furniture.place", &handle_request(&unknown, front)).unwrap();
+
+    let mut s = project();
+    let before = s.project.clone();
+    let front = part_ref(&mut s, "Door");
+    let wrong_type = write_model_with_metadata(&handle_holes(), Some("Shelf support"), Some(1));
+    let error = s.execute("furniture.place", &handle_request(&wrong_type, front)).unwrap_err();
+    assert!(error.contains("identifies a shelf support") && error.contains("selected profile is handle"), "{error}");
+    assert_eq!(s.project, before);
+    let wrong_mode = write_model_with_metadata(&handle_holes(), Some("Handle"), Some(6));
+    let error = s.execute("furniture.place", &handle_request(&wrong_mode, front)).unwrap_err();
+    assert!(error.contains("DatumMode 6") && error.contains("handle profile"), "{error}");
+    assert_eq!(s.project, before);
+}
+
+#[test]
+fn hinge_metadata_profile_and_topology_are_checked_atomically() {
+    for mode in [2u8, 4, 6] {
+        let typed = write_model_with_metadata(&hinge_holes(), Some("Hinge overlay"), Some(mode));
+        let model = dowel::library::read(&typed).unwrap();
+        assert_eq!(model.kind, "Hinge overlay");
+        assert_eq!(model.datum_mode, Some(i64::from(mode)));
+        let mut s = project();
+        let door = part_ref(&mut s, "Door");
+        let side = part_ref(&mut s, "Left side");
+        s.execute("furniture.place", &request(&typed, door, side)).unwrap();
+    }
+
+    let mut s = project();
+    let before = s.project.clone();
+    let door = part_ref(&mut s, "Door");
+    let side = part_ref(&mut s, "Left side");
+    let wrong_type = write_model_with_metadata(&hinge_holes(), Some("Handle"), Some(2));
+    let error = s.execute("furniture.place", &request(&wrong_type, door, side)).unwrap_err();
+    assert!(error.contains("identifies a handle") && error.contains("selected profile is hinge"), "{error}");
+    assert_eq!(s.project, before);
+    let wrong_mode = write_model_with_metadata(&hinge_holes(), Some("Hinge overlay"), Some(1));
+    let error = s.execute("furniture.place", &request(&wrong_mode, door, side)).unwrap_err();
+    assert!(error.contains("DatumMode 1") && error.contains("hinge profile"), "{error}");
+    assert_eq!(s.project, before);
+}
+
+#[test]
+fn handle_merges_concentric_bores_and_ignores_service_holes() {
+    for deeper_first in [false, true] {
+        let mut holes = vec![
+            hole([-64.0, 0.0, 0.0], [0.0, 0.0, -1.0], 5.0, 17.0),
+            hole([64.0, 0.0, 0.0], [0.0, 0.0, -1.0], 5.0, 17.0),
+            hole([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 4.0, 3.0),
+            hole([0.0, 12.0, 0.0], [1.0, 0.0, 0.0], 3.0, 5.0),
+        ];
+        if deeper_first {
+            holes.insert(0, hole([-64.0, 0.0, 0.0], [0.0, 0.0, -1.0], 4.0, 1.0));
+        } else {
+            holes.push(hole([-64.0, 0.0, 0.0], [0.0, 0.0, -1.0], 4.0, 1.0));
+        }
+        let path = write_model(&holes);
+        let mut s = project_sized(1000.0, 500.0);
+        let front = part_ref(&mut s, "Door");
+        let out = s.execute("furniture.place", &handle_request(&path, front)).unwrap();
+        close(out["pattern_span"].as_f64().unwrap(), 128.0);
+        assert_eq!(out["hole_centers"].as_array().unwrap().len(), 2);
+        let parts = build(&s.project).unwrap();
+        let door = front.resolve(&parts).unwrap();
+        assert_eq!(door.panel.holes.len(), 2);
+        for hole in &door.panel.holes {
+            assert_eq!(hole.diameter, 5.0);
+            close(hole.depth, 17.0);
+        }
+        let furniture = dowel::design::furniture(&s.project);
+        assert_eq!(furniture.len(), 1);
+        assert_eq!(furniture[0].0.holes.len(), 2);
+        assert!(dowel::design::furniture_lost_holes(&s.project).is_empty());
+    }
+}
+
+#[test]
+fn hinge_accepts_geometric_cup_size_and_filters_auxiliary_operations() {
+    let mut holes = hinge_holes();
+    holes[0].diameter = 26.0;
+    holes[0].depth = 10.0;
+    holes.push(hole([0.0, 8.0, 0.0], [1.0, 0.0, 0.0], 8.0, 4.0));
+    holes.push(hole([0.0, 30.0, 0.0], [0.0, 0.0, -1.0], 4.0, 6.0));
+    holes.push(hole([37.0, 0.0, 0.0], [0.0, -1.0, 0.0], 3.0, 0.1));
+    let path = write_model(&holes);
+    let mut s = project();
+    let door = part_ref(&mut s, "Door");
+    let side = part_ref(&mut s, "Left side");
+    let out = s.execute("furniture.place", &request(&path, door, side)).unwrap();
+    assert_eq!(out["count"], 2);
+    close(out["cup_diameter"].as_f64().unwrap(), 26.0);
+    close(out["cup_edge_offset"].as_f64().unwrap(), 22.0);
+    let group = out["group"].as_u64().unwrap() as u32;
+    let block = s.project.objects.iter().find_map(|o| match o { Object::Block(b) if b.id == group => Some(b), _ => None }).unwrap();
+    for object in &block.children {
+        let Object::Furniture(f) = object else { panic!("hinge expected") };
+        assert_eq!(f.holes.len(), 5);
+        assert!(f.holes.iter().all(|stored| holes[..5].contains(stored)));
+    }
+    let parts = build(&s.project).unwrap();
+    let door_part = parts.iter().find(|p| p.kind == Kind::Door).unwrap();
+    assert_eq!(door_part.panel.holes.iter().filter(|h| h.diameter == 26.0).count(), 2);
+    assert_eq!(door_part.panel.holes.iter().filter(|h| h.diameter == 8.0).count(), 0);
+    let side_part = parts.iter().find(|p| p.panel.name == "Left side").unwrap();
+    assert_eq!(side_part.panel.holes.len(), 4);
+    assert!(dowel::design::furniture_lost_holes(&s.project).is_empty());
+}
+
+#[test]
+fn handle_anchor_places_pattern_from_selected_edges_or_center() {
+    let path = write_model(&handle_holes());
+    let mut s = project_sized(1000.0, 500.0);
+    let front = part_ref(&mut s, "Door");
+    let args = json!({
+        "path": path,
+        "hosts": {"front": front},
+        "layout": {"orientation": "horizontal", "anchor": {"horizontal": "center", "vertical": "center"}}
+    });
+    let out = s.execute("furniture.place", &args).unwrap();
+    assert_eq!(out["scheme"], "anchor");
+    let parts = build(&s.project).unwrap();
+    let door = front.resolve(&parts).unwrap();
+    let mut centers: Vec<[f64; 3]> = out["hole_centers"].as_array().unwrap().iter().map(|v| serde_json::from_value(v.clone()).unwrap()).collect();
+    centers.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    close((centers[0][0] + centers[1][0]) / 2.0, door.origin[0] + door.size[0] / 2.0);
+    close(centers[0][1], door.origin[1] + door.size[1] / 2.0);
+
+    let mut s = project_sized(1000.0, 500.0);
+    let front = part_ref(&mut s, "Door");
+    let args = json!({
+        "path": path,
+        "hosts": {"front": front},
+        "layout": {"orientation": "horizontal", "anchor": {"horizontal": "left", "horizontal_offset": 80.0, "vertical": "bottom", "vertical_offset": 30.0}}
+    });
+    let out = s.execute("furniture.place", &args).unwrap();
+    let parts = build(&s.project).unwrap();
+    let door = front.resolve(&parts).unwrap();
+    let mut centers: Vec<[f64; 3]> = out["hole_centers"].as_array().unwrap().iter().map(|v| serde_json::from_value(v.clone()).unwrap()).collect();
+    centers.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    close((centers[0][0] + centers[1][0]) / 2.0, door.origin[0] + 80.0);
+    close(centers[0][1], door.origin[1] + 30.0);
+    assert_eq!(out["offsets"], json!({"horizontal": "left", "horizontal_offset": 80.0, "vertical": "bottom", "vertical_offset": 30.0}));
+
+    let mut s = project_sized(1000.0, 500.0);
+    let front = part_ref(&mut s, "Door");
+    let args = json!({
+        "path": path,
+        "hosts": {"front": front},
+        "layout": {"orientation": "vertical", "anchor": {"horizontal": "right", "horizontal_offset": 45.0, "vertical": "top", "vertical_offset": 80.0}}
+    });
+    let out = s.execute("furniture.place", &args).unwrap();
+    let parts = build(&s.project).unwrap();
+    let door = front.resolve(&parts).unwrap();
+    let mut centers: Vec<[f64; 3]> = out["hole_centers"].as_array().unwrap().iter().map(|v| serde_json::from_value(v.clone()).unwrap()).collect();
+    centers.sort_by(|a, b| a[1].total_cmp(&b[1]));
+    close(centers[0][0], door.origin[0] + door.size[0] - 45.0);
+    close((centers[0][1] + centers[1][1]) / 2.0, door.origin[1] + door.size[1] - 80.0);
+    let mut s = project_sized(1000.0, 500.0);
+    let before = s.project.clone();
+    let front = part_ref(&mut s, "Door");
+    for layout in [
+        json!({"scheme": "top", "anchor": {"horizontal": "left"}}),
+        json!({"anchor": {"horizontal": "left", "horizontal_offset": -1.0}}),
+    ] {
+        let args = json!({"path": path, "hosts": {"front": front}, "layout": layout});
+        assert!(s.execute("furniture.place", &args).is_err());
+        assert_eq!(s.project, before);
+    }
+}
+
+#[test]
+fn hinge_count_rules_choose_count_by_door_span() {
+    let path = write_model(&hinge_holes());
+    let mut s = project();
+    let door = part_ref(&mut s, "Door");
+    let side = part_ref(&mut s, "Left side");
+    let mut args = request(&path, door, side);
+    args["layout"] = json!({"count_rules": [{"max_span": 300.0, "count": 2}, {"max_span": 800.0, "count": 3}, {"max_span": 1200.0, "count": 4}]});
+    let out = s.execute("furniture.place", &args).unwrap();
+    assert_eq!(out["count"], 3);
+    assert_eq!(out["offsets"].as_array().unwrap().len(), 3);
+    let parts = build(&s.project).unwrap();
+    let door_part = parts.iter().find(|p| p.kind == Kind::Door).unwrap();
+    assert_eq!(door_part.panel.holes.iter().filter(|h| h.diameter == 35.0).count(), 3);
+
+    let mut s = project();
+    let door = part_ref(&mut s, "Door");
+    let side = part_ref(&mut s, "Left side");
+    let before = s.project.clone();
+    for layout in [
+        json!({"count": 2, "count_rules": [{"max_span": 800.0, "count": 3}]}),
+        json!({"count_rules": [{"max_span": 800.0, "count": 3}, {"max_span": 600.0, "count": 2}]}),
+        json!({"count_rules": [{"max_span": 800.0, "count": 1}]}),
+    ] {
+        let mut args = request(&path, door, side);
+        args["layout"] = layout;
+        assert!(s.execute("furniture.place", &args).is_err());
+        assert_eq!(s.project, before);
+    }
+}
+
+#[test]
+fn handle_auto_places_on_edge_opposite_hinges() {
+    // Hinges on the left side put ⌀35 cups near the door's left edge; the auto handle must go on the right edge.
+    let path = write_model(&handle_holes());
+    let mut s = project();
+    let front = part_ref(&mut s, "Door");
+    let side = part_ref(&mut s, "Left side");
+    s.execute("furniture.place", &request(&write_model(&hinge_holes()), front, side)).unwrap();
+    let args = json!({
+        "path": path,
+        "hosts": {"front": front},
+        "layout": {"orientation": "vertical", "anchor": {"horizontal": "auto", "horizontal_offset": 45.0, "vertical": "center"}}
+    });
+    let out = s.execute("furniture.place", &args).unwrap();
+    assert_eq!(out["scheme"], "anchor");
+    let parts = build(&s.project).unwrap();
+    let door = front.resolve(&parts).unwrap();
+    let mut centers: Vec<[f64; 3]> = out["hole_centers"].as_array().unwrap().iter().map(|v| serde_json::from_value(v.clone()).unwrap()).collect();
+    centers.sort_by(|a, b| a[1].total_cmp(&b[1]));
+    for center in &centers {
+        close(center[0], door.origin[0] + door.size[0] - 45.0);
+    }
+}
+
+#[test]
+fn handle_auto_uses_hinged_door_cups() {
+    // A door already hinged to the right (cups on the right edge) puts the auto handle on the left edge.
+    let path = write_model(&handle_holes());
+    let mut s = Session::new(Project::new("Auto body"));
+    s.execute("material.add", &json!({"name": "Chipboard 16", "thickness": 16})).unwrap();
+    s.execute("cabinet.add", &json!({"width": 600, "height": 720, "depth": 500, "material": "Chipboard 16", "doors": 0})).unwrap();
+    s.execute("door.add", &json!({"at": [300, 360], "material": "Chipboard 16", "hinges": "right"})).unwrap();
+    let front = part_ref(&mut s, "Door");
+    let args = json!({
+        "path": path,
+        "hosts": {"front": front},
+        "layout": {"orientation": "vertical", "anchor": {"horizontal": "auto", "horizontal_offset": 40.0, "vertical": "center"}}
+    });
+    let out = s.execute("furniture.place", &args).unwrap();
+    let parts = build(&s.project).unwrap();
+    let door = front.resolve(&parts).unwrap();
+    let mut centers: Vec<[f64; 3]> = out["hole_centers"].as_array().unwrap().iter().map(|v| serde_json::from_value(v.clone()).unwrap()).collect();
+    centers.sort_by(|a, b| a[1].total_cmp(&b[1]));
+    for center in &centers {
+        close(center[0], door.origin[0] + 40.0);
+    }
+}
+
+#[test]
+fn handle_auto_without_hinges_or_body_is_atomic() {
+    let path = write_model(&handle_holes());
+    // A door with no hinge cups and no body panels of its own owner: auto cannot resolve a hinge side.
+    let mut s = Session::new(Project::new("Auto none"));
+    s.execute("material.add", &json!({"name": "Chipboard 16", "thickness": 16})).unwrap();
+    s.execute("cabinet.add", &json!({"width": 600, "height": 720, "depth": 500, "material": "Chipboard 16", "doors": 0})).unwrap();
+    s.execute("door.add", &json!({"at": [300, 360], "material": "Chipboard 16", "hinges": "none"})).unwrap();
+    let front = part_ref(&mut s, "Door");
+    let before = s.project.clone();
+    let args = json!({
+        "path": path,
+        "hosts": {"front": front},
+        "layout": {"orientation": "vertical", "anchor": {"horizontal": "auto", "horizontal_offset": 40.0, "vertical": "center"}}
+    });
+    let error = s.execute("furniture.place", &args).unwrap_err();
+    assert!(error.contains("auto handle needs the hinge side"), "{error}");
+    assert_eq!(s.project, before);
 }

@@ -15,6 +15,7 @@ mod icons;
 mod keys;
 mod library;
 mod live;
+mod place;
 mod settings;
 mod structure;
 mod textures;
@@ -605,6 +606,8 @@ struct App {
     draw_material: Option<String>,
     /// The "New cabinet" window is open.
     new_cabinet: Option<tools::NewCabinet>,
+    /// The hardware placement settings dialog (a draft of the saved options for this kind).
+    place_dialog: Option<place::PlaceDialog>,
 }
 
 /// The guide line tool: a click in the front view places one; the form adds one by number.
@@ -680,6 +683,7 @@ impl Default for App {
             guide_form: GuideTool::default(),
             guide_clear_ask: false,
             new_cabinet: None,
+            place_dialog: None,
             drawing: None,
             draw_material: None,
             open: (false, 0.0),
@@ -1068,6 +1072,7 @@ impl eframe::App for App {
         self.close_window(&ctx);
         self.texture_window(&ctx);
         self.cabinet_window(&ctx);
+        self.place_window(&ctx);
         self.script_window(&ctx);
         self.problems_window(&ctx);
         self.take_screenshot(&ctx);
@@ -1524,6 +1529,16 @@ impl App {
         Some((door?, body?))
     }
 
+    fn front_selection(&self) -> Option<dowel::hardware::PartRef> {
+        let parts = self.parts.as_ref().ok()?;
+        if self.selection.len() != 1 || self.furniture_sel.is_some() {
+            return None;
+        }
+        let sel = &self.selection[0];
+        let i = sel.find(parts)?;
+        matches!(parts[i].kind, design::Kind::Door | design::Kind::Drawer).then_some(dowel::hardware::PartRef { owner: sel.owner, id: sel.id, nth: sel.nth })
+    }
+
     /// Objects to act on: a tree panel itself, a template part means the whole template.
     fn targets(&self) -> Vec<u32> {
         let Ok(parts) = &self.parts else { return Vec::new() };
@@ -1837,7 +1852,7 @@ impl App {
         for e in &self.library.errors {
             ui.colored_label(Color32::from_rgb(200, 40, 40), e);
         }
-        let editable = self.session.is_some();
+        let editable = self.session.is_some() && self.place_dialog.is_none();
         let right = self.free_x();
         if loading {
             ui.horizontal(|ui| {
@@ -1851,7 +1866,9 @@ impl App {
         let place = library::show(ui, &roots, &self.library.models, &mut self.library.thumbs, editable, &self.library.search);
         if let Some(p) = place {
             if let Some((door, body)) = self.hinge_selection() {
-                self.exec("furniture.place", json!({ "path": p, "hosts": {"door": door, "body": body} }));
+                self.open_place_dialog(p, place::PlaceKind::Hinge, json!({"door": door, "body": body}));
+            } else if let Some(front) = self.front_selection() {
+                self.open_place_dialog(p, place::PlaceKind::Handle, json!({"front": front}));
             } else {
                 self.exec("furniture.add", json!({ "path": p, "position": [right, 0, 0] }));
             }

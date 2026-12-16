@@ -12,6 +12,8 @@ pub struct ModelInfo {
     pub name: String,
     /// `Article/FurnType` (e.g. drawer, hinge), if present.
     pub kind: String,
+    /// `Article/DatumMode` as stored in the file; its numeric semantics are not assumed here.
+    pub datum_mode: Option<i64>,
     /// PNG preview from the header.
     pub thumbnail: Option<Vec<u8>>,
     /// Holes in model coordinates.
@@ -30,6 +32,7 @@ pub fn read(path: &Path) -> Result<ModelInfo, String> {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let name = article.and_then(|a| a.str("Name")).filter(|n| !n.trim().is_empty()).map_or(stem, str::to_string);
     let kind = article.and_then(|a| a.str("FurnType")).unwrap_or_default().to_string();
+    let datum_mode = article.and_then(|a| a.int("DatumMode"));
     let thumbnail = file.section("Header").and_then(|h| h.blob("Thumbnail")).map(<[u8]>::to_vec);
     let holes = panel::world_holes(&file);
     let mut lo = [f64::MAX; 3];
@@ -52,7 +55,7 @@ pub fn read(path: &Path) -> Result<ModelInfo, String> {
     if lo[0] > hi[0] {
         (lo, hi) = ([0.0; 3], [0.0; 3]);
     }
-    Ok(ModelInfo { path: path.to_path_buf(), name, kind, thumbnail, holes, lo, hi, mesh })
+    Ok(ModelInfo { path: path.to_path_buf(), name, kind, datum_mode, thumbnail, holes, lo, hi, mesh })
 }
 
 /// Texture by material article number in the library (as in Bazis: `d(<article>)1.jpg`, e.g. Baltlaminat).
