@@ -476,7 +476,7 @@ fn panel(n: &Node, xf: &Xform) -> Option<(Panel, Xform)> {
                 thickness: b.f64("Thick").unwrap_or(0.0),
                 width: b.f64("Width").unwrap_or(0.0),
                 allowance: b.f64("Allowance").unwrap_or(0.0),
-                clip: matches!(b.get("Clip").map(|c| &c.value), Some(Value::True)),
+                clip: matches!(b.get("Clip").map(|c| &c.value), Some(Value::False)),
                 segment: b.int("Elem")? as usize,
             })
         })
