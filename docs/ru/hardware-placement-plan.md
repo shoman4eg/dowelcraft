@@ -32,7 +32,7 @@
 
 ## 3. Предлагаемое разделение кода
 
-Все новые модули и API в этом разделе — предложение, а не существующие файлы. Текущий реестр [`crates/dowel/src/lib.rs`](../../crates/dowel/src/lib.rs#L3-L21) не содержит модуль `hardware`.
+Первая реализация на ветке `feature/hardware-placement` использует [`hardware.rs`](../../crates/dowel/src/hardware.rs#L1-L47) и [`place_fr3d_hinges`](../../crates/dowel/src/hardware.rs#L327-L424). Ниже предлагается дальнейшее разделение на подмодули для остальных категорий; это не существующая сегодня структура каталогов.
 
 ### Ядро `crates/dowel`
 
@@ -70,7 +70,7 @@ hardware/
 
 ### MCP
 
-Сейчас существует общий инструмент [`command`](../../apps/mcp/src/lib.rs#L67-L86), который передаёт команды в [`Session::execute`](../../apps/mcp/src/lib.rs#L258-L262). Отдельного `furniture.place` нет; предлагаемая команда должна использовать тот же код, что и GUI:
+Существует общий инструмент [`command`](../../apps/mcp/src/lib.rs#L67-L86), который передаёт команды в [`Session::execute`](../../apps/mcp/src/lib.rs#L258-L262). Первая [`furniture.place`](../../crates/dowel/src/hardware.rs#L327-L424) уже использует этот путь; дальнейшие категории и расширенный результат должны сохранять ту же схему:
 
 ```text
 furniture.place {
@@ -85,7 +85,7 @@ furniture.place {
 
 ## 4. Модель данных
 
-Это иллюстративные будущие типы, а не существующие структуры. Сейчас присутствуют, в частности, [`geom::Frame`](../../crates/dowel/src/geom.rs#L6-L17), [`design::Furniture`](../../crates/dowel/src/design/mod.rs#L309-L327), [`panel::WorldHole`](../../crates/dowel/src/panel.rs#L234-L241) и [`design::Session`](../../crates/dowel/src/design/commands.rs#L5-L9).
+Большинство показанных ниже типов — иллюстративные будущие структуры. Уже существуют [`hardware::PartRef`](../../crates/dowel/src/hardware.rs#L14-L28), [`geom::Frame`](../../crates/dowel/src/geom.rs#L6-L17), [`design::Furniture`](../../crates/dowel/src/design/mod.rs#L309-L327), [`panel::WorldHole`](../../crates/dowel/src/panel.rs#L234-L241) и [`design::Session`](../../crates/dowel/src/design/commands.rs#L5-L9). Остальные типы являются предложением для следующих этапов.
 
 Важно разделить категорию, геометрию, хосты и раскладку:
 

@@ -316,7 +316,7 @@ Edge {}: {} mm	Торец {}: {} мм
 model	модель
 folder: {}	папка: {}
 Place	Поставить
-Placed to the right of the modules; then move it in “Properties”	Встанет справа от модулей; дальше — сдвиг в «Свойствах»
+With a door and body panel selected — automatic hinge placement (left/right/up/down); otherwise placed to the right of the modules; then move it in “Properties”	С выделенными дверцей и корпусной панелью — автоматическая установка петель (влево/вправо/вверх/вниз); иначе — справа от модулей, затем сдвиг в «Свойствах»
 Found: {}	Найдено: {}
 Hidden lines removed	Без невидимых
 Hidden lines thin	Невидимые тонкие

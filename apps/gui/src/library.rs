@@ -49,7 +49,7 @@ fn row(ui: &mut egui::Ui, m: &ModelInfo, thumbs: &mut Thumbs, editable: bool, pa
             if let Some(p) = path {
                 ui.weak(crate::i18n::t(format!("folder: {p}")));
             }
-            place = ui.add_enabled(editable, egui::Button::new(crate::i18n::t("Place"))).on_hover_text(crate::i18n::t("Placed to the right of the modules; then move it in “Properties”")).clicked();
+            place = ui.add_enabled(editable, egui::Button::new(crate::i18n::t("Place"))).on_hover_text(crate::i18n::t("With a door and body panel selected — automatic hinge placement (left/right/up/down); otherwise placed to the right of the modules; then move it in “Properties”")).clicked();
         });
     });
     place

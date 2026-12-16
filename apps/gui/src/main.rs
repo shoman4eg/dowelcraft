@@ -1505,6 +1505,25 @@ impl App {
         self.selection.iter().filter_map(|s| s.find(parts)).collect()
     }
 
+    fn hinge_selection(&self) -> Option<(dowel::hardware::PartRef, dowel::hardware::PartRef)> {
+        let parts = self.parts.as_ref().ok()?;
+        if self.selection.len() != 2 || self.furniture_sel.is_some() {
+            return None;
+        }
+        let mut door = None;
+        let mut body = None;
+        for sel in &self.selection {
+            let i = sel.find(parts)?;
+            let part = dowel::hardware::PartRef { owner: sel.owner, id: sel.id, nth: sel.nth };
+            match parts[i].kind {
+                design::Kind::Door if door.is_none() => door = Some(part),
+                design::Kind::Body if body.is_none() => body = Some(part),
+                _ => return None,
+            }
+        }
+        Some((door?, body?))
+    }
+
     /// Objects to act on: a tree panel itself, a template part means the whole template.
     fn targets(&self) -> Vec<u32> {
         let Ok(parts) = &self.parts else { return Vec::new() };
@@ -1831,7 +1850,11 @@ impl App {
         let roots: Vec<PathBuf> = self.library.dirs.iter().map(PathBuf::from).collect();
         let place = library::show(ui, &roots, &self.library.models, &mut self.library.thumbs, editable, &self.library.search);
         if let Some(p) = place {
-            self.exec("furniture.add", json!({ "path": p, "position": [right, 0, 0] }));
+            if let Some((door, body)) = self.hinge_selection() {
+                self.exec("furniture.place", json!({ "path": p, "hosts": {"door": door, "body": body} }));
+            } else {
+                self.exec("furniture.add", json!({ "path": p, "position": [right, 0, 0] }));
+            }
         }
     }
 
