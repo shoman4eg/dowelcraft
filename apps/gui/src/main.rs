@@ -310,19 +310,20 @@ fn script_control(ui: &mut egui::Ui, c: &Value, ev: &mut Vec<ScriptEvent>) {
 struct Library {
     /// Model folders; one tree per folder. Remembered in settings.
     dirs: Vec<String>,
-    models: Vec<dowel::library::ModelInfo>,
+    models: Vec<dowel::library::ModelSummary>,
     errors: Vec<String>,
     search: String,
-    thumbs: library::Thumbs,
+    view: library::View,
+    generation: u64,
     /// Folders already scanned (otherwise scan when the tab is shown).
     scanned: bool,
     /// Background folder scan in progress: the result arrives here (the window doesn't freeze on hundreds of models).
-    pending: Option<std::sync::mpsc::Receiver<(Vec<dowel::library::ModelInfo>, Vec<String>)>>,
+    pending: Option<std::sync::mpsc::Receiver<(Vec<dowel::library::ModelSummary>, Vec<String>)>>,
 }
 
 impl Library {
     fn new(dirs: Vec<String>) -> Self {
-        let mut lib = Library { dirs, models: Vec::new(), errors: Vec::new(), search: String::new(), thumbs: Default::default(), scanned: false, pending: None };
+        let mut lib = Library { dirs, models: Vec::new(), errors: Vec::new(), search: String::new(), view: Default::default(), generation: 0, scanned: false, pending: None };
         // Right at startup, in the background, so everything is ready when the tab opens.
         lib.scan();
         lib
@@ -330,12 +331,15 @@ impl Library {
 
     /// Rescan all folders on a background thread.
     fn scan(&mut self) {
+        if self.pending.is_some() {
+            return;
+        }
         let dirs = self.dirs.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let (mut models, mut errors) = (Vec::new(), Vec::new());
             for d in &dirs {
-                let (m, e) = dowel::library::scan(std::path::Path::new(d));
+                let (m, e) = dowel::library::scan_summary(std::path::Path::new(d));
                 if m.is_empty() && e.is_empty() {
                     errors.push(format!("no .fr3d models in “{d}”"));
                 }
@@ -354,7 +358,8 @@ impl Library {
         match rx.try_recv() {
             Ok((models, errors)) => {
                 (self.models, self.errors) = (models, errors);
-                self.thumbs.clear();
+                self.generation = self.generation.wrapping_add(1);
+                self.view.clear_thumbs();
                 self.pending = None;
                 false
             }
@@ -365,24 +370,6 @@ impl Library {
             }
         }
     }
-}
-
-/// PNG → egui image.
-fn decode_png(data: &[u8]) -> Option<egui::ColorImage> {
-    let mut dec = png::Decoder::new(std::io::Cursor::new(data));
-    dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-    let mut r = dec.read_info().ok()?;
-    let mut buf = vec![0; r.output_buffer_size()];
-    let info = r.next_frame(&mut buf).ok()?;
-    let px = &buf[..info.buffer_size()];
-    let rgba: Vec<u8> = match info.color_type {
-        png::ColorType::Rgba => px.to_vec(),
-        png::ColorType::Rgb => px.chunks(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect(),
-        png::ColorType::Grayscale => px.iter().flat_map(|&g| [g, g, g, 255]).collect(),
-        png::ColorType::GrayscaleAlpha => px.chunks(2).flat_map(|c| [c[0], c[0], c[0], c[1]]).collect(),
-        _ => return None,
-    };
-    Some(egui::ColorImage::from_rgba_unmultiplied([info.width as usize, info.height as usize], &rgba))
 }
 
 /// What a click on the panel contour diagram does.
@@ -1863,7 +1850,7 @@ impl App {
             return;
         }
         let roots: Vec<PathBuf> = self.library.dirs.iter().map(PathBuf::from).collect();
-        let place = library::show(ui, &roots, &self.library.models, &mut self.library.thumbs, editable, &self.library.search);
+        let place = library::show(ui, &roots, &self.library.models, &mut self.library.view, editable, &self.library.search, self.library.generation);
         if let Some(p) = place {
             if let Some((door, body)) = self.hinge_selection() {
                 self.open_place_dialog(p, place::PlaceKind::Hinge, json!({"door": door, "body": body}));
