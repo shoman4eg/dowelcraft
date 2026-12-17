@@ -689,6 +689,15 @@ impl App {
         if let Some(d) = cmds_def.take() {
             self.exec("fastener.def", serde_json::to_value(d).unwrap_or_default());
         }
+        ui.horizontal(|ui| {
+            if ui.button(crate::i18n::t("Scheme editor…")).on_hover_text(crate::i18n::t("Create, edit, duplicate and delete fastener schemes")).clicked() {
+                let def = self.session.as_ref().and_then(|_| project.def(&self.fastener_kind).ok());
+                self.fastener_editor = Some(def.map_or_else(crate::fastener_editor::FastenerEditor::new_blank, crate::fastener_editor::FastenerEditor::from_def));
+            }
+            if ui.button(crate::i18n::t("+ New scheme")).clicked() {
+                self.fastener_editor = Some(crate::fastener_editor::FastenerEditor::new_blank());
+            }
+        });
         ui.weak(crate::i18n::t("Select a cabinet (click any of its parts) or several free panels (Ctrl+click) and press “Apply”. Holes with coordinates appear on both parts of every joint."));
         let ids = self.targets();
         let go = ui.add_enabled(!ids.is_empty(), egui::Button::new(crate::i18n::t("Apply to selection"))).clicked();
