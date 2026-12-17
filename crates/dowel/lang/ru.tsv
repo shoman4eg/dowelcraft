@@ -890,3 +890,80 @@ Panel by two corners: click a corner, then the opposite one (in 3D from the fron
 Panel by two corners	Панель по двум углам
 click the first corner	щёлкните в первый угол
 Click a corner, then the opposite one; corners of parts attract the mouse. Right click or Esc — cancel.	Щёлкните в угол, затем в противоположный; углы деталей притягивают мышь. Правая кнопка или Esc — отмена.
+Fastener schemes	Схемы крепежа
+Catalogue	Справочник
+Search schemes	Поиск схем
++ New scheme	+ Новая схема
+Duplicate current	Копировать текущую
+Fastener scheme	Схема крепежа
+Unsaved changes	Есть несохранённые изменения
+Restore the built-in scheme to its default values?	Восстановить стандартные значения встроенной схемы?
+Delete this scheme from the project catalogue?	Удалить эту схему из справочника проекта?
+Restore default	Восстановить стандартную
+Delete scheme	Удалить схему
+Keep scheme	Оставить схему
+Discard unsaved changes?	Отменить несохранённые изменения?
+Discard changes	Отменить изменения
+Keep editing	Продолжить редактирование
+Save scheme	Сохранить схему
+Save to this project (Ctrl+Z undoes the change)	Сохранить в этот проект (Ctrl+Z отменяет изменение)
+Fastener scheme saved	Схема крепежа сохранена
+The scheme was not saved	Схема не сохранена
+Scheme name	Название схемы
+e.g. Nail 2x30	например, Гвоздь 2x30
+Article	Артикул
+Built-in scheme	Встроенная схема
+Custom scheme	Пользовательская схема
+Used in the project: {}	Используется в проекте: {}
+Restore default…	Восстановить стандартную…
+Delete scheme…	Удалить схему…
+Replace this scheme in the model before deleting it	Перед удалением замените эту схему в модели
+The operation can be undone	Операцию можно отменить
+New scheme — not saved yet	Новая схема — ещё не сохранена
+Placement along the joint	Размещение вдоль стыка
+End offset	Отступ от конца
+Max spacing	Максимальный шаг
+Min points	Минимум точек
+Max points	Максимум точек
+32 mm grid	Сетка 32 мм
+Below	Ниже
+Above	Выше
+Holes at each point	Отверстия в каждой точке
+A — face panel; B — edge panel. Select a hole to edit it; the preview highlights it.	A — панель пластью; B — панель торцом. Выберите отверстие для редактирования — оно подсветится на схеме.
++ Add hole	+ Добавить отверстие
+Duplicate hole	Копировать отверстие
+Move up	Переместить выше
+Move down	Переместить ниже
+Delete hole	Удалить отверстие
+A — face	A — пласть
+B — edge	B — торец
+Diameter	Диаметр
+Through panel A	Сквозное через панель A
+Position X / Y / Z	Позиция X / Y / Z
+X points into panel B, Y across its thickness, Z along the joint.	X направлен внутрь панели B, Y поперёк её толщины, Z вдоль стыка.
+Thickness offsets and advanced options	Поправки на толщину и дополнительные параметры
+Position offset per thickness of A	Поправка позиции на толщину A
+Position offset per thickness of B	Поправка позиции на толщину B
+Depth per thickness of A	Поправка глубины на толщину A
+Cam cup towards the carcass	Чашка эксцентрика внутрь корпуса
+Purchase and price	Покупка и цена
+pcs per point	шт. на точку
+Remove component	Удалить компонент
++ Add purchased component	+ Добавить покупной компонент
+A composite scheme is priced by its components.	Стоимость составной схемы рассчитывается по компонентам.
+Section X/Y · preview for 16 mm panels · Z holes shown as circles	Разрез X/Y · предпросмотр для панелей 16 мм · отверстия по Z показаны кружками
+Enter a scheme name	Введите название схемы
+At least one hole is required	Нужно хотя бы одно отверстие
+Check the end offset, spacing and point limits	Проверьте отступ от конца, шаг и ограничения числа точек
+Check the grid, spare holes and price	Проверьте сетку, запасные отверстия и цену
+Check hole {}: panel, unit direction, diameter and depth	Проверьте отверстие {}: панель, единичное направление, диаметр и глубину
+{} copy	{} — копия
+Scheme editor…	Редактор схем…
+Create, edit, duplicate and delete fastener schemes	Создание, редактирование, копирование и удаление схем крепежа
+fastener: a non-empty name is required	крепёж: нужно непустое название
+fastener: grid ≥ 0, a finite price ≥ 0 and at most 10 spare holes each way are required	крепёж: нужны сетка ≥ 0, конечная цена ≥ 0 и не больше 10 запасных отверстий в каждую сторону
+fastener: every hole needs panel a or b, finite coordinates, a unit direction, diameter > 0 and depth ≥ 0	крепёж: для каждого отверстия нужны панель a или b, конечные координаты, единичное направление, диаметр > 0 и глубина ≥ 0
+A scheme with this name already exists	Схема с таким названием уже существует
+Maximize window	Во всё приложение
+Restore window size	Восстановить размер
+You can also drag the bottom-right corner to resize the window	Размер окна также можно изменить, потянув за правый нижний угол
