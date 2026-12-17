@@ -1022,3 +1022,49 @@ fn guide_lines() {
     s.execute("undo", &json!({})).unwrap();
     assert_eq!(s.project.guides.len(), 1);
 }
+
+#[test]
+fn fastener_scheme_editor_commands_are_atomic() {
+    let mut s = Session::new(Project::new("Fastener schemes"));
+    s.execute("material.add", &json!({"name": "Chipboard 16", "thickness": 16})).unwrap();
+    s.execute("cabinet.add", &json!({"width": 600, "height": 720, "depth": 500, "material": "Chipboard 16", "fastener": "Confirmat 7x50"})).unwrap();
+    let mut nail = serde_json::to_value(crate::fasteners::library().into_iter().find(|d| d.name == "Dowel 8x30").unwrap()).unwrap();
+    nail["name"] = json!("Nail 2x30");
+    nail["holes"] = json!([
+        {"panel": "a", "at": [0, 0, 0], "at_t": [-1, 0, 0], "dir": [1, 0, 0], "diameter": 2, "depth": 0, "depth_t": 1},
+        {"panel": "b", "at": [0, 0, 0], "dir": [1, 0, 0], "diameter": 2, "depth": 27}
+    ]);
+    nail["step"] = json!(100);
+    nail["grid"] = json!(0);
+    s.execute("fastener.def", &nail).unwrap();
+    s.execute("cabinet.set", &json!({"id": 1, "fastener": "Nail 2x30"})).unwrap();
+    let mut renamed = nail.clone();
+    renamed["name"] = json!("Nail 2x30 zinc");
+    renamed["rename_from"] = json!("Nail 2x30");
+    s.execute("fastener.def", &renamed).unwrap();
+    assert_eq!(s.project.cabinets[0].fastener.as_deref(), Some("Nail 2x30 zinc"));
+    assert!(s.project.def("Nail 2x30").is_err());
+    assert_eq!(s.project.def("Nail 2x30 zinc").unwrap().step, 100.0);
+    let before = s.project.clone();
+    assert!(s.execute("fastener.def_remove", &json!({"name": "Nail 2x30 zinc"})).unwrap_err().contains("in use"));
+    assert_eq!(s.project, before);
+    let mut conflict = renamed.clone();
+    conflict["name"] = json!("Confirmat 7x50");
+    assert!(s.execute("fastener.def", &conflict).is_err());
+    assert_eq!(s.project, before);
+    let mut invalid = renamed.clone();
+    invalid["holes"][0]["dir"] = json!([2, 0, 0]);
+    assert!(s.execute("fastener.def", &invalid).is_err());
+    assert_eq!(s.project, before);
+    s.execute("cabinet.set", &json!({"id": 1, "fastener": "Confirmat 7x50"})).unwrap();
+    s.execute("fastener.def_remove", &json!({"name": "Nail 2x30 zinc"})).unwrap();
+    assert!(s.project.def("Nail 2x30 zinc").is_err());
+    let mut confirmat = serde_json::to_value(crate::fasteners::library().into_iter().find(|d| d.name == "Confirmat 7x50").unwrap()).unwrap();
+    confirmat["price"] = json!(12.5);
+    s.execute("fastener.def", &confirmat).unwrap();
+    assert_eq!(s.project.def("Confirmat 7x50").unwrap().price, 12.5);
+    s.execute("fastener.def_remove", &json!({"name": "Confirmat 7x50"})).unwrap();
+    assert_eq!(s.project.def("Confirmat 7x50").unwrap().price, 0.0);
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(s.project.def("Confirmat 7x50").unwrap().price, 12.5);
+}
