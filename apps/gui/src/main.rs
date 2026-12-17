@@ -22,6 +22,7 @@ mod textures;
 mod theme;
 mod tools;
 mod viewport;
+mod fastener_editor;
 
 use craft_ui::docking::{Action, DockArea, DockStyle, Layout, Node, Permissions, StackEntry};
 use craft_ui::layout::{SplitAxis, SplitSize};
@@ -550,6 +551,8 @@ struct App {
     fastener_kind: String,
     /// Cam lock (Minifix) cup outside the cabinet (inside by default).
     fastener_outside: bool,
+    /// The fastener-scheme editor is open while Some.
+    fastener_editor: Option<fastener_editor::FastenerEditor>,
     /// Contour diagram click action and its size (radius, chamfer leg, cutout radius), mm.
     contour_tool: (ContourTool, f64),
     /// New groove: width, depth, offset from the edge (mm), on the front face.
@@ -646,6 +649,7 @@ impl Default for App {
             groove: (4.0, 8.0, 16.0, false),
             fastener_kind: dowel::fasteners::library().first().map(|d| d.name.clone()).unwrap_or_default(),
             fastener_outside: false,
+            fastener_editor: None,
             library: Library::new(settings.library_dirs.clone()),
             script: None,
             problems: None,
@@ -1062,6 +1066,7 @@ impl eframe::App for App {
         self.place_window(&ctx);
         self.script_window(&ctx);
         self.problems_window(&ctx);
+        self.fastener_editor_window(&ctx);
         self.take_screenshot(&ctx);
     }
 }
