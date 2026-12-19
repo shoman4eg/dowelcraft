@@ -132,6 +132,9 @@ impl App {
                 if ui.button(crate::i18n::t("Local backups…")).on_hover_text(crate::i18n::t("Backups are created before replacing materials, breaking up modules and other bulk operations")).clicked() {
                     self.open_backups_dialog();
                 }
+                if ui.add_enabled(editable, egui::Button::new(crate::i18n::t("Project dependencies…"))).on_hover_text(crate::i18n::t("External hardware models used by the project, collecting them beside the project file")).clicked() {
+                    self.open_dependencies_dialog();
+                }
                 ui.menu_button(crate::i18n::t("Export"), |ui| {
                     for (what, label) in crate::EXPORTS {
                         if ui.button(crate::i18n::t(label)).clicked() {
@@ -457,6 +460,20 @@ impl App {
                     self.autosave.clear_current();
                 }
             }
+            ui.separator();
+            ui.heading(crate::i18n::t("Placement schemes"));
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(crate::i18n::t("Export all shared schemes…")).clicked() {
+                    self.export_shared_placement_schemes();
+                }
+                if ui.button(crate::i18n::t("Import schemes into shared settings…")).clicked() {
+                    self.import_shared_placement_schemes();
+                }
+                if ui.button(crate::i18n::t("Show scheme conflicts")).clicked() {
+                    self.open_scheme_conflicts();
+                }
+            });
+            ui.weak(crate::i18n::t("Shared schemes are kept in settings.json and are also saved in each project that uses them."));
             ui.separator();
             let g = &mut self.settings.grid;
             ui.heading(crate::i18n::t("Grid"));

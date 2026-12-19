@@ -1019,3 +1019,91 @@ just now	только что
 {} min ago	{} мин назад
 {} h ago	{} ч назад
 {} d ago	{} дн. назад
+{} — project	{} — проект
+{} — shared settings	{} — общие настройки
+{} (project)	{} (проект)
+handle	ручка
+hinge	петля
+auto	авто
+horizontal	горизонтально
+vertical	вертикально
+center	по центру
+left {} mm	слева {} мм
+right {} mm	справа {} мм
+auto {} mm	авто {} мм
+top {} mm	сверху {} мм
+bottom {} mm	снизу {} мм
+automatic, {} rules	автоматически, правил: {}
+{} pcs	{} шт.
+end offset {} mm	отступ от края {} мм
+evenly	равномерно
+This scheme differs from shared settings	Схема отличается от общих настроек
+Compare…	Сравнить…
+Import schemes…	Импорт схем…
+Export schemes…	Экспорт схем…
+Shared schemes to project…	Общие схемы в проект…
+Resolve scheme conflict	Разрешить конфликт схем
+Project version	Версия проекта
+Shared settings version	Версия общих настроек
+Use project version everywhere	Использовать версию проекта везде
+Use shared version in project	Использовать общую версию в проекте
+New name	Новое имя
+Save project version under a new name	Сохранить проектную версию под новым именем
+Leave as is	Оставить как есть
+Project scheme copied to shared settings	Проектная схема скопирована в общие настройки
+Shared scheme copied to the project	Общая схема скопирована в проект
+Project scheme saved under a new name	Проектная схема сохранена под новым именем
+Export placement schemes	Экспорт схем размещения
+Current scheme only	Только текущая схема
+Project schemes	Схемы проекта
+Shared settings schemes	Схемы общих настроек
+Handle schemes	Схемы ручек
+Hinge schemes	Схемы петель
+Save file…	Сохранить в файл…
+Select a scheme to export	Выберите схему для экспорта
+Select what to export	Выберите, что экспортировать
+Exported placement schemes: {}	Экспортировано схем размещения: {}
+Shared schemes to project	Общие схемы в проект
+Import placement schemes	Импорт схем размещения
+Choose shared schemes to add to this project. Shared settings are not changed.	Выберите общие схемы для добавления в этот проект. Общие настройки не изменяются.
+Found handle schemes: {}	Найдено схем ручек: {}
+Found hinge schemes: {}	Найдено схем петель: {}
+New: {}, matching: {}, conflicts: {}	Новых: {}, совпадающих: {}, конфликтов: {}
+Save imported schemes to	Куда сохранить импортированные схемы
+Project and shared settings	Проект и общие настройки
+Project only	Только проект
+Shared settings only	Только общие настройки
+Existing schemes	Существующие схемы
+Keep existing, add new only	Оставить существующие, добавить только новые
+Replace conflicting schemes	Заменить конфликтующие схемы
+Conflicts with existing schemes: {}	Конфликтов с существующими схемами: {}
+Add to project	Добавить в проект
+Import schemes	Импортировать схемы
+No schemes to import with the selected mode	В выбранном режиме нет схем для импорта
+Imported placement schemes: {}	Импортировано схем размещения: {}
+Placement schemes	Схемы размещения
+Export all shared schemes…	Экспортировать все общие схемы…
+Import schemes into shared settings…	Импортировать схемы в общие настройки…
+Show scheme conflicts	Показать конфликты схем
+Shared schemes are kept in settings.json and are also saved in each project that uses them.	Общие схемы хранятся в settings.json и также сохраняются в каждом проекте, где используются.
+Placement scheme conflicts	Конфликты схем размещения
+There are no conflicts between project and shared placement schemes.	Конфликтов между проектными и общими схемами размещения нет.
+The following schemes differ between the project and shared settings:	Следующие схемы отличаются в проекте и общих настройках:
+Resolve them in the placement dialog with the “Compare…” action.	Разрешите их в диалоге размещения кнопкой «Сравнить…».
+Imported placement schemes: {}; conflicts skipped: {}	Импортировано схем размещения: {}; пропущено конфликтов: {}
+Project dependencies…	Зависимости проекта…
+External hardware models used by the project, collecting them beside the project file	Внешние модели фурнитуры, используемые проектом; их можно собрать рядом с файлом проекта
+Project hardware dependencies	Зависимости проекта от фурнитуры
+External .fr3d models used by the project. Collecting copies them into the hardware folder beside the .dcraft file.	Внешние модели .fr3d, используемые проектом. Сборка копирует их в папку hardware рядом с файлом .dcraft.
+No external hardware models are used in this project.	Внешние модели фурнитуры в проекте не используются.
+uses: {}	использований: {}
+In the project folder	В папке проекта
+Found: {}	Найдено: {}
+File not found	Файл не найден
+Replace model…	Заменить модель…
+Collect used models into project	Собрать используемые модели в проект
+Copied files: {} · updated links: {}	Скопировано файлов: {} · обновлено ссылок: {}
+Hardware model replaced	Модель фурнитуры заменена
+Save the project first: furniture is collected beside the .dcraft file	Сначала сохраните проект: фурнитура собирается рядом с файлом .dcraft
+Hardware model not found: {}	Модель фурнитуры не найдена: {}
+Cannot make the hardware path relative to the project	Не удалось сделать путь фурнитуры относительным к проекту

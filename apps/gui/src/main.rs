@@ -17,6 +17,8 @@ mod keys;
 mod library;
 mod live;
 mod place;
+mod placement_schemes;
+mod portability;
 mod settings;
 mod structure;
 mod textures;
@@ -521,6 +523,8 @@ struct App {
     autosave: autosave::Store,
     recovery_dialog: Option<autosave::SnapshotDialog>,
     backups_dialog: Option<autosave::SnapshotDialog>,
+    dependencies_dialog: Option<portability::DependencyDialog>,
+    scheme_conflicts: Option<Vec<String>>,
     /// The active project has unsaved changes.
     dirty: bool,
     /// Ask "Save changes?" before closing a tab.
@@ -633,6 +637,8 @@ impl Default for App {
             autosave,
             recovery_dialog,
             backups_dialog: None,
+            dependencies_dialog: None,
+            scheme_conflicts: None,
             session: Some(Session::new(Project::new(&crate::i18n::t("New project")))),
             job: Job::from_project(Project::new(&crate::i18n::t("New project"))),
             path: None,
@@ -728,6 +734,7 @@ impl App {
                 self.path = Some(path);
                 self.error = None;
                 self.card = 0;
+                self.sync_placement_schemes_from_project();
                 self.refresh();
             }
             Err(e) => self.error = Some(e),
@@ -867,7 +874,8 @@ impl App {
     /// Write our project to a file; it becomes the tab's file.
     fn save_to(&mut self, p: PathBuf) -> Result<(), String> {
         let s = self.session.as_ref().ok_or("The Bazis model is open read-only")?;
-        dowel::write(&p, s.project.save()).map_err(|e| format!("{}: {e}", p.display()))?;
+        let project = crate::portability::project_for_save(&s.project, &p);
+        dowel::write(&p, project.save()).map_err(|e| format!("{}: {e}", p.display()))?;
         self.status = format!("Saved: {}", p.display());
         self.dirty = false;
         self.autosave.remove_document(self.doc_id);
@@ -1099,6 +1107,8 @@ impl eframe::App for App {
         self.fastener_editor_window(&ctx);
         self.recovery_window(&ctx);
         self.backups_window(&ctx);
+        self.dependencies_window(&ctx);
+        self.scheme_conflicts_window(&ctx);
         self.take_screenshot(&ctx);
     }
 }
@@ -1597,7 +1607,8 @@ impl App {
         if let Some(m) = self.meshes.get(source) {
             return m.clone();
         }
-        let mesh = match dowel::library::read(std::path::Path::new(source)) {
+        let resolved = crate::portability::resolve_source(source, self.path.as_deref(), &self.library.dirs).unwrap_or_else(|| std::path::PathBuf::from(source));
+        let mesh = match dowel::library::read(&resolved) {
             Ok(m) => m.mesh,
             Err(e) => {
                 eprintln!("[hardware] {e}");

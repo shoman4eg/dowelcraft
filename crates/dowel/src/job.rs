@@ -33,7 +33,9 @@ impl Job {
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         if crate::design::is_project_file(path) {
             let text = String::from_utf8(data).map_err(|_| format!("{}: not UTF-8", path.display()))?;
-            Ok(Job::from_project(Project::load(&text)?))
+            let mut project = Project::load(&text)?;
+            project.resolve_hardware_sources(path);
+            Ok(Job::from_project(project))
         } else {
             let file = crate::b3d::parse(&data).map_err(|e| format!("{}: {e}", path.display()))?;
             let ex = panel::panels(&file);
