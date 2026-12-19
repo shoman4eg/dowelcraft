@@ -21,6 +21,31 @@ pub struct Settings {
     pub keys: BTreeMap<String, String>,
     /// Size of the whole window's text and controls: 1 is normal, 1.25 is a quarter larger.
     pub scale: f32,
+    pub autosave: AutosaveSettings,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct AutosaveSettings {
+    pub enabled: bool,
+    pub interval_minutes: u32,
+}
+
+impl Default for AutosaveSettings {
+    fn default() -> Self {
+        AutosaveSettings { enabled: true, interval_minutes: 2 }
+    }
+}
+
+impl AutosaveSettings {
+    pub const MIN_INTERVAL_MINUTES: u32 = 1;
+    pub const MAX_INTERVAL_MINUTES: u32 = 60;
+
+    fn sanitize(&mut self) {
+        if !(Self::MIN_INTERVAL_MINUTES..=Self::MAX_INTERVAL_MINUTES).contains(&self.interval_minutes) {
+            self.interval_minutes = Self::default().interval_minutes;
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -73,6 +98,7 @@ impl Settings {
         if !(0.5..=3.0).contains(&s.scale) {
             s.scale = 1.0;
         }
+        s.autosave.sanitize();
         s
     }
 
@@ -94,5 +120,33 @@ impl Settings {
         if let Err(e) = res {
             eprintln!("[settings] {}: {e}", f.display());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_settings_gain_autosave_defaults_and_custom_values_roundtrip() {
+        let mut settings: Settings = serde_json::from_str(r#"{"language":"ru","scale":1.25}"#).unwrap();
+        assert_eq!(settings.autosave, AutosaveSettings::default());
+        settings.autosave = AutosaveSettings { enabled: false, interval_minutes: 15 };
+        let json = serde_json::to_string(&settings).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), settings);
+    }
+
+    #[test]
+    fn autosave_settings_sanitize_interval_and_keep_disable() {
+        let mut a = AutosaveSettings { enabled: false, interval_minutes: 0 };
+        a.sanitize();
+        assert_eq!(a, AutosaveSettings { enabled: false, interval_minutes: 2 });
+        let mut a = AutosaveSettings { enabled: true, interval_minutes: 999 };
+        a.sanitize();
+        assert_eq!(a.interval_minutes, 2);
+        assert!(a.enabled);
+        let mut a = AutosaveSettings { enabled: true, interval_minutes: 15 };
+        a.sanitize();
+        assert_eq!(a.interval_minutes, 15);
     }
 }

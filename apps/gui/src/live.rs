@@ -125,6 +125,9 @@ impl App {
         if cmd == "window.info" {
             return Ok(json!({ "name": self.doc_title(), "path": self.path, "dirty": self.dirty, "editable": self.session.is_some() }));
         }
+        if cmd == "project.replace" {
+            self.backup_before_operation();
+        }
         let Some(s) = &mut self.session else {
             return Err(t("the window shows a Bazis model, read-only — press “Make editable”"));
         };
@@ -138,6 +141,7 @@ impl App {
                 }
                 s.apply_project(Project::load(text)?)?;
                 self.dirty = true;
+                self.edits = self.edits.saturating_add(1);
                 self.error = None;
                 self.refresh();
                 Ok(Value::Null)
