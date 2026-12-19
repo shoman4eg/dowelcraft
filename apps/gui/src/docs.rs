@@ -10,6 +10,8 @@ use crate::{App, Sel};
 
 /// An inactive document.
 pub struct Doc {
+    pub id: u64,
+    pub edits: u64,
     pub session: Option<Session>,
     pub job: Job,
     pub path: Option<PathBuf>,
@@ -22,7 +24,7 @@ pub struct Doc {
 
 impl Doc {
     pub fn empty() -> Doc {
-        Doc { session: Some(Session::new(Project::new(&crate::i18n::t("New project")))), job: Job::from_project(Project::new(&crate::i18n::t("New project"))), path: None, selection: Vec::new(), furniture_sel: None, card: 0, dirty: false, hidden: Default::default() }
+        Doc { id: crate::autosave::new_doc_id(), edits: 0, session: Some(Session::new(Project::new(&crate::i18n::t("New project")))), job: Job::from_project(Project::new(&crate::i18n::t("New project"))), path: None, selection: Vec::new(), furniture_sel: None, card: 0, dirty: false, hidden: Default::default() }
     }
 
     /// Name for the tab.
@@ -40,6 +42,8 @@ pub struct CloseAsk {
 impl App {
     /// Swap the active document (`App` fields) with `doc`.
     pub(crate) fn swap_doc(&mut self, doc: &mut Doc) {
+        std::mem::swap(&mut self.doc_id, &mut doc.id);
+        std::mem::swap(&mut self.edits, &mut doc.edits);
         std::mem::swap(&mut self.session, &mut doc.session);
         std::mem::swap(&mut self.job, &mut doc.job);
         std::mem::swap(&mut self.path, &mut doc.path);
@@ -83,6 +87,8 @@ impl App {
         if i >= self.docs.len() {
             return;
         }
+        let closed_id = if i == self.active { self.doc_id } else { self.docs[i].id };
+        self.autosave.remove_document(closed_id);
         if self.docs.len() == 1 {
             let mut blank = Doc::empty();
             self.swap_doc(&mut blank);
@@ -134,6 +140,7 @@ impl App {
     pub(crate) fn quit_check(&mut self, ctx: &eframe::egui::Context) {
         if ctx.input(|i| i.viewport().close_requested()) && self.screenshot.is_none() {
             if !self.any_dirty() {
+                self.autosave.clear_current();
                 return;
             }
             ctx.send_viewport_cmd(eframe::egui::ViewportCommand::CancelClose);
@@ -149,7 +156,10 @@ impl App {
                 self.request_close(i);
                 ctx.request_repaint();
             }
-            None => ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close),
+            None => {
+                self.autosave.clear_current();
+                ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
+            }
         }
     }
 

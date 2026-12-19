@@ -294,7 +294,7 @@ cargo test --workspace
   - `apps/cli` — командная строка;
   - `apps/mcp` — MCP-сервер.
 - `apps/console` — `dowel-craft.com` для терминала Windows.
-- `docs/` — справка, формат XML БАЗИС-Раскроя (`formats/raskroy-xml.md`), скрипты.
+- `docs/` — справка, формат XML БАЗИС-Раскроя (`formats/raskroy-xml.md`), скрипты; автоматическая установка фурнитуры — [техническое руководство по FR3D и стратегиям привязки](hardware-placement.md) и [план разработки](hardware-placement-plan.md).
 
 ## Выпуск версии
 
