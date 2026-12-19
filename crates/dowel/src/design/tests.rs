@@ -975,6 +975,43 @@ fn doors_and_drawers_open() {
     assert!(clashes(&parts, &motions(&parts, &[])).is_empty());
 }
 
+#[test]
+fn up_and_down_doors_open() {
+    use super::motion::{Motion, clashes, moved, motions, turned};
+    let mut s = Session::new(Project::new("Horizontal hinges"));
+    s.execute("material.add", &json!({"name": "Chipboard 16", "thickness": 16})).unwrap();
+    s.execute("cabinet.add", &json!({"width": 600, "height": 720, "depth": 500, "material": "Chipboard 16", "plinth": 0, "doors": 1})).unwrap();
+    let parts = build(&s.project).unwrap();
+    let door = (0..parts.len()).find(|&i| parts[i].kind == Kind::Door).unwrap();
+    let d = &parts[door];
+    let (bottom, top, front) = (d.origin[1], d.origin[1] + d.size[1], d.origin[2] + d.size[2]);
+    let top_hinge = [d.origin[0] + 100.0, top - 14.0, d.origin[2]];
+    let bottom_hinge = [d.origin[0] + 100.0, bottom + 14.0, d.origin[2]];
+    let top_motion = motions(&parts, &[top_hinge])[door].unwrap();
+    let bottom_motion = motions(&parts, &[bottom_hinge])[door].unwrap();
+    assert!(matches!(top_motion, Motion::SwingX { y, z, side } if y == top && z == front && side == -1.0));
+    assert!(matches!(bottom_motion, Motion::SwingX { y, z, side } if y == bottom && z == front && side == 1.0));
+    let f = 90.0 / super::motion::DOOR_ANGLE;
+    let top_far = moved(top_motion, f, [d.origin[0], bottom, d.origin[2]]);
+    let bottom_far = moved(bottom_motion, f, [d.origin[0], top, d.origin[2]]);
+    assert!((top_far[1] - (top - d.size[2])).abs() < 1e-6 && (top_far[2] - (front + d.size[1])).abs() < 1e-6, "{top_far:?}");
+    assert!((bottom_far[1] - (bottom + d.size[2])).abs() < 1e-6 && (bottom_far[2] - (front + d.size[1])).abs() < 1e-6, "{bottom_far:?}");
+    assert_eq!(moved(top_motion, f, [d.origin[0], top, front]), [d.origin[0], top, front]);
+    assert_eq!(moved(bottom_motion, f, [d.origin[0], bottom, front]), [d.origin[0], bottom, front]);
+    let top_normal = turned(top_motion, f, [0.0, 0.0, 1.0]);
+    let bottom_normal = turned(bottom_motion, f, [0.0, 0.0, 1.0]);
+    assert!((top_normal[1] - 1.0).abs() < 1e-6 && top_normal[2].abs() < 1e-6);
+    assert!((bottom_normal[1] + 1.0).abs() < 1e-6 && bottom_normal[2].abs() < 1e-6);
+    let mut obstacle = d.clone();
+    obstacle.kind = Kind::Body;
+    obstacle.origin = [d.origin[0], top, front + 100.0];
+    obstacle.size = [d.size[0], 100.0, 100.0];
+    let pair = vec![d.clone(), obstacle];
+    let hit = clashes(&pair, &motions(&pair, &[top_hinge]));
+    assert_eq!(hit, [0, 1]);
+    assert!(clashes(&pair, &motions(&pair, &[bottom_hinge])).is_empty());
+}
+
 /// Guide lines: added (the same place twice is one line), moved, removed, saved in the file as "x"/"y"/"z", undone.
 #[test]
 fn guide_lines() {
@@ -1021,4 +1058,117 @@ fn guide_lines() {
     assert!(s.project.guides.is_empty());
     s.execute("undo", &json!({})).unwrap();
     assert_eq!(s.project.guides.len(), 1);
+}
+
+#[test]
+fn fastener_scheme_editor_commands_are_atomic() {
+    let mut s = Session::new(Project::new("Fastener schemes"));
+    s.execute("material.add", &json!({"name": "Chipboard 16", "thickness": 16})).unwrap();
+    s.execute("cabinet.add", &json!({"width": 600, "height": 720, "depth": 500, "material": "Chipboard 16", "fastener": "Confirmat 7x50"})).unwrap();
+    let mut nail = serde_json::to_value(crate::fasteners::library().into_iter().find(|d| d.name == "Dowel 8x30").unwrap()).unwrap();
+    nail["name"] = json!("Nail 2x30");
+    nail["holes"] = json!([
+        {"panel": "a", "at": [0, 0, 0], "at_t": [-1, 0, 0], "dir": [1, 0, 0], "diameter": 2, "depth": 0, "depth_t": 1},
+        {"panel": "b", "at": [0, 0, 0], "dir": [1, 0, 0], "diameter": 2, "depth": 27}
+    ]);
+    nail["step"] = json!(100);
+    nail["grid"] = json!(0);
+    s.execute("fastener.def", &nail).unwrap();
+    s.execute("cabinet.set", &json!({"id": 1, "fastener": "Nail 2x30"})).unwrap();
+    let mut renamed = nail.clone();
+    renamed["name"] = json!("Nail 2x30 zinc");
+    renamed["rename_from"] = json!("Nail 2x30");
+    s.execute("fastener.def", &renamed).unwrap();
+    assert_eq!(s.project.cabinets[0].fastener.as_deref(), Some("Nail 2x30 zinc"));
+    assert!(s.project.def("Nail 2x30").is_err());
+    assert_eq!(s.project.def("Nail 2x30 zinc").unwrap().step, 100.0);
+    let before = s.project.clone();
+    assert!(s.execute("fastener.def_remove", &json!({"name": "Nail 2x30 zinc"})).unwrap_err().contains("in use"));
+    assert_eq!(s.project, before);
+    let mut conflict = renamed.clone();
+    conflict["name"] = json!("Confirmat 7x50");
+    assert!(s.execute("fastener.def", &conflict).is_err());
+    assert_eq!(s.project, before);
+    let mut invalid = renamed.clone();
+    invalid["holes"][0]["dir"] = json!([2, 0, 0]);
+    assert!(s.execute("fastener.def", &invalid).is_err());
+    assert_eq!(s.project, before);
+    s.execute("cabinet.set", &json!({"id": 1, "fastener": "Confirmat 7x50"})).unwrap();
+    s.execute("fastener.def_remove", &json!({"name": "Nail 2x30 zinc"})).unwrap();
+    assert!(s.project.def("Nail 2x30 zinc").is_err());
+    let mut confirmat = serde_json::to_value(crate::fasteners::library().into_iter().find(|d| d.name == "Confirmat 7x50").unwrap()).unwrap();
+    confirmat["price"] = json!(12.5);
+    s.execute("fastener.def", &confirmat).unwrap();
+    assert_eq!(s.project.def("Confirmat 7x50").unwrap().price, 12.5);
+    s.execute("fastener.def_remove", &json!({"name": "Confirmat 7x50"})).unwrap();
+    assert_eq!(s.project.def("Confirmat 7x50").unwrap().price, 0.0);
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(s.project.def("Confirmat 7x50").unwrap().price, 12.5);
+}
+
+#[test]
+fn placement_schemes_are_project_data_with_commands_undo_and_merge() {
+    let mut s = Session::new(Project::new("Placement schemes"));
+    let handle = json!({"orientation": "vertical", "horizontal": "right", "horizontal_offset": 42.0, "vertical": "bottom", "vertical_offset": 25.0});
+    s.execute("placement.save", &json!({"kind": "handle", "name": " Right bottom ", "placement": handle})).unwrap();
+    assert_eq!(s.project.placement_schemes.handle_presets.len(), 1);
+    assert_eq!(s.project.placement_schemes.handle_presets[0].name, "Right bottom");
+    let hinge = json!({"auto_count": false, "count": 3, "end_offset": 90.0, "system32": false, "grid_origin": 0.0, "count_rules": []});
+    s.execute("placement.save", &json!({"kind": "hinge", "name": "Three", "placement": hinge})).unwrap();
+    let merged = s.execute("placement.merge", &json!({
+        "handle_presets": [
+            {"name": "Right bottom", "placement": {"orientation": "horizontal"}},
+            {"name": "New", "placement": {"orientation": "auto"}}
+        ],
+        "replace": false
+    })).unwrap();
+    assert_eq!(merged, json!({"added": 1, "updated": 0, "skipped": 1}));
+    assert_eq!(s.project.placement_schemes.handle_presets[0].placement.orientation, crate::hardware::HandleOrientation::Vertical);
+    let merged = s.execute("placement.merge", &json!({
+        "handle_presets": [{"name": "Right bottom", "placement": {"orientation": "horizontal"}}],
+        "replace": true
+    })).unwrap();
+    assert_eq!(merged, json!({"added": 0, "updated": 1, "skipped": 0}));
+    assert_eq!(s.project.placement_schemes.handle_presets[0].placement.orientation, crate::hardware::HandleOrientation::Horizontal);
+    s.execute("placement.rename", &json!({"kind": "handle", "from": "New", "to": "Copied"})).unwrap();
+    assert!(s.project.placement_schemes.handle_presets.iter().any(|preset| preset.name == "Copied"));
+    let loaded = Project::load(&s.project.save()).unwrap();
+    assert_eq!(loaded.placement_schemes, s.project.placement_schemes);
+    let before = s.project.clone();
+    assert!(s.execute("placement.rename", &json!({"kind": "handle", "from": "Missing", "to": "X"})).is_err());
+    assert_eq!(s.project, before);
+    s.execute("placement.remove", &json!({"kind": "hinge", "name": "Three"})).unwrap();
+    assert!(s.project.placement_schemes.hinge_presets.is_empty());
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(s.project.placement_schemes.hinge_presets.len(), 1);
+}
+
+#[test]
+fn furniture_relink_updates_nested_hardware_and_is_undoable() {
+    let furniture = |id, source: &str| crate::design::Furniture { id, name: "Handle".into(), kind: "Handle".into(), source: source.into(), frame: Frame::IDENTITY, holes: Vec::new(), lo: [0.0; 3], hi: [0.0; 3] };
+    let mut s = Session::new(Project::new("Relink"));
+    s.project.objects.push(Object::Block(Block { id: 10, name: "Group".into(), frame: Frame::IDENTITY, children: vec![Object::Furniture(furniture(11, "old/H.fr3d"))] }));
+    s.project.objects.push(Object::Furniture(furniture(12, "old/H.fr3d")));
+    let before = s.project.clone();
+    let out = s.execute("furniture.relink", &json!({"map": [{"from": "old/H.fr3d", "to": "hardware/H.fr3d"}]})).unwrap();
+    assert_eq!(out, json!({"changed": 2}));
+    let sources: Vec<String> = furniture_sources(&s.project);
+    assert_eq!(sources, vec!["hardware/H.fr3d", "hardware/H.fr3d"]);
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(s.project, before);
+}
+
+fn furniture_sources(project: &Project) -> Vec<String> {
+    fn walk(list: &[Object], out: &mut Vec<String>) {
+        for object in list {
+            match object {
+                Object::Furniture(furniture) => out.push(furniture.source.clone()),
+                Object::Block(block) => walk(&block.children, out),
+                Object::Panel(_) => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&project.objects, &mut out);
+    out
 }

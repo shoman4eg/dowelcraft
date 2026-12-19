@@ -104,8 +104,10 @@ fn panel_node(p: &Part, id: i32) -> Node {
                 s("Sign", crate::panel::material_name(&e.material)),
                 f("Overhung", 0.0),
                 f("Allowance", e.allowance),
-                leaf("Clip", if e.clip { Value::True } else { Value::False }),
             ]);
+            if e.clip {
+                b.push(leaf("Clip", Value::False));
+            }
             obj("Butt", b)
         })
         .collect();
@@ -136,18 +138,46 @@ fn panel_node(p: &Part, id: i32) -> Node {
     obj("Obj", c)
 }
 
-/// Hole (Type 3000) in project coordinates: start, direction, radius, depth.
-fn hole_node(p: &Part, h: &crate::panel::Hole, id: i32) -> Node {
-    let fr = p.panel.frame.unwrap_or(Frame::IDENTITY);
-    let (o, d) = (fr.apply(h.pos), fr.dir(h.dir));
-    obj("Obj", vec![
-        leaf("Type", Value::I32(3000)),
+fn hole_nodes(p: &Part, h: &crate::panel::Hole, id: i32, fast_id: i32) -> (Node, Node) {
+    let panel_frame = p.panel.frame.unwrap_or(Frame::IDENTITY);
+    let origin = panel_frame.apply(h.pos);
+    let x = panel_frame.dir(h.dir);
+    let guide = if x[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0] };
+    let cross = crate::geom::cross(guide, x);
+    let length = cross.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let y = cross.map(|v| v / length);
+    let fr = Frame::new(origin, x, y);
+    let definition = obj(&format!("F{fast_id}"), vec![
+        s("Name", "Drilling"),
+        leaf("FastID", Value::I32(fast_id)),
+        leaf("DatumMode", Value::U8(2)),
+        leaf("ParamType", Value::U8(2)),
+        f("ParamOffset", 0.0),
+        leaf("Color", Value::I32(0)),
+        f("MinX", 0.0), f("MinY", 0.0), f("MinZ", 0.0),
+        f("MaxX", 0.0), f("MaxY", 0.0), f("MaxZ", 0.0),
+        obj("Holes", vec![obj("Hole", vec![
+            f("X", 0.0), f("Y", 0.0), f("Z", 0.0),
+            f("DirX", 1.0), f("DirY", 0.0), f("DirZ", 0.0),
+            f("Radius", h.diameter / 2.0),
+            f("Depth", h.depth),
+            leaf("DrillMode", Value::U8(2)),
+        ])]),
+        leaf("RotHoleIndex", Value::I32(-1)),
+        leaf("RotEdgeIndex", Value::I32(-1)),
+    ]);
+    let instance = obj("Obj", vec![
+        leaf("Type", Value::I32(3001)),
+        s("Name", "Drilling"),
+        s("ArtPos", ""),
         leaf("ID", Value::I32(id)),
-        f("X", o[0]), f("Y", o[1]), f("Z", o[2]),
-        f("DirX", d[0]), f("DirY", d[1]), f("DirZ", d[2]),
-        f("Radius", h.diameter / 2.0),
-        f("Depth", h.depth),
-    ])
+        leaf("Color", Value::I32(0)),
+        trans(&fr),
+        obj("Params", Vec::new()),
+        leaf("FastID", Value::I32(fast_id)),
+        leaf("SalonType", Value::U8(0)),
+    ]);
+    (definition, instance)
 }
 
 /// Top-level object name for the Bazis block.
@@ -217,6 +247,8 @@ pub fn file(pr: &Project) -> Result<File, String> {
         id += 1;
         id
     };
+    let mut fast_id = 1_000_000;
+    let mut furns = Vec::new();
     let model: Vec<Node> = owners
         .iter()
         .map(|&owner| {
@@ -225,7 +257,10 @@ pub fn file(pr: &Project) -> Result<File, String> {
             for p in parts.iter().filter(|p| p.owner == owner) {
                 objs.push(panel_node(p, next()));
                 for h in &p.panel.holes {
-                    objs.push(hole_node(p, h, next()));
+                    fast_id += 1;
+                    let (definition, instance) = hole_nodes(p, h, next(), fast_id);
+                    furns.push(definition);
+                    objs.push(instance);
                 }
             }
             obj("Obj", vec![
@@ -258,7 +293,7 @@ pub fn file(pr: &Project) -> Result<File, String> {
     let document = obj("Document", vec![
         leaf("VersionMajor", Value::U8(23)),
         leaf("VersionMinor", Value::U8(15)),
-        obj("FurnList", Vec::new()),
+        obj("FurnList", furns),
         obj("Model", model),
         obj("ModelParams", vec![obj("Params", vec![obj("ObjectNotes", Vec::new())])]),
         obj("Camera", vec![f("AngleX", 20.0), f("AngleY", -20.0)]),
@@ -316,5 +351,77 @@ mod tests {
         // Blocks: one per top-level object.
         assert_eq!(ex.blocks.len(), 3);
         assert_eq!(back.section("Header").and_then(|h| h.get("Article")).and_then(|a| a.str("Name")), Some("Export"));
+        let document = back.section("Document").unwrap();
+        let model = document.get("Model").unwrap();
+        fn type_count(node: &Node, kind: i64) -> usize {
+            usize::from(node.int("Type") == Some(kind)) + node.children.iter().map(|child| type_count(child, kind)).sum::<usize>()
+        }
+        assert_eq!(type_count(model, 3000), 0);
+        let expected_holes: usize = parts.iter().map(|p| p.panel.holes.len()).sum();
+        assert_eq!(type_count(model, 3001), expected_holes);
+        let definitions = document.get("FurnList").unwrap();
+        assert_eq!(definitions.children.len(), expected_holes);
+        assert!(definitions.children.iter().all(|d| d.int("FastID").is_some() && d.get("Holes").is_some()));
+        let native_holes = crate::panel::world_holes(&back);
+        assert_eq!(native_holes.len(), expected_holes);
+        for part in &parts {
+            let frame = part.panel.frame.unwrap();
+            for hole in &part.panel.holes {
+                let pos = frame.apply(hole.pos);
+                let dir = frame.dir(hole.dir);
+                assert!(native_holes.iter().any(|native| {
+                    (0..3).all(|k| (native.pos[k] - pos[k]).abs() < 1e-9 && (native.dir[k] - dir[k]).abs() < 1e-9)
+                        && (native.diameter - hole.diameter).abs() < 1e-9
+                        && (native.depth - hole.depth).abs() < 1e-9
+                }), "{}: hole not preserved", part.panel.name);
+            }
+        }
+    }
+
+    #[test]
+    fn clip_panel_matches_native_b3d() {
+        fn find_panel(n: &Node) -> Option<&Node> {
+            if n.int("Type") == Some(4002) {
+                return Some(n);
+            }
+            n.children.iter().find_map(find_panel)
+        }
+
+        let mut s = Session::new(Project::new("Clip"));
+        s.execute("material.add", &json!({"name": "Chipboard 16", "thickness": 16})).unwrap();
+        s.execute("edge.add", &json!({"name": "PVC 2", "thickness": 2, "width": 19})).unwrap();
+        s.execute("edge.add", &json!({"name": "PVC 0.5", "thickness": 0.5, "width": 19})).unwrap();
+        let id = s.execute("panel.add", &json!({"material": "Chipboard 16", "plane": "front", "size": [500, 700], "position": [0, 0, 0]})).unwrap()["id"].clone();
+        s.execute("panel.edge", &json!({"id": id, "segments": [0, 2], "edge": "PVC 2", "clip": true, "allowance": 0.25})).unwrap();
+        s.execute("panel.edge", &json!({"id": id, "segments": [1, 3], "edge": "PVC 0.5", "clip": false})).unwrap();
+
+        let back = crate::b3d::parse(&b3d(&s.project).unwrap()).unwrap();
+        let model = back.section("Document").and_then(|d| d.get("Model")).unwrap();
+        let raw = find_panel(model).unwrap();
+        let butts = &raw.get("Butts").unwrap().children;
+        assert_eq!(butts.len(), 4);
+        for butt in butts {
+            let segment = butt.int("Elem").unwrap();
+            let clip = butt.get("Clip").map(|c| &c.value);
+            if segment == 0 || segment == 2 {
+                assert!(matches!(clip, Some(Value::False)));
+                assert_eq!((butt.str("Mat"), butt.f64("Thick"), butt.f64("Width"), butt.f64("Allowance")), (Some("PVC 2"), Some(2.0), Some(19.0), Some(0.25)));
+            } else {
+                assert!(clip.is_none());
+                assert_eq!((butt.str("Mat"), butt.f64("Thick"), butt.f64("Width"), butt.f64("Allowance")), (Some("PVC 0.5"), Some(0.5), Some(19.0), Some(0.0)));
+            }
+        }
+
+        let ex = crate::panel::panels(&back);
+        assert!(ex.skipped.is_empty());
+        assert_eq!(ex.panels.len(), 1);
+        let panel = &ex.panels[0];
+        assert_eq!(panel.size, (500.0, 700.0));
+        assert_eq!(panel.blank(), (500.0, 696.5));
+        assert_eq!(panel.cut_size(), (500.0, 696.5));
+        assert_eq!(panel.edges.len(), 4);
+        for edge in &panel.edges {
+            assert_eq!(edge.clip, edge.segment == 0 || edge.segment == 2);
+        }
     }
 }

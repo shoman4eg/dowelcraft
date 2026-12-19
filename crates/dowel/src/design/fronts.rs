@@ -83,11 +83,6 @@ fn hinge(edge_x: f64, inward: f64, y: f64, door_back: f64, stand_face: f64, stan
     }
 }
 
-/// Number of hinges by door height (manufacturer practice: up to 900 — 2, up to 1600 — 3, up to 2000 — 4, above — 5).
-fn hinge_count(h: f64) -> usize {
-    if h <= 900.0 { 2 } else if h <= 1600.0 { 3 } else if h <= 2000.0 { 4 } else { 5 }
-}
-
 /// `door.add {at, material, mount?, double?, gap?, edge?, hinges?: "left"|"right"|"none"}` → {block id}.
 pub fn door(pr: &mut Project, p: &Value) -> Result<Value, String> {
     #[derive(Deserialize)]
@@ -149,9 +144,8 @@ pub fn door(pr: &mut Project, p: &Value) -> Result<Value, String> {
             // Mounting plate goes on the upright's inner face.
             let face = if left_side { stand.origin[0] + stand.size[0] } else { stand.origin[0] };
             let stand_front = stand.origin[2] + stand.size[2];
-            let n = hinge_count(h);
-            for k in 0..n {
-                let y = y0 + 100.0 + (h - 200.0) * k as f64 / (n - 1) as f64;
+            for dy in crate::hardware::hinge_heights(h, None, 100.0)? {
+                let y = y0 + dy;
                 let mut f = hinge(edge_x, inward, y, z, face, stand_front);
                 f.id = next;
                 next += 1;
