@@ -990,3 +990,32 @@ A scheme with this name already exists	Схема с таким название
 Maximize window	Во всё приложение
 Restore window size	Восстановить размер
 You can also drag the bottom-right corner to resize the window	Размер окна также можно изменить, потянув за правый нижний угол
+Autosave	Автосохранение
+Autosave unsaved projects	Автосохранять несохранённые проекты
+Interval	Интервал
+ min	 мин
+Recovery copies are stored separately in the application settings folder and never change project files.	Резервные копии хранятся отдельно в папке настроек приложения и не изменяют файлы проектов.
+Local backups	Локальные резервные копии
+Local backups…	Локальные резервные копии…
+Backups are created before replacing materials, breaking up modules and other bulk operations	Копии создаются перед заменой материалов, разрушением модулей и другими массовыми операциями
+Recover unsaved projects	Восстановить несохранённые проекты
+The program found saved recovery copies of unfinished projects. Opening a copy does not change the original file.	Программа нашла сохранённые копии незавершённых проектов. Открытие копии не изменяет исходный файл.
+Copies are created automatically before replacing materials, breaking up modules and other bulk operations.	Копии создаются автоматически перед заменой материалов, разрушением модулей и другими массовыми операциями.
+No recovery copies are waiting.	Резервных копий для восстановления нет.
+No local backups yet.	Локальных резервных копий пока нет.
+Not saved to a file yet	Ещё не сохранён в файл
+Parts: {} · materials: {} · fasteners: {} · edits: {}	Деталей: {} · материалов: {} · крепежа: {} · изменений: {}
+the project file was not changed	файл проекта не изменялся
+Recover	Восстановить
+Restore	Восстановить
+Save copy…	Сохранить копию…
+Delete copy	Удалить копию
+Delete this backup copy?	Удалить эту резервную копию?
+Recovered “{}” from an autosave copy	Проект «{}» восстановлен из автосохранения
+Saved recovery copy: {}	Резервная копия сохранена: {}
+Backup failed: {}	Не удалось создать резервную копию: {}
+Autosave failed: {}	Не удалось выполнить автосохранение: {}
+just now	только что
+{} min ago	{} мин назад
+{} h ago	{} ч назад
+{} d ago	{} дн. назад
