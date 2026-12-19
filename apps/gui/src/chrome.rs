@@ -129,6 +129,9 @@ impl App {
                 if ui.add_enabled(editable, egui::Button::new(crate::i18n::t("Save as…"))).clicked() {
                     self.save(true);
                 }
+                if ui.button(crate::i18n::t("Local backups…")).on_hover_text(crate::i18n::t("Backups are created before replacing materials, breaking up modules and other bulk operations")).clicked() {
+                    self.open_backups_dialog();
+                }
                 ui.menu_button(crate::i18n::t("Export"), |ui| {
                     for (what, label) in crate::EXPORTS {
                         if ui.button(crate::i18n::t(label)).clicked() {
@@ -425,6 +428,35 @@ impl App {
                     }
                 }
             });
+            ui.separator();
+            ui.heading(crate::i18n::t("Autosave"));
+            let mut autosave_changed = false;
+            if ui.checkbox(&mut self.settings.autosave.enabled, crate::i18n::t("Autosave unsaved projects")).changed() {
+                autosave_changed = true;
+            }
+            ui.horizontal(|ui| {
+                ui.label(crate::i18n::t("Interval"));
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut self.settings.autosave.interval_minutes)
+                            .range(crate::settings::AutosaveSettings::MIN_INTERVAL_MINUTES..=crate::settings::AutosaveSettings::MAX_INTERVAL_MINUTES)
+                            .suffix(crate::i18n::t(" min")),
+                    )
+                    .changed()
+                {
+                    autosave_changed = true;
+                }
+            });
+            ui.weak(crate::i18n::t("Recovery copies are stored separately in the application settings folder and never change project files."));
+            if ui.button(crate::i18n::t("Local backups…")).clicked() {
+                self.open_backups_dialog();
+            }
+            if autosave_changed {
+                self.settings.save();
+                if !self.settings.autosave.enabled {
+                    self.autosave.clear_current();
+                }
+            }
             ui.separator();
             let g = &mut self.settings.grid;
             ui.heading(crate::i18n::t("Grid"));

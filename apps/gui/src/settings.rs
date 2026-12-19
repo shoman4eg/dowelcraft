@@ -24,6 +24,31 @@ pub struct Settings {
     pub scale: f32,
     /// Last confirmed placement options for handles and hinges (kept between projects and launches).
     pub place: PlaceSettings,
+    pub autosave: AutosaveSettings,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct AutosaveSettings {
+    pub enabled: bool,
+    pub interval_minutes: u32,
+}
+
+impl Default for AutosaveSettings {
+    fn default() -> Self {
+        AutosaveSettings { enabled: true, interval_minutes: 2 }
+    }
+}
+
+impl AutosaveSettings {
+    pub const MIN_INTERVAL_MINUTES: u32 = 1;
+    pub const MAX_INTERVAL_MINUTES: u32 = 60;
+
+    fn sanitize(&mut self) {
+        if !(Self::MIN_INTERVAL_MINUTES..=Self::MAX_INTERVAL_MINUTES).contains(&self.interval_minutes) {
+            self.interval_minutes = Self::default().interval_minutes;
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -241,6 +266,7 @@ impl Settings {
             s.scale = 1.0;
         }
         s.place.sanitize();
+        s.autosave.sanitize();
         s
     }
 
@@ -299,6 +325,7 @@ mod tests {
     fn old_settings_gain_place_defaults_and_custom_values_roundtrip() {
         let old: Settings = serde_json::from_str(r#"{"language":"ru","scale":1.25}"#).unwrap();
         assert_eq!(old.place, PlaceSettings::default());
+        assert_eq!(old.autosave, AutosaveSettings::default());
 
         let mut s = Settings::default();
         s.place.handle = HandlePlacement {
@@ -309,9 +336,11 @@ mod tests {
             vertical_offset: 30.0,
         };
         s.place.hinge = HingePlacement { auto_count: false, count: 3, end_offset: 120.0, system32: true, grid_origin: 16.0, ..Default::default() };
+        s.autosave = AutosaveSettings { enabled: false, interval_minutes: 15 };
         let json = serde_json::to_string(&s).unwrap();
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back.place, s.place);
+        assert_eq!(back.autosave, s.autosave);
     }
 
     #[test]
@@ -360,5 +389,19 @@ mod tests {
         assert!(place.handle_presets.is_empty());
         assert!(place.active_handle_preset.is_none());
         assert_eq!(place.active_hinge_preset.as_deref(), Some("Three on 32"));
+    }
+
+    #[test]
+    fn autosave_settings_sanitize_interval_and_keep_disable() {
+        let mut a = AutosaveSettings { enabled: false, interval_minutes: 0 };
+        a.sanitize();
+        assert_eq!(a, AutosaveSettings { enabled: false, interval_minutes: 2 });
+        let mut a = AutosaveSettings { enabled: true, interval_minutes: 999 };
+        a.sanitize();
+        assert_eq!(a.interval_minutes, 2);
+        assert!(a.enabled);
+        let mut a = AutosaveSettings { enabled: true, interval_minutes: 15 };
+        a.sanitize();
+        assert_eq!(a.interval_minutes, 15);
     }
 }
