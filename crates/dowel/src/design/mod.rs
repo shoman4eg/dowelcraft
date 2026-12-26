@@ -399,6 +399,21 @@ fn max_id(objects: &[Object]) -> u32 {
         .unwrap_or(0)
 }
 
+/// Older block.create allocated an id after removing its contents from the tree.
+/// Give the block a fresh id when it reused a child's id, keeping panel references intact.
+fn repair_legacy_block_ids(objects: &mut [Object], last_id: &mut u32) -> Result<(), String> {
+    for object in objects {
+        if let Object::Block(block) = object {
+            if find_mut(&mut block.children, block.id).is_some() {
+                *last_id = last_id.checked_add(1).ok_or("no free object id")?;
+                block.id = *last_id;
+            }
+            repair_legacy_block_ids(&mut block.children, last_id)?;
+        }
+    }
+    Ok(())
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Project {
     pub format: String,
@@ -511,6 +526,8 @@ impl Project {
         let mut p: Project = serde_json::from_value(v).map_err(|e| format!("project: {e}"))?;
         p.format = FORMAT.into();
         p.rename_legacy_fasteners();
+        let mut last_id = p.max_id();
+        repair_legacy_block_ids(&mut p.objects, &mut last_id)?;
         build(&p)?;
         Ok(p)
     }
@@ -545,11 +562,15 @@ impl Project {
 
     /// Free id: ids are shared by cabinets, corner units, countertops and tree objects.
     pub fn next_id(&self) -> u32 {
+        self.max_id() + 1
+    }
+
+    fn max_id(&self) -> u32 {
         let c = self.cabinets.iter().map(|c| c.id);
         let k = self.corners.iter().map(|c| c.id);
         let t = self.countertops.iter().map(|c| c.id);
         let f = self.fasteners.iter().map(|f| f.id);
-        c.chain(k).chain(t).chain(f).chain([max_id(&self.objects)]).max().unwrap_or(0) + 1
+        c.chain(k).chain(t).chain(f).chain([max_id(&self.objects)]).max().unwrap_or(0)
     }
 
     pub fn save(&self) -> String {

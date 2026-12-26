@@ -402,6 +402,25 @@ fn object_actions() {
     assert!(s.project.cabinets.iter().all(|c| c.id != 1));
 }
 
+#[test]
+fn legacy_block_id_collision_is_repaired_on_load() {
+    let mut s = wardrobe();
+    let panel = s.execute("panel.add", &json!({ "material": "Chipboard White 16", "plane": "front", "size": [300, 200] })).unwrap()["id"].as_u64().unwrap() as u32;
+    let group = s.execute("block.create", &json!({ "ids": [panel] })).unwrap()["id"].as_u64().unwrap() as u32;
+    assert_ne!(panel, group);
+    let Object::Block(block) = &mut s.project.objects[0] else { panic!("expected block") };
+    block.id = panel;
+
+    let mut loaded = Session::new(Project::load(&s.project.save()).unwrap());
+    let repaired = loaded.project.objects[0].id();
+    assert_ne!(repaired, panel);
+    assert_eq!(loaded.project.panels()[0].id, panel);
+    assert_eq!(Project::load(&loaded.project.save()).unwrap(), loaded.project);
+    loaded.execute("object.reparent", &json!({ "ids": [panel] })).unwrap();
+    assert!(matches!(&loaded.project.objects[0], Object::Block(b) if b.id == repaired && b.children.is_empty()));
+    assert!(matches!(&loaded.project.objects[1], Object::Panel(p) if p.id == panel));
+}
+
 /// Cabinet drilling with confirmat screws: holes with exact coordinates on both parts of the joint.
 #[test]
 fn cabinet_fasteners_drill_exactly() {

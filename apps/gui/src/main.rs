@@ -413,7 +413,7 @@ struct FillTool {
     heights: String,
 }
 
-/// Selection: top-level object, tree panel (0 means a template part) and part number within the object.
+/// Tree panels keep their identity when moved between blocks. Template parts use their owner and ordinal.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 struct Sel {
     owner: u32,
@@ -422,15 +422,19 @@ struct Sel {
 }
 
 impl Sel {
+    fn key(p: &Part) -> (u32, u32) {
+        (if p.id == 0 { p.owner } else { 0 }, p.id)
+    }
+
     fn of(parts: &[Part], i: usize) -> Sel {
-        let p = &parts[i];
-        let nth = parts[..i].iter().filter(|q| q.owner == p.owner && q.id == p.id).count();
-        Sel { owner: p.owner, id: p.id, nth }
+        let (owner, id) = Self::key(&parts[i]);
+        let nth = parts[..i].iter().filter(|q| Self::key(q) == (owner, id)).count();
+        Sel { owner, id, nth }
     }
 
     /// Index of the selected part in the current parts list.
     fn find(&self, parts: &[Part]) -> Option<usize> {
-        parts.iter().enumerate().filter(|(_, p)| p.owner == self.owner && p.id == self.id).nth(self.nth).map(|(i, _)| i)
+        parts.iter().enumerate().filter(|(_, p)| Self::key(p) == (self.owner, self.id)).nth(self.nth).map(|(i, _)| i)
     }
 }
 
@@ -474,6 +478,7 @@ fn free_name(base: &str, taken: &[&str]) -> String {
 enum MenuAct {
     Delete,
     Block,
+    AddToGroup(u32),
     Explode,
     Deselect,
     /// Select every part of the same material as the clicked one.
@@ -1507,9 +1512,13 @@ impl App {
 
     /// Objects to act on: a tree panel itself, a template part means the whole template.
     fn targets(&self) -> Vec<u32> {
+        self.targets_for(&self.selected_all())
+    }
+
+    fn targets_for(&self, selected: &[usize]) -> Vec<u32> {
         let Ok(parts) = &self.parts else { return Vec::new() };
         let mut ids: Vec<u32> = Vec::new();
-        for i in self.selected_all() {
+        for &i in selected {
             let id = if parts[i].id != 0 { parts[i].id } else { parts[i].owner };
             if !ids.contains(&id) {
                 ids.push(id);
@@ -1572,20 +1581,33 @@ impl App {
     }
 
     /// Right-click menu items; returns the chosen one.
-    fn menu_items(&self, ui: &mut egui::Ui) -> Option<MenuAct> {
+    fn menu_items(&self, ui: &mut egui::Ui, hit: Option<usize>) -> Option<MenuAct> {
         let editable = self.session.is_some();
-        let del = self.delete_targets();
-        let ids = self.targets();
+        // The structure tree applies the right-click selection after drawing the menu.
+        let mut selected = self.selected_all();
+        if let Some(i) = hit
+            && !selected.contains(&i)
+        {
+            selected = vec![i];
+        }
+        let ids = self.targets_for(&selected);
+        let delete_count = ids.len() + usize::from(ids.is_empty() && hit.is_none() && self.furniture_sel.is_some());
         let mut act = None;
-        if del.is_empty() {
+        if delete_count == 0 {
             ui.label(crate::i18n::t("Nothing selected"));
             return None;
         }
-        if ui.add_enabled(editable && !del.is_empty(), egui::Button::new(crate::i18n::t(format!("Delete ({})", del.len()))).shortcut_text("Del")).clicked() {
+        if ui.add_enabled(editable, egui::Button::new(crate::i18n::t(format!("Delete ({delete_count})"))).shortcut_text("Del")).clicked() {
             act = Some(MenuAct::Delete);
         }
         if ui.add_enabled(editable && !ids.is_empty(), egui::Button::new(crate::i18n::t("Group into block"))).clicked() {
             act = Some(MenuAct::Block);
+        }
+        if let (Some(s), Ok(parts)) = (&self.session, &self.parts)
+            && !selected.is_empty()
+            && selected.iter().all(|&i| parts[i].id != 0)
+        {
+            act = crate::structure::add_to_group_menu(ui, &s.project.objects, &ids).or(act);
         }
         let explodable = ids.iter().any(|&id| self.explode_cmd(id).is_some());
         if ui.add_enabled(editable && explodable, egui::Button::new(crate::i18n::t("Explode"))).on_hover_text(crate::i18n::t("Block — contents to the project root; cabinet, corner unit, countertop — into separate panels")).clicked() {
@@ -1628,6 +1650,10 @@ impl App {
             MenuAct::Block => {
                 let ids = self.targets();
                 self.exec("block.create", json!({ "ids": ids }));
+            }
+            MenuAct::AddToGroup(block) => {
+                let ids = self.targets();
+                self.exec("object.reparent", json!({ "ids": ids, "block": block }));
             }
             MenuAct::Explode => {
                 for id in self.targets() {
@@ -1700,7 +1726,10 @@ impl App {
             Err(e) => return self.error = Some(e),
         };
         let dir = path.parent().map(PathBuf::from).unwrap_or_default();
-        let selection = self.selection.iter().map(|x| (x.owner, x.id, x.nth)).collect();
+        let selection = self.parts.as_ref().map_or_else(
+            |_| Vec::new(),
+            |parts| self.selection.iter().filter_map(|s| s.find(parts).map(|i| (parts[i].owner, s.id, s.nth))).collect(),
+        );
         let opts = script::Options { sandbox: dir.clone(), script_dir: dir, selection, ..Default::default() };
         let mut rt = script::Runtime::start(s, &source, opts);
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -2305,7 +2334,7 @@ impl App {
                 viewport::Click::None => {}
             }
             if let Some(r) = resp {
-                r.context_menu(|ui| act = self.menu_items(ui).or(act));
+                r.context_menu(|ui| act = self.menu_items(ui, None).or(act));
             }
         }
         if let Some(a) = act {
@@ -2440,7 +2469,8 @@ fn save_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String
 
 #[cfg(test)]
 mod tests {
-    use super::free_name;
+    use super::{App, MenuAct, Sel, free_name};
+    use serde_json::json;
 
     #[test]
     fn free_name_skips_taken() {
@@ -2450,5 +2480,39 @@ mod tests {
         assert_eq!(free_name(" Chipboard 16 ", &["Chipboard 16", "Chipboard 16 (2)"]), "Chipboard 16 (3)");
         // A number left from another project goes away where the plain name is free.
         assert_eq!(free_name("Chipboard 16 (2)", &[]), "Chipboard 16");
+    }
+
+    #[test]
+    fn add_to_existing_group_preserves_position_selection_and_visibility() {
+        let mut app = App::default();
+        app.exec("material.add", json!({ "name": "Chipboard 16", "thickness": 16, "sheet": [2800, 2070], "coef": 1.2 }));
+        for _ in 0..3 {
+            app.add_object("panel");
+        }
+        let existing = app.parts.as_ref().unwrap()[2].id;
+        let group = app.exec_ret("block.create", json!({ "ids": [existing] })).unwrap()["id"].as_u64().unwrap() as u32;
+        app.exec("object.move", json!({ "ids": [group], "d": [0, 100, 0] }));
+        let parts = app.parts.as_ref().unwrap();
+        let origins = [parts[0].origin, parts[1].origin];
+        let previous_owners = [parts[0].owner, parts[1].owner];
+        app.selection = vec![Sel::of(parts, 0), Sel::of(parts, 1)];
+        app.hidden.insert(app.selection[0]);
+
+        let check_parts = |app: &App, owners: [u32; 2]| {
+            let parts = app.parts.as_ref().unwrap();
+            let selected = app.selected_all();
+            assert_eq!(selected.len(), 2);
+            assert_eq!(app.hidden_parts(), [selected[0]].into_iter().collect());
+            for (i, &part) in selected.iter().enumerate() {
+                assert_eq!(parts[part].origin, origins[i]);
+                assert_eq!(parts[part].owner, owners[i]);
+            }
+        };
+        app.menu_apply(MenuAct::AddToGroup(group));
+        check_parts(&app, [group; 2]);
+        app.exec("undo", json!({}));
+        check_parts(&app, previous_owners);
+        app.exec("redo", json!({}));
+        check_parts(&app, [group; 2]);
     }
 }

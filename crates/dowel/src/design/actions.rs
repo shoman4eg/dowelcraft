@@ -337,6 +337,7 @@ pub fn command(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String> 
             reparent(pr, &a.ids, to)?;
         }
         "block.create" => {
+            let id = pr.next_id();
             let mut children = Vec::new();
             for &id in &a.ids {
                 if pr.cabinets.iter().any(|c| c.id == id) || pr.corners.iter().any(|c| c.id == id) || pr.countertops.iter().any(|c| c.id == id) {
@@ -345,7 +346,6 @@ pub fn command(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String> 
                 // shortcut: an object from a nested block moves into the new block ignoring the old block's position.
                 children.push(remove(&mut pr.objects, id).ok_or_else(|| format!("no object {id}"))?);
             }
-            let id = pr.next_id();
             let name = if a.name.is_empty() { crate::i18n::t(format!("Block {id}")) } else { a.name };
             pr.objects.push(Object::Block(Block { id, name, frame: Frame::IDENTITY, children }));
             return Ok(json!({ "id": id }));

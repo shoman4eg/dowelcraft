@@ -1,7 +1,7 @@
 //! "Model structure": the tree as nested in the project (blocks inside blocks), cabinets grouped by part
 //! role; an eye on every row and group — hide/show in 3D and in the front view; grouping the selection.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use dowel::design::{Kind, Object, Part, Project};
 use eframe::egui;
@@ -46,12 +46,16 @@ struct Acts {
 /// What is being dragged in the tree: the number of a panel, block or hardware.
 struct Dragged(u32);
 
-/// A tree row's name: selectable, and draggable to another group when it is a project object (`id`, not 0).
+/// The row after its controls can be selected and, for project objects, dragged to another group.
 fn row_label(ui: &mut egui::Ui, selected: bool, text: String, id: u32) -> egui::Response {
     let sense = if id != 0 { egui::Sense::click_and_drag() } else { egui::Sense::click() };
-    let r = ui.add(egui::Button::selectable(selected, text).sense(sense));
+    let button = egui::Button::selectable(selected, text).sense(sense).min_size(egui::vec2(ui.available_width(), 0.0));
+    let r = ui.add(button);
     if id != 0 {
         r.dnd_set_drag_payload(Dragged(id));
+        if r.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
     }
     r
 }
@@ -118,6 +122,47 @@ fn tree(parts: &[Part], project: Option<&Project>) -> Vec<Row> {
     rows
 }
 
+pub(crate) fn add_to_group_menu(ui: &mut egui::Ui, objects: &[Object], ids: &[u32]) -> Option<MenuAct> {
+    fn destinations(objects: &[Object], ids: &[u32], parent: &str, out: &mut Vec<(u32, String)>) {
+        for object in objects {
+            let Object::Block(block) = object else { continue };
+            let name = block.name.trim();
+            let name = if name.is_empty() { crate::i18n::t(format!("Block {}", block.id)) } else { name.to_owned() };
+            let path = if parent.is_empty() { name } else { format!("{parent} / {name}") };
+            if !ids.iter().all(|id| block.children.iter().any(|child| child.id() == *id)) {
+                out.push((block.id, path.clone()));
+            }
+            destinations(&block.children, ids, &path, out);
+        }
+    }
+
+    let mut groups = Vec::new();
+    destinations(objects, ids, "", &mut groups);
+    if groups.is_empty() {
+        return None;
+    }
+
+    let mut chosen = None;
+    ui.menu_button(crate::i18n::t("Add to existing group"), |ui| {
+        let mut counts = HashMap::new();
+        for (_, path) in &groups {
+            *counts.entry(path.as_str()).or_insert(0) += 1;
+        }
+        egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+            for (id, path) in &groups {
+                let label = if counts[path.as_str()] > 1 { format!("{path} (#{id})") } else { path.clone() };
+                if ui.button(label).clicked() {
+                    chosen = Some(MenuAct::AddToGroup(*id));
+                }
+            }
+        });
+        if chosen.is_some() {
+            ui.close();
+        }
+    });
+    chosen
+}
+
 impl App {
     fn eye(&self, ui: &mut egui::Ui, idx: &[usize], acts: &mut Acts) {
         let parts = self.parts.as_ref().map(Vec::as_slice).unwrap_or_default();
@@ -145,7 +190,7 @@ impl App {
                         if r.secondary_clicked() {
                             acts.menu_hit = Some(*i);
                         }
-                        r.context_menu(|ui| acts.menu = self.menu_items(ui).or(acts.menu));
+                        r.context_menu(|ui| acts.menu = self.menu_items(ui, Some(*i)).or(acts.menu));
                     });
                 }
                 Row::Furniture(id, name) => {
@@ -170,7 +215,7 @@ impl App {
                             self.eye(ui, &idx, acts);
                             let chosen = !idx.is_empty() && idx.iter().all(|i| all.contains(i));
                             let r = row_label(ui, chosen, crate::i18n::t(format!("{title} ({})", idx.len())), block.unwrap_or(0));
-                            // A project block takes what is dropped on its name.
+                            // A project block takes what is dropped on its row.
                             if let Some(b) = block {
                                 if r.dnd_hover_payload::<Dragged>().is_some_and(|d| d.0 != *b) {
                                     ui.painter().rect_stroke(r.rect, 2.0, egui::Stroke::new(1.5, crate::viewport::GUIDE), egui::StrokeKind::Outside);
@@ -226,6 +271,7 @@ impl App {
         // While something is dragged: a place to drop it at the top level, out of every block.
         if editable && egui::DragAndDrop::has_payload_of_type::<Dragged>(ui.ctx()) {
             let (_, r) = ui.dnd_drop_zone::<Dragged, ()>(egui::Frame::new().inner_margin(6), |ui| {
+                ui.set_min_width(ui.available_width());
                 ui.weak(crate::i18n::t("Drop here — out of the block, to the top level"));
             });
             if let Some(d) = r {
@@ -321,5 +367,66 @@ impl App {
     pub(crate) fn hidden_parts(&self) -> HashSet<usize> {
         let Ok(parts) = &self.parts else { return HashSet::new() };
         self.hidden.iter().filter_map(|s| s.find(parts)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{App, Dragged, egui, json};
+
+    #[test]
+    fn drag_panels_into_and_out_of_blocks_over_empty_space_in_rows() {
+        let mut app = App::default();
+        app.exec("material.add", json!({ "name": "Chipboard 16", "thickness": 16, "sheet": [2800, 2070], "coef": 1.2 }));
+        app.add_object("panel");
+        app.add_object("panel");
+        let parts = app.parts.as_ref().unwrap();
+        let (source, member) = (parts[0].id, parts[1].id);
+        app.exec("panel.set", json!({ "id": source, "name": "Drag source" }));
+        app.exec("panel.set", json!({ "id": member, "name": "Original member" }));
+        let block = app.exec_ret("block.create", json!({ "ids": [member], "name": "Drop target" })).unwrap()["id"].as_u64().unwrap() as u32;
+        app.selection.clear();
+
+        let ctx = egui::Context::default();
+        let run = |app: &mut App, events| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                ui.style_mut().animation_time = 0.0;
+                crate::side(ui, "structure", |ui| app.structure_panel(ui));
+            });
+            out.textures_delta.clear();
+            out
+        };
+        let row_position = |out: &egui::FullOutput, name: &str| {
+            out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().contains(name) => Some(egui::pos2(350.0, t.visual_bounding_rect().center().y)),
+                _ => None,
+            }).unwrap()
+        };
+        let out = run(&mut app, vec![]);
+        let from = row_position(&out, "Drag source");
+        let to = row_position(&out, "Drop target");
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let out = run(&mut app, vec![egui::Event::PointerMoved(from)]);
+        assert_eq!(out.platform_output.cursor_icon, egui::CursorIcon::Default);
+        run(&mut app, vec![button(from, true)]);
+        let out = run(&mut app, vec![egui::Event::PointerMoved(to)]);
+        assert_eq!(out.platform_output.cursor_icon, egui::CursorIcon::Grabbing);
+        assert!(egui::DragAndDrop::has_payload_of_type::<Dragged>(&ctx), "drag did not start");
+        run(&mut app, vec![button(to, false)]);
+        let owner = |app: &App, id| app.parts.as_ref().unwrap().iter().find(|p| p.id == id).unwrap().owner;
+        assert_eq!(owner(&app, source), block);
+
+        app.select_object(member);
+        let out = run(&mut app, vec![]);
+        let from = row_position(&out, "Original member");
+        run(&mut app, vec![egui::Event::PointerMoved(from)]);
+        run(&mut app, vec![button(from, true)]);
+        let out = run(&mut app, vec![egui::Event::PointerMoved(from + egui::vec2(-20.0, 0.0))]);
+        let to = row_position(&out, &crate::i18n::t("Drop here — out of the block, to the top level"));
+        run(&mut app, vec![egui::Event::PointerMoved(to)]);
+        run(&mut app, vec![button(to, false)]);
+        assert_eq!(owner(&app, member), member);
+        assert_eq!(owner(&app, source), block);
     }
 }
