@@ -421,6 +421,26 @@ struct Sel {
     nth: usize,
 }
 
+#[derive(Default)]
+struct MachiningView {
+    off: bool,
+    overrides: std::collections::HashMap<Sel, viewport::Machining>,
+}
+
+impl MachiningView {
+    fn get(&self, key: Sel) -> viewport::Machining {
+        self.overrides.get(&key).copied().unwrap_or(viewport::Machining::ALL)
+    }
+
+    fn set(&mut self, key: Sel, show: viewport::Machining) {
+        if show == viewport::Machining::ALL {
+            self.overrides.remove(&key);
+        } else {
+            self.overrides.insert(key, show);
+        }
+    }
+}
+
 impl Sel {
     fn key(p: &Part) -> (u32, u32) {
         (if p.id == 0 { p.owner } else { 0 }, p.id)
@@ -538,6 +558,7 @@ struct App {
     start: bool,
     /// Parts hidden with the eye icon in "Model structure" (not drawn in 3D or the front view).
     hidden: std::collections::HashSet<Sel>,
+    machining: MachiningView,
     /// Canvas view: 3D, front view, parts table or cutting (switched in the top bar).
     view: Pane,
     /// The "Fasteners" tool is active (parameters below the palette).
@@ -581,6 +602,7 @@ struct App {
     parts: Result<Vec<Part>, String>,
     /// Bumped on every change to parts or their visibility: the model view rebuilds its mesh.
     revision: u64,
+    geometry: viewport::GeometryCache,
     viewport: viewport::Viewport,
     /// "4 views" (like "Projections" in Bazis): front, left, top, and the main view is axonometric.
     quad: bool,
@@ -655,6 +677,7 @@ impl Default for App {
             fastening: false,
             view: Pane::Model,
             hidden: Default::default(),
+            machining: Default::default(),
             about: false,
             edging: (None, true, 0.0),
             contour_tool: (ContourTool::Edge, 50.0),
@@ -674,6 +697,7 @@ impl Default for App {
             live: None,
             parts: Ok(Vec::new()),
             revision: 0,
+            geometry: Default::default(),
             viewport: viewport::Viewport::default(),
             quad: false,
             quad_max: None,
@@ -1548,6 +1572,9 @@ impl App {
         if let Some(m) = self.meshes.get(source) {
             return m.clone();
         }
+        if source.is_empty() {
+            return self.meshes.entry(String::new()).or_default().clone();
+        }
         let mesh = match dowel::library::read(std::path::Path::new(source)) {
             Ok(m) => m.mesh,
             Err(e) => {
@@ -1977,6 +2004,21 @@ impl App {
             editors::caption(ui, "Material");
             editors::value_box(ui, panel::material_name(&p.material).to_string());
             ui.end_row();
+            let key = Sel::of(parts, i);
+            let mut show = self.machining.get(key);
+            for (title, count, value) in [("Holes", p.holes.len(), &mut show.holes), ("Groove count", p.grooves.len(), &mut show.grooves)] {
+                editors::caption(ui, title);
+                ui.horizontal(|ui| {
+                    ui.label(count.to_string());
+                    ui.add_enabled(count > 0 && !self.machining.off, egui::Checkbox::new(value, i18n::t("Show in 3D")))
+                        .on_disabled_hover_text(i18n::t(if self.machining.off { "Enable holes and grooves in View first" } else { "No machining of this type" }));
+                });
+                ui.end_row();
+            }
+            if show != self.machining.get(key) {
+                self.machining.set(key, show);
+                self.revision += 1;
+            }
             editors::caption(ui, "Cut size");
             editors::value_box(ui, format!("{} × {} × {} mm", num(l), num(w), num(p.thickness)));
             ui.end_row();
@@ -1995,9 +2037,6 @@ impl App {
                 })
                 .collect();
             editors::value_box(ui, if edges.is_empty() { i18n::t("none") } else { edges.join(", ") });
-            ui.end_row();
-            editors::caption(ui, "Holes");
-            editors::value_box(ui, p.holes.len().to_string());
             ui.end_row();
         });
         ui.separator();
@@ -2025,6 +2064,7 @@ impl App {
             ui.heading(crate::i18n::t(format!("Countertop “{}”", c.name)));
             editors::countertop_editor(ui, &project, c, &mut cmds);
         } else if let Some(fp) = project.panels().into_iter().find(|f| f.id == part.id) {
+            editors::led_groove(ui, fp, p.thickness, &mut cmds);
             self.fastener_panel(ui, &project, fp.id, &mut cmds);
             ui.heading(crate::i18n::t("Panel"));
             let vars = vec![(["L", bazis("alias.L")], p.size.0, "length"), (["W", bazis("alias.W")], p.size.1, "width"), (["T", bazis("alias.T")], p.thickness, "thickness")];
@@ -2097,7 +2137,7 @@ impl App {
                 }
             });
             let (tool, size) = self.contour_tool;
-            if let Some(c) = editors::contour_view(ui, &fp.segs, &fp.edges, 260.0) {
+            if let Some(c) = editors::contour_view(ui, &fp.segs, &fp.edges, 260.0, None) {
                 match (tool, c.segment, c.vertex) {
                     (ContourTool::Edge, Some(i), _) => {
                         let same = fp.edges.iter().any(|e| e.segment == i && edge.as_deref().is_some_and(|n| panel::material_name(&e.material) == n));
@@ -2204,6 +2244,10 @@ impl App {
                 self.quad = !self.quad;
             }
             self.doors_toggle(ui);
+            if icons::button(ui, icons::Icon::Machining, 26.0, "Holes and grooves in 3D", !self.machining.off).clicked() {
+                self.machining.off = !self.machining.off;
+                self.revision += 1;
+            }
             self.open_toggle(ui);
         });
         // Shared mode, furniture boxes and "Show all" for all views.
@@ -2212,6 +2256,12 @@ impl App {
             .into_iter()
             .map(|(f, frame)| {
                 let mesh = if f.source.is_empty() && f.kind == dowel::i18n::bazis("library.leg") { self.leg_mesh(f.hi[1]) } else { self.furniture_mesh(&f.source) };
+                let mesh = if mesh.is_empty() && viewport::is_rail(&f) {
+                    let key = format!("\0rail {:?} {:?}", f.lo, f.hi);
+                    self.meshes.entry(key).or_insert_with(|| std::sync::Arc::new(viewport::rail_mesh(f.lo, f.hi))).clone()
+                } else {
+                    mesh
+                };
                 viewport::FurnView { id: f.id, frame, lo: f.lo, hi: f.hi, selected: self.furniture_sel == Some(f.id), mesh }
             })
             .collect();
@@ -2245,6 +2295,15 @@ impl App {
         // Parts hidden with the eye icon, by address in the list (the closure receives the part itself).
         let hidden: std::collections::HashSet<*const Part> = self.hidden_parts().into_iter().map(|i| &parts[i] as *const Part).collect();
         let skip = |p: &Part| hidden.contains(&(p as *const Part)) || (!doors && matches!(p.kind, design::Kind::Door | design::Kind::Drawer));
+        let mesh = self.geometry.visible_mesh(parts, self.revision, skip, |i| {
+            if self.machining.off {
+                viewport::Machining::NONE
+            } else if self.machining.overrides.is_empty() {
+                viewport::Machining::ALL
+            } else {
+                self.machining.get(Sel::of(parts, i))
+            }
+        });
         let mut clicks = Vec::new();
         if self.quad {
             // As in Bazis: front | left, top | axonometric.
@@ -2257,11 +2316,11 @@ impl App {
             };
             for (v, c) in self.views.iter_mut().zip(cells) {
                 if let Some(c) = c {
-                    clicks.push(ui.scope_builder(egui::UiBuilder::new().max_rect(c), |ui| v.show(ui, frame, parts, self.revision, &selected, skip)).inner);
+                    clicks.push(ui.scope_builder(egui::UiBuilder::new().max_rect(c), |ui| v.show(ui, frame, parts, self.revision, &selected, skip, mesh)).inner);
                 }
             }
             if let Some(c) = cells[3] {
-                clicks.push(ui.scope_builder(egui::UiBuilder::new().max_rect(c), |ui| self.viewport.show(ui, frame, parts, self.revision, &selected, skip)).inner);
+                clicks.push(ui.scope_builder(egui::UiBuilder::new().max_rect(c), |ui| self.viewport.show(ui, frame, parts, self.revision, &selected, skip, mesh)).inner);
             }
             // Button in the view corner: maximize to the whole area / restore the four views.
             for (i, c) in cells.iter().enumerate() {
@@ -2274,7 +2333,7 @@ impl App {
             }
             ui.allocate_rect(r, egui::Sense::hover());
         } else {
-            clicks.push(self.viewport.show(ui, frame, parts, self.revision, &selected, skip));
+            clicks.push(self.viewport.show(ui, frame, parts, self.revision, &selected, skip, mesh));
         }
         let mut act = None;
         for (c, mut resp) in clicks {

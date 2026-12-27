@@ -411,6 +411,14 @@ Group	Сгруппировать
 Group the selection into a block: it moves and copies together	Собрать выделенное в группу (блок): двигается и копируется вместе
 Select a group (click its name) — its contents move one level up	Выделите группу (щелчок по её названию) — её содержимое выйдет на уровень выше
 Show hidden	Показать скрытые
+Holes and grooves in 3D	Отверстия и пазы в 3D
+Show in 3D	Показать в 3D
+Groove count	Пазов
+Enable holes and grooves in View first	Включите «Отверстия и пазы в 3D» в меню «Вид»
+No machining of this type	На детали нет такой обработки
+Partly visible. Show all holes and grooves	Видна часть обработки. Показать все отверстия и пазы
+Hide holes and grooves in 3D	Скрыть отверстия и пазы в 3D
+Show holes and grooves in 3D	Показать отверстия и пазы в 3D
 New	Новый
 Open	Открыть
 Save as	Сохранить как
@@ -891,3 +899,14 @@ Panel by two corners: click a corner, then the opposite one (in 3D from the fron
 Panel by two corners	Панель по двум углам
 click the first corner	щёлкните в первый угол
 Click a corner, then the opposite one; corners of parts attract the mouse. Right click or Esc — cancel.	Щёлкните в угол, затем в противоположный; углы деталей притягивают мышь. Правая кнопка или Esc — отмена.
+LED strip groove	Паз под LED-ленту
+Add LED groove	Добавить LED-паз
+A straight edge is required.	Для паза нужен прямой торец.
+Edge offset	От края
+Inset at A	Отступ от A
+Inset at B	Отступ от B
+Front face	Лицевая пласть
+Back face	Обратная пласть
+Select a straight edge in the diagram. A and B mark its ends.	Выберите прямой торец на схеме. A и B обозначают его концы.
+This groove already exists.	Такой паз уже есть.
+Groove end offsets must be nonnegative and total less than {} mm.	Отступы от концов должны быть неотрицательными и в сумме меньше {} мм.

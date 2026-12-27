@@ -22,7 +22,7 @@ pub mod actions;
 pub mod fronts;
 pub mod analysis;
 pub mod motion;
-pub use commands::{COMMANDS, Session};
+pub use commands::{COMMANDS, Session, edge_groove};
 
 /// Native project file `.dcraft`.
 pub fn is_project_file(path: &std::path::Path) -> bool {

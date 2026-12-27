@@ -83,7 +83,7 @@ The macOS archive also has `Dowel Craft.app`.
 - **Explode a template** — the cabinet becomes a set of panels you can edit one by one.
 - **Groups (blocks):** group the selection, move and copy it as a whole.
 - **Open doors and drawers** in 3D: doors swing, drawers slide out; parts that hit something turn red.
-- **Drilling in 3D:** holes are red cylinders of their diameter and depth; legs are a plate, a post and a foot.
+- **Machining in 3D** shows blind and through holes and straight grooves at their specified depths. Fittings have a metallic finish. Rails without a 3D model appear as cylinders sized to their bounds.
 - **Ruler:** measure between part corners and contour points in 3D and “4 windows”.
 - **Guide lines:** helper lines along X, Y or Z. Press G, click a part edge (in 3D from the front, left or top), move the mouse or type the offset (`-50` for the other side) and click; drag a line to move it; right click cancels. The “Guide lines” panel lists them: add by number, hide or show (eye), edit, remove. They are drawn across the whole window. Right click on a part adds one at its edge. Dragged parts, size handles and the ruler snap to them. They are saved in the project.
 - **Selection:** click (click the same spot again to take the part behind it), Ctrl+click, a Shift+drag frame, “Select the same material”; **mass replacement** of a material or edge banding in the whole project or in the selection.

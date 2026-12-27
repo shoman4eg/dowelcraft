@@ -36,6 +36,7 @@ struct Acts {
     menu_hit: Option<usize>,
     menu: Option<MenuAct>,
     toggle: Option<Vec<usize>>,
+    machining: Option<(Vec<Sel>, crate::viewport::Machining)>,
     furniture: Option<u32>,
     ungroup: Option<u32>,
     rename: Option<(u32, String)>,
@@ -171,6 +172,32 @@ impl App {
         if icons::button(ui, if hidden { Icon::EyeOff } else { Icon::Eye }, 18.0, tip, false).clicked() {
             acts.toggle = Some(idx.to_vec());
         }
+        let mut keys = Vec::new();
+        let (mut on, mut off) = (false, false);
+        for &i in idx {
+            let p = &parts[i].panel;
+            if p.holes.is_empty() && p.grooves.is_empty() {
+                continue;
+            }
+            let key = Sel::of(parts, i);
+            let show = self.machining.get(key);
+            keys.push(key);
+            on |= (!p.holes.is_empty() && show.holes) || (!p.grooves.is_empty() && show.grooves);
+            off |= (!p.holes.is_empty() && !show.holes) || (!p.grooves.is_empty() && !show.grooves);
+        }
+        if keys.is_empty() {
+            ui.allocate_space(egui::vec2(18., 18.));
+            return;
+        }
+        let (icon, tip) = match (on, off) {
+            (true, true) => (Icon::MachiningMixed, "Partly visible. Show all holes and grooves"),
+            (true, false) => (Icon::Machining, "Hide holes and grooves in 3D"),
+            _ => (Icon::MachiningOff, "Show holes and grooves in 3D"),
+        };
+        let response = ui.add_enabled_ui(!self.machining.off, |ui| icons::button(ui, icon, 18., tip, false)).inner;
+        if response.on_disabled_hover_text(crate::i18n::t("Enable holes and grooves in View first")).clicked() {
+            acts.machining = Some((keys, if off { crate::viewport::Machining::ALL } else { crate::viewport::Machining::NONE }));
+        }
     }
 
     fn rows(&self, ui: &mut egui::Ui, rows: &[Row], acts: &mut Acts) {
@@ -195,7 +222,7 @@ impl App {
                 }
                 Row::Furniture(id, name) => {
                     ui.horizontal(|ui| {
-                        ui.add_space(22.0);
+                        ui.add_space(44.0);
                         if row_label(ui, self.furniture_sel == Some(*id), crate::i18n::t(format!("Hardware: {name}")), *id).clicked() {
                             acts.furniture = Some(*id);
                         }
@@ -307,6 +334,12 @@ impl App {
     }
 
     fn apply_structure(&mut self, a: Acts) {
+        if let Some((keys, show)) = a.machining {
+            for key in keys {
+                self.machining.set(key, show);
+            }
+            self.revision += 1;
+        }
         if let Some(idx) = a.select {
             let Ok(parts) = &self.parts else { return };
             let sels: Vec<Sel> = idx.iter().map(|&i| Sel::of(parts, i)).collect();
@@ -373,6 +406,29 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::{App, Dragged, egui, json};
+
+    #[test]
+    fn machining_toggle_affects_only_group_members_and_keeps_project_clean() {
+        use crate::viewport::Machining;
+        let mut app = App::default();
+        app.exec("material.add", json!({"name":"board","thickness":16}));
+        for _ in 0..3 {
+            app.add_object("panel");
+        }
+        let parts = app.parts.as_ref().unwrap();
+        let [a, b, c] = [0, 1, 2].map(|i| crate::Sel::of(parts, i));
+        app.dirty = false;
+        let revision = app.revision;
+        app.apply_structure(super::Acts { machining: Some((vec![a, b], Machining::NONE)), ..Default::default() });
+        assert_eq!(app.revision, revision + 1);
+        assert_eq!(app.machining.get(a), Machining::NONE);
+        assert_eq!(app.machining.get(b), Machining::NONE);
+        assert_eq!(app.machining.get(c), Machining::ALL);
+        app.apply_structure(super::Acts { machining: Some((vec![b], Machining::ALL)), ..Default::default() });
+        assert_eq!(app.machining.get(a), Machining::NONE);
+        assert_eq!(app.machining.get(b), Machining::ALL);
+        assert!(!app.dirty);
+    }
 
     #[test]
     fn drag_panels_into_and_out_of_blocks_over_empty_space_in_rows() {

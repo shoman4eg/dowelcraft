@@ -270,11 +270,7 @@ fn page(svg: &str, reg: &mut PdfTrueTypeFont, bold: &mut PdfTrueTypeFont) -> Str
             ("defs", false) => in_defs = !t.self_closing,
             ("defs", true) => in_defs = false,
             (_, _) if in_defs => {}
-            ("g" | "svg", false) => {
-                if !t.self_closing {
-                    stack.push(t.attrs.clone());
-                }
-            }
+            ("g" | "svg", false) if !t.self_closing => stack.push(t.attrs.clone()),
             ("g" | "svg", true) => {
                 stack.pop();
             }

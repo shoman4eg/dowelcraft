@@ -43,7 +43,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("panel.add", "{material, plane: front|horizontal|vertical, size: [a, b], position?: [x,y,z] min corner of the box, name?, texture?: Horizontal|Vertical|Default, kind?: body|back|door|drawer, block?} → {id}. Contour size: front — width×height, horizontal — width×depth, vertical — depth×height; thickness comes from the material"),
     ("panel.fill", "{material, plane, at: [x, y] a point in the opening in the front view, gaps?: [4 offsets], name?, kind?} → {id}. A panel filling the opening between the nearest parts (doors don't count), like “~” in Bazis. horizontal — bottom face at height y, gaps [left, right, back, front]; vertical — left face at x, gaps [back, front, bottom, top]; front — flush with the front of the opening, gaps [left, right, bottom, top]"),
     ("panel.edge", "{id, segments: [edge numbers], edge: edge banding name | null, clip?: true — trim the blank by the banding thickness, allowance?: jointing allowance, mm} — edge banding on panel edges; null removes it"),
-    ("panel.groove", "{id, segment: edge number, width, depth, offset?: from the edge, mm (0), face?: back|front} → {index}. A groove along a straight panel edge, the whole edge long"),
+    ("panel.groove", "{id, segment: edge number, width, depth, offset?: from the edge, mm (0), face?: back|front, start?: inset from edge start, end?: inset from edge end (mm, default 0), name?} → {index}. A groove along a straight panel edge"),
     ("panel.groove_remove", "{id, index} — remove a panel groove"),
     ("panel.box", "{id, lo: [x,y,z], hi: [x,y,z]} — an axis-aligned rectangular panel fills the box (size handles); across the thickness the box equals the thickness"),
     ("panel.resize", "{id, size: [a, b]} — new size of a rectangular panel (edge banding is kept)"),
@@ -559,11 +559,20 @@ fn fastener_cmd(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String>
     }
 }
 
-/// `panel.edge`: edge banding on the edges (contour segments) of a tree panel; `edge: null` removes it.
-/// A groove along a straight edge of a tree panel, the whole edge long: `offset` from the edge into the panel,
-/// `width` across, `depth` into the board from the back face (or the front one).
 fn panel_groove(pr: &mut Project, p: &Value) -> Result<Value, String> {
     let id = idx(p, "id")? as u32;
+    let material = match find_mut(&mut pr.objects, id) {
+        Some(Object::Panel(fp)) => fp.material.clone(),
+        _ => return Err(format!("no panel {id}: cabinet parts get grooves from the cabinet's “back_groove” or after “Explode”")),
+    };
+    let thickness = pr.material(&material)?.thickness;
+    let Some(Object::Panel(fp)) = find_mut(&mut pr.objects, id) else { return Err(format!("no panel {id}")) };
+    fp.grooves.push(edge_groove(&fp.segs, thickness, p)?);
+    Ok(json!({ "index": fp.grooves.len() - 1 }))
+}
+
+/// Resolve panel.groove parameters for both the interactive preview and the committed cut.
+pub fn edge_groove(segs: &[Seg], thickness: f64, p: &Value) -> Result<crate::panel::Groove, String> {
     let segment = idx(p, "segment")?;
     let width = f(p, "width")?;
     let depth = f(p, "depth")?;
@@ -573,16 +582,10 @@ fn panel_groove(pr: &mut Project, p: &Value) -> Result<Value, String> {
         Some("front") => true,
         Some(f) => return Err(format!("face: “back” or “front”, not “{f}”")),
     };
-    let material = match find_mut(&mut pr.objects, id) {
-        Some(Object::Panel(fp)) => fp.material.clone(),
-        _ => return Err(format!("no panel {id}: cabinet parts get grooves from the cabinet's “back_groove” or after “Explode”")),
-    };
-    let thickness = pr.material(&material)?.thickness;
     if !(width > 0.0 && offset >= 0.0 && depth > 0.0 && depth < thickness) {
         return Err(format!("groove: width > 0, offset ≥ 0 and 0 < depth < {thickness} mm are required"));
     }
-    let Some(Object::Panel(fp)) = find_mut(&mut pr.objects, id) else { return Err(format!("no panel {id}")) };
-    let Some(&Seg::Line { a, b }) = fp.segs.get(segment) else {
+    let Some(&Seg::Line { a, b }) = segs.get(segment) else {
         return Err(format!("edge {segment}: a groove runs along a straight edge of the panel"));
     };
     // Into the panel: to the left of the edge or to the right, depending on which way the contour goes round.
@@ -591,17 +594,23 @@ fn panel_groove(pr: &mut Project, p: &Value) -> Result<Value, String> {
     if len < 1e-6 {
         return Err(format!("edge {segment}: a groove runs along a straight edge of the panel"));
     }
+    let inset = |key| if p.get(key).is_some() { f(p, key) } else { Ok(0.0) };
+    let (start, end) = (inset("start")?, inset("end")?);
+    if start < 0.0 || end < 0.0 || len - start - end < 1e-6 {
+        return Err(format!("Groove end offsets must be nonnegative and total less than {len:.2} mm."));
+    }
     let (nx, ny) = (-dy / len, dx / len);
     let at = |off: f64| [(a[0] + b[0]) / 2.0 + nx * off, (a[1] + b[1]) / 2.0 + ny * off];
-    let side = if inside(&fp.segs, at(0.5)) { 1.0 } else { -1.0 };
+    let side = if inside(segs, at(0.5)) { 1.0 } else { -1.0 };
     // The far side of the groove must still be inside the panel (checked at the middle of the edge).
-    if !inside(&fp.segs, at(side * (offset + width - 0.01))) {
+    if !inside(segs, at(side * (offset + width - 0.01))) {
         return Err(format!("groove: {} mm from edge {segment} goes outside the panel", offset + width));
     }
     let across = if side > 0.0 { [offset, offset + width] } else { [-(offset + width), -offset] };
     let z = if front { [thickness - depth, thickness] } else { [0.0, depth] };
-    fp.grooves.push(crate::panel::Groove { name: crate::i18n::t("Groove"), path: [a, b], across, z });
-    Ok(json!({ "index": fp.grooves.len() - 1 }))
+    let path = [[a[0] + dx * start / len, a[1] + dy * start / len], [b[0] - dx * end / len, b[1] - dy * end / len]];
+    let name = p.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).map_or_else(|| crate::i18n::t("Groove"), str::to_owned);
+    Ok(crate::panel::Groove { name, path, across, z })
 }
 
 /// Point inside a closed contour (even-odd over its tessellation).

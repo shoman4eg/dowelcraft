@@ -2,11 +2,28 @@
 //! "Wireframe", "Transparent"; front, left, top and axonometric views; LMB rotates, RMB pans,
 //! the wheel zooms. Renders into its own texture (with antialiasing and depth) and is shown as an image.
 
+mod machining;
+pub(crate) use machining::{GeometryCache, Machining};
+
 use dowel::design::{Guide, Kind, Part};
 use dowel::mesh::{self, Mesh};
 use eframe::egui::{self, Color32, Pos2, Vec2};
 use eframe::egui_wgpu::{self, wgpu};
 use wgpu::util::DeviceExt;
+
+const METAL: [f32; 4] = [0.72, 0.75, 0.79, 1.0];
+
+pub fn is_rail(f: &dowel::design::Furniture) -> bool {
+    let mut size = [0, 1, 2].map(|i| f.hi[i] - f.lo[i]);
+    size.sort_by(f64::total_cmp);
+    size[0] > 0.0 && size[2] > size[1] && [&f.kind, &f.name].iter().any(|label| {
+        label.to_lowercase().split(|c: char| !c.is_alphabetic()).any(|word| {
+            matches!(word, "rail" | "rod") || dowel::i18n::bazis("library.rail_words").split_whitespace().any(|w| w == word)
+        })
+    })
+}
+
+pub(crate) use machining::rail as rail_mesh;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -346,8 +363,11 @@ struct VOut { @builtin(position) clip: vec4<f32>, @location(0) color: vec4<f32>,
 @vertex fn vs_tri(v: VIn) -> VOut {
     var o: VOut;
     o.clip = u.view_proj * vec4<f32>(v.pos, 1.0);
-    let k = 0.45 + 0.55 * abs(dot(normalize(v.normal), u.light.xyz));
-    o.color = vec4<f32>(v.color.rgb * k, v.color.a * u.params.x);
+    let facing = clamp(abs(dot(normalize(v.normal), u.light.xyz)), 0.0, 1.0);
+    // For triangles color.w is specular strength. Opacity is shared by the scene.
+    let diffuse = v.color.rgb * (0.45 + 0.55 * facing);
+    let highlight = v.color.w * pow(facing, 32.0);
+    o.color = vec4<f32>(diffuse + vec3<f32>(highlight), u.params.x);
     o.uv = v.uv;
     return o;
 }
@@ -540,7 +560,7 @@ pub struct Viewport {
     gpu: Option<Gpu>,
     scene: Option<Scene>,
     /// CPU-side mesh: for click-picking parts and recoloring the selection.
-    mesh: Mesh,
+    mesh: std::sync::Arc<Mesh>,
     /// Part revision the mesh was built from, and the selection the scene was built with.
     revision: Option<u64>,
     selected: Option<Vec<usize>>,
@@ -600,7 +620,7 @@ impl Default for Viewport {
             furniture_built: Vec::new(),
             gpu: None,
             scene: None,
-            mesh: Mesh::default(),
+            mesh: Default::default(),
             revision: None,
             selected: None,
             errors: Vec::new(),
@@ -629,35 +649,6 @@ impl Default for Viewport {
             offset_built: [0.0; 3],
         }
     }
-}
-
-/// Triangles (position, normal) of a cylinder: from `a` along unit `d` for `len`, radius `r`, 8 sides with caps.
-/// It starts 0.2 mm before `a` so that a hole's mouth shows on the panel face.
-fn cylinder(a: [f64; 3], d: [f64; 3], r: f64, len: f64) -> Vec<([f32; 3], [f32; 3])> {
-    const N: usize = 8;
-    let cross = |u: [f64; 3], v: [f64; 3]| [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
-    let other = if d[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
-    let u = cross(d, other);
-    let l = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt();
-    let u = u.map(|c| c / l);
-    let v = cross(d, u);
-    let ring = |k: usize| {
-        let t = std::f64::consts::TAU * k as f64 / N as f64;
-        std::array::from_fn::<f64, 3, _>(|i| u[i] * t.cos() + v[i] * t.sin())
-    };
-    let at = |s: f64, n: [f64; 3]| std::array::from_fn::<f32, 3, _>(|i| (a[i] + d[i] * s + n[i] * r) as f32);
-    let f = |n: [f64; 3]| n.map(|c| c as f32);
-    // The far end just short of the bottom: a through hole's cap would flicker on the opposite face.
-    let (s0, s1) = (-0.2, len - 0.05);
-    let mut out = Vec::with_capacity(N * 12);
-    for k in 0..N {
-        let (n0, n1) = (ring(k), ring(k + 1));
-        let (p0, p1, q0, q1) = (at(s0, n0), at(s0, n1), at(s1, n0), at(s1, n1));
-        out.extend([(p0, f(n0)), (p1, f(n1)), (q1, f(n1)), (p0, f(n0)), (q1, f(n1)), (q0, f(n0))]);
-        out.extend([(at(s0, [0.0; 3]), f(d.map(|c| -c))), (p1, f(d.map(|c| -c))), (p0, f(d.map(|c| -c)))]);
-        out.extend([(at(s1, [0.0; 3]), f(d)), (q0, f(d)), (q1, f(d))]);
-    }
-    out
 }
 
 fn push_vertex(out: &mut Vec<u8>, pos: [f32; 3], normal: [f32; 3], rgba: [f32; 4]) {
@@ -914,6 +905,8 @@ impl Scene {
         let mut tris = Vec::with_capacity(m.vertices.len() * STRIDE as usize);
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
         let tex_of = |part: usize| textures.and_then(|t| t.iter().position(|(mat, _, _)| *mat == parts[part].panel.material));
+        // Optional diagnostics in solid views, without changing project materials.
+        let debug = if textures.is_none() && !wire { std::env::var("DOWEL_DEBUG_SURFACES").ok() } else { None };
         for v in &m.vertices {
             let part = v.part as usize;
             let tex = tex_of(part);
@@ -936,7 +929,15 @@ impl Scene {
                 }
                 _ => [0.0; 2],
             };
-            push_vertex_uv(&mut tris, moved(part, v.pos), turned(part, v.normal), [c[0], c[1], c[2], 1.0], uv);
+            let normal = turned(part, v.normal);
+            let c = match debug.as_deref() {
+                Some("normals") => normal.map(|x| 0.5 + 0.5 * x),
+                Some("machining") if v.machined => [1.0, 0.3, 0.05],
+                Some("machining") => [0.7, 0.8, 0.9],
+                _ if v.machined => c.map(|x| x * 0.58),
+                _ => c,
+            };
+            push_vertex_uv(&mut tris, moved(part, v.pos), normal, [c[0], c[1], c[2], 0.0], uv);
             for k in 0..3 {
                 lo[k] = lo[k].min(v.pos[k]);
                 hi[k] = hi[k].max(v.pos[k]);
@@ -992,7 +993,7 @@ impl Scene {
         let mut boxes = 0;
         // Fittings without a mesh — a box by bounds (selected — orange).
         for FurnView { frame: fr, lo, hi, selected: sel, .. } in furniture.iter().filter(|f| f.mesh.is_empty()) {
-            let c = if *sel { [1.0, 0.55, 0.1, 1.0] } else { [0.15, 0.35, 0.85, 1.0] };
+            let c = if *sel { [1.0, 0.55, 0.1, 1.0] } else { METAL };
             let corner = |i: usize| fr.apply(std::array::from_fn(|k| if i >> k & 1 == 0 { lo[k] } else { hi[k] })).map(|v| v as f32);
             for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] {
                 push_vertex(&mut lines, corner(a), [0.0; 3], c);
@@ -1019,7 +1020,8 @@ impl Scene {
         let mut next = m.vertices.len() as u32;
         let start = sorted.len() as u32;
         for f in furniture.iter().filter(|f| !f.mesh.is_empty()) {
-            let c = if f.selected { [SELECTED[0], SELECTED[1], SELECTED[2], 1.0] } else { [0.62, 0.64, 0.68, 1.0] };
+            let mut c = if f.selected { [SELECTED[0], SELECTED[1], SELECTED[2], 1.0] } else { METAL };
+            c[3] = 0.28;
             for t in f.mesh.iter() {
                 let w: dowel::panel::Tri = t.map(|p| f.frame.apply(p.map(f64::from)).map(|v| v as f32));
                 let (a, b) = (std::array::from_fn::<f32, 3, _>(|k| w[1][k] - w[0][k]), std::array::from_fn::<f32, 3, _>(|k| w[2][k] - w[0][k]));
@@ -1034,23 +1036,14 @@ impl Scene {
                         hi[k] = hi[k].max(p[k]);
                     }
                 }
-                furn_tris.push((w, f.id));
-            }
-        }
-        // Holes: red cylinders of their diameter and depth (a confirmat — ⌀8 through the side and ⌀5 into the edge);
-        // only on parts that are shown, moving with them.
-        let mut shown = vec![false; parts.len()];
-        for v in &m.vertices {
-            shown[v.part as usize] = true;
-        }
-        for (i, p) in parts.iter().enumerate().filter(|(i, _)| shown[*i]) {
-            let Some(f) = p.panel.frame else { continue };
-            for h in &p.panel.holes {
-                for (pos, n) in cylinder(f.apply(h.pos), f.dir(h.dir), h.diameter / 2.0, h.depth) {
-                    push_vertex_uv(&mut tris, moved(i, pos), turned(i, n), [0.85, 0.05, 0.05, 1.0], [0.0; 2]);
-                    sorted.push(next);
-                    next += 1;
+                if wire {
+                    let edge = [c[0], c[1], c[2], 1.0];
+                    for j in [0, 1, 1, 2, 2, 0] {
+                        push_vertex(&mut lines, w[j], [0.0; 3], edge);
+                        boxes += 1;
+                    }
                 }
+                furn_tris.push((w, f.id));
             }
         }
         let end = sorted.len() as u32;
@@ -1343,7 +1336,8 @@ impl Viewport {
 
     /// Model window. `revision` changes when parts change — then the mesh is rebuilt.
     /// Returns the click (on a part, on empty space, right button) and the window response — the menu attaches to it.
-    pub fn show(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame, parts: &[Part], revision: u64, selected: &[usize], skip: impl Fn(&Part) -> bool) -> (Click, Option<egui::Response>) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn show(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame, parts: &[Part], revision: u64, selected: &[usize], skip: impl Fn(&Part) -> bool, mesh: &std::sync::Arc<Mesh>) -> (Click, Option<egui::Response>) {
         let Some(rs) = frame.wgpu_render_state() else {
             ui.label(crate::i18n::t("3D is unavailable: the window started without a GPU (wgpu)."));
             return (Click::None, None);
@@ -1352,7 +1346,7 @@ impl Viewport {
             self.gpu = Some(Gpu::new(&rs.device, &rs.queue));
         }
         if self.revision != Some(revision) {
-            self.mesh = mesh::build(parts, &skip);
+            self.mesh = mesh.clone();
             self.errors = self.mesh.errors.iter().map(|(i, e)| (parts[*i].panel.name.clone(), e.clone())).collect();
             if self.revision.is_none() {
                 self.fitted = false;
@@ -1721,11 +1715,13 @@ impl Viewport {
                     pass.set_vertex_buffer(0, scene.lines.slice(..));
                     pass.set_pipeline(&gpu.lines_visible);
                     pass.draw(edges, 0..1);
+                    pass.draw(boxes.clone(), 0..1);
                 }
                 Mode::Wire => {
                     pass.set_vertex_buffer(0, scene.lines.slice(..));
                     pass.set_pipeline(&gpu.lines_all);
                     pass.draw(edges, 0..1);
+                    pass.draw(boxes.clone(), 0..1);
                 }
                 Mode::XRay => {
                     pass.set_pipeline(&gpu.glass);

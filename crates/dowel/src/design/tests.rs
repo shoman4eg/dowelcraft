@@ -857,6 +857,29 @@ fn groove_on_a_panel() {
     assert_eq!(build(&s.project).unwrap()[0].panel.grooves.len(), 3);
 }
 
+#[test]
+fn led_groove_insets_preview_and_history() {
+    let mut s = Session::new(Project::new("LED"));
+    s.execute("material.add", &json!({"name":"board", "thickness":16})).unwrap();
+    let panel = s.execute("panel.add", &json!({"material":"board", "plane":"horizontal", "size":[600,400]})).unwrap();
+    let mut args = json!({"id":panel["id"], "name":"LED", "segment":0, "width":12, "depth":8, "offset":20, "face":"front", "start":25, "end":40});
+    let preview = edge_groove(&s.project.panels()[0].segs, 16.0, &args).unwrap();
+    assert_eq!(preview.path, [[575.0, 0.0], [40.0, 0.0]]);
+    assert_eq!(preview.z, [8.0, 16.0]);
+    assert!(preview.contains([200.0, 26.0, 10.0], 0.0));
+    assert!(!preview.contains([20.0, 26.0, 10.0], 0.0));
+    s.execute("panel.groove", &args).unwrap();
+    assert_eq!(Project::load(&s.project.save()).unwrap().panels()[0].grooves.as_slice(), std::slice::from_ref(&preview));
+    s.execute("undo", &json!({})).unwrap();
+    assert!(s.project.panels()[0].grooves.is_empty());
+    s.execute("redo", &json!({})).unwrap();
+    for invalid in [-1, 575, 620] {
+        args["end"] = json!(invalid);
+        assert!(s.execute("panel.groove", &args).is_err());
+    }
+    assert_eq!(s.project.panels()[0].grooves, [preview]);
+}
+
 /// Prices and weights reach the estimate: boards by m² (with the factor), edge banding by metres, fasteners by pieces.
 #[test]
 fn estimate_has_prices_and_weight() {

@@ -556,9 +556,82 @@ pub struct ContourClick {
     pub point: [f64; 2],
 }
 
+/// A draft lives in the properties pane. Only "Add" changes the project.
+#[derive(Clone)]
+struct LedGroove {
+    segment: usize,
+    width: f64,
+    depth: f64,
+    offset: f64,
+    start: f64,
+    end: f64,
+    front: bool,
+}
+
+pub fn led_groove(ui: &mut egui::Ui, fp: &design::FreePanel, thickness: f64, cmds: &mut Cmds) {
+    use crate::i18n::t;
+    use dowel::contour::Seg;
+    egui::CollapsingHeader::new(t("LED strip groove")).id_salt(("led", fp.id)).show(ui, |ui| {
+        let Some(first) = fp.segs.iter().position(|s| matches!(s, Seg::Line { .. })) else {
+            ui.weak(t("A straight edge is required."));
+            return;
+        };
+        let id = ui.make_persistent_id(("led_draft", fp.id));
+        let mut g = ui.data(|d| d.get_temp::<LedGroove>(id)).unwrap_or(LedGroove {
+            segment: first, width: 12.0, depth: 8.0, offset: 20.0, start: 0.0, end: 0.0, front: true,
+        });
+        if !matches!(fp.segs.get(g.segment), Some(Seg::Line { .. })) {
+            g.segment = first;
+        }
+        props(ui, ("led_fields", fp.id), |ui| {
+            for (label, value, min) in [
+                ("Groove width", &mut g.width, 0.1), ("Groove depth", &mut g.depth, 0.1),
+                ("Edge offset", &mut g.offset, 0.0), ("Inset at A", &mut g.start, 0.0), ("Inset at B", &mut g.end, 0.0),
+            ] {
+                caption(ui, label);
+                crate::expr::add(ui, value, |d| d.range(min..=f64::INFINITY).speed(0.1).suffix(t(" mm")));
+                ui.end_row();
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut g.front, true, t("Front face"));
+            ui.selectable_value(&mut g.front, false, t("Back face"));
+        });
+        ui.weak(t("Select a straight edge in the diagram. A and B mark its ends."));
+        let args = json!({"id":fp.id,"name":t("LED strip groove"),"segment":g.segment,"width":g.width,"depth":g.depth,
+            "offset":g.offset,"start":g.start,"end":g.end,"face":if g.front {"front"} else {"back"}});
+        let preview = design::edge_groove(&fp.segs, thickness, &args);
+        let click = contour_view(ui, &fp.segs, &[], 178.0, Some((g.segment, preview.as_ref().ok())));
+        if let Some(i) = click.and_then(|c| c.segment).filter(|&i| matches!(fp.segs[i], Seg::Line { .. })) {
+            g.segment = i;
+            ui.ctx().request_repaint();
+        }
+        let valid = match preview {
+            Ok(cut) => {
+                let [a,b] = cut.path;
+                let length = (a[0]-b[0]).hypot(a[1]-b[1]);
+                ui.label(format!("{}  {}{}", t("Length"), crate::num(length), t(" mm")));
+                let duplicate = fp.grooves.iter().any(|old| old.path == cut.path && old.across == cut.across && old.z == cut.z);
+                if duplicate {
+                    ui.weak(t("This groove already exists."));
+                }
+                !duplicate
+            }
+            Err(err) => {
+                ui.colored_label(ui.visuals().warn_fg_color, t(err));
+                false
+            }
+        };
+        if ui.add_enabled(valid, egui::Button::new(t("Add LED groove"))).clicked() {
+            cmds.push(("panel.groove", args));
+        }
+        ui.data_mut(|d| d.insert_temp(id, g));
+    });
+}
+
 /// Panel contour diagram (as in Bazis when edge banding: panel parallel to the screen). Banded edges —
 /// thick line with a thickness label, edge under the cursor — orange, vertices — circles.
-pub fn contour_view(ui: &mut egui::Ui, segs: &[dowel::contour::Seg], edges: &[dowel::panel::Edge], height: f32) -> Option<ContourClick> {
+pub fn contour_view(ui: &mut egui::Ui, segs: &[dowel::contour::Seg], edges: &[dowel::panel::Edge], height: f32, preview: Option<(usize, Option<&dowel::panel::Groove>)>) -> Option<ContourClick> {
     use egui::{Color32, Pos2, Stroke};
     let (resp, painter) = ui.allocate_painter(egui::vec2(ui.available_width(), height), egui::Sense::click());
     let (lo, hi) = dowel::contour::bounds(segs)?;
@@ -571,6 +644,21 @@ pub fn contour_view(ui: &mut egui::Ui, segs: &[dowel::contour::Seg], edges: &[do
         [((q.x - area.left()) as f64 / k + lo[0]).round(), ((area.bottom() - q.y) as f64 / k + lo[1]).round()]
     };
     painter.rect_filled(resp.rect, 4.0, Color32::from_gray(245));
+    if let Some((i, groove)) = preview {
+        let (a, b) = dowel::contour::ends(&segs[i]);
+        let color = Color32::from_rgb(0, 130, 120);
+        painter.line_segment([to(a), to(b)], Stroke::new(2.0, color));
+        for (pt, label) in [(a, "A"), (b, "B")] {
+            let at = to(pt) + (to(pt) - resp.rect.center()).normalized() * 11.0;
+            painter.text(at, egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(12.0), color);
+        }
+        if let Some(g) = groove {
+            let mid = (g.across[0] + g.across[1]) * 0.5;
+            let scale = mid / dowel::contour::length(&segs[i]);
+            let path = g.path.map(|[x, y]| to([x - (b[1] - a[1]) * scale, y + (b[0] - a[0]) * scale]));
+            painter.line_segment(path, Stroke::new(((g.across[1] - g.across[0]) * k).max(2.0) as f32, Color32::from_rgb(244, 171, 24)));
+        }
+    }
     let mouse = ui.ctx().pointer_hover_pos().filter(|m| resp.rect.contains(*m));
     let polylines: Vec<Vec<Pos2>> = segs.iter().map(|s| seg_points(s).into_iter().map(to).collect()).collect();
     let dist = |m: Pos2, pl: &[Pos2]| pl.windows(2).map(|w| {
@@ -611,4 +699,49 @@ pub fn contour_view(ui: &mut egui::Ui, segs: &[dowel::contour::Seg], edges: &[do
     }
     let point = mouse.map(from)?;
     resp.clicked().then_some(ContourClick { segment: hovered, vertex, point })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn led_groove_from_panel_properties() {
+        let mut session = design::Session::new(Project::new("LED"));
+        session.execute("material.add", &json!({"name":"board", "thickness":16})).unwrap();
+        session.execute("panel.add", &json!({"material":"board", "plane":"horizontal", "size":[600,400]})).unwrap();
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut cmds = Cmds::new();
+        let mut frame = |events| {
+            time += 0.3;
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 800.0))), time: Some(time), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| led_groove(ui, session.project.panels()[0], 16.0, &mut cmds));
+            });
+            out.textures_delta.clear();
+            out.shapes
+        };
+        let mut click = |label: &str| {
+            frame(vec![]);
+            let pos = frame(vec![]).iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == crate::i18n::t(label) => Some(t.visual_bounding_rect().center()),
+                _ => None,
+            }).unwrap_or_else(|| panic!("missing {label}"));
+            for pressed in [true, false] {
+                frame(vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
+            }
+        };
+        click("LED strip groove");
+        click("1");
+        click("Back face");
+        click("Add LED groove");
+        assert_eq!(cmds.len(), 1);
+        let (cmd, args) = &cmds[0];
+        assert_eq!(args["segment"], 1);
+        session.execute(cmd, args).unwrap();
+        let g = &session.project.panels()[0].grooves[0];
+        assert_eq!(g.z, [0.0, 8.0]);
+        assert!(g.contains([26.0, 100.0, 4.0], 0.0));
+    }
 }

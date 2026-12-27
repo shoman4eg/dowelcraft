@@ -57,6 +57,9 @@ pub enum Icon {
     CutSheet,
     Eye,
     EyeOff,
+    Machining,
+    MachiningOff,
+    MachiningMixed,
 }
 
 /// Icon colors: regular lines, created (blue), points (orange).
@@ -361,6 +364,15 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, dim: bool) {
         Doors => {
             pen.carcass(4.0, 3.0, 20.0, 21.0, 0.0);
             pen.poly(&[(4.0, 3.0), (10.0, 6.0), (10.0, 24.0 - 6.0), (4.0, 21.0)], true, a);
+        }
+        Machining | MachiningOff | MachiningMixed => {
+            let c = if icon == MachiningOff { b.gamma_multiply(0.45) } else { b };
+            pen.c(7.0, 7.0, 4.0, c);
+            pen.c(17.0, 7.0, 4.0, c);
+            pen.rect(3.0, 15.0, 18.0, 5.0, if icon == MachiningMixed { a } else { c });
+            if icon == MachiningOff {
+                pen.poly(&[(2.0, 22.0), (22.0, 2.0)], false, DANGER.gamma_multiply(if dim { 0.35 } else { 1.0 }));
+            }
         }
         Eye | EyeOff => {
             let c = if icon == Eye { b } else { b.gamma_multiply(0.45) };

@@ -16,6 +16,8 @@ pub struct Vertex {
     pub uv: [f32; 2],
     /// Part index in the `parts` list.
     pub part: u32,
+    /// Interior surface left by drilling or routing.
+    pub machined: bool,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -210,7 +212,7 @@ pub fn build(parts: &[Part], skip: impl Fn(&Part) -> bool) -> Mesh {
         // Faces: the front face (z = t) points along panel +Z, the back face opposite.
         for (z, normal, flip) in [(t, [0.0, 0.0, 1.0], false), (0.0, [0.0, 0.0, -1.0], true)] {
             let base = m.vertices.len() as u32;
-            m.vertices.extend(pts.iter().map(|&p| Vertex { pos: w(p, z), normal: n(normal), uv: [p[0] as f32, p[1] as f32], part: pi }));
+            m.vertices.extend(pts.iter().map(|&p| Vertex { pos: w(p, z), normal: n(normal), uv: [p[0] as f32, p[1] as f32], part: pi, machined: false }));
             for tri in &tris {
                 let [a, b, c] = tri.map(|i| base + i as u32);
                 m.indices.extend(if flip { [a, c, b] } else { [a, b, c] });
@@ -229,7 +231,7 @@ pub fn build(parts: &[Part], skip: impl Fn(&Part) -> bool) -> Mesh {
                 let normal = n([(b[1] - a[1]) / len, -(b[0] - a[0]) / len, 0.0]);
                 let base = m.vertices.len() as u32;
                 for (s, p, z) in [(0.0, a, 0.0), (len, b, 0.0), (len, b, t), (0.0, a, t)] {
-                    m.vertices.push(Vertex { pos: w(p, z), normal, uv: [s as f32, z as f32], part: pi });
+                    m.vertices.push(Vertex { pos: w(p, z), normal, uv: [s as f32, z as f32], part: pi, machined: false });
                 }
                 m.indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
             }

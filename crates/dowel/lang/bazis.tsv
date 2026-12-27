@@ -20,6 +20,7 @@ guess.back	задн,стен
 library.drawer	Ящик
 library.hinge	Петля
 library.leg	Опора
+library.rail_words	рейл рейлинг релинг штанга труба
 # Built-in fasteners by their former Russian names (projects saved before 0.5 still open).
 fastener.Confirmat 7x50	Конфирмат 7х50
 fastener.Minifix 15 cam	Эксцентрик Minifix 15

@@ -166,7 +166,7 @@ pub fn validate(segs: &[Seg]) -> Result<(), String> {
         for &(rb, ib, b0, b1) in &edges[x + 1..] {
             let n = rings[ra].len();
             // Adjacent edges of one contour touch at endpoints — that is not an intersection.
-            if ra == rb && (ia + 1) % n == ib || ra == rb && (ib + 1) % n == ia {
+            if ra == rb && ((ia + 1) % n == ib || (ib + 1) % n == ia) {
                 continue;
             }
             let (d1, d2, d3, d4) = (o(b0, b1, a0), o(b0, b1, a1), o(a0, a1, b0), o(a0, a1, b1));

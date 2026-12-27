@@ -45,7 +45,7 @@ pub fn motions(parts: &[Part], hinges: &[[f64; 3]]) -> Vec<Option<Motion>> {
                     })
                 };
                 // The edge with more hinge models; otherwise the right edge only for the right leaf of a pair, else the left.
-                let left = if on_left != on_right { on_left > on_right } else { !(leaf(true) && !leaf(false)) };
+                let left = if on_left != on_right { on_left > on_right } else { !leaf(true) || leaf(false) };
                 // About the front edge: the door never goes behind its own front plane (an inset door or one flush
                 // with the sides would otherwise swing into them).
                 out[i] = Some(Motion::Swing { x: if left { x0 } else { x1 }, z: hi(p, 2), side: if left { -1.0 } else { 1.0 } });

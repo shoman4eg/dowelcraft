@@ -18,11 +18,12 @@ pub struct Doc {
     pub card: usize,
     pub dirty: bool,
     pub hidden: std::collections::HashSet<Sel>,
+    pub machining: crate::MachiningView,
 }
 
 impl Doc {
     pub fn empty() -> Doc {
-        Doc { session: Some(Session::new(Project::new(&crate::i18n::t("New project")))), job: Job::from_project(Project::new(&crate::i18n::t("New project"))), path: None, selection: Vec::new(), furniture_sel: None, card: 0, dirty: false, hidden: Default::default() }
+        Doc { session: Some(Session::new(Project::new(&crate::i18n::t("New project")))), job: Job::from_project(Project::new(&crate::i18n::t("New project"))), path: None, selection: Vec::new(), furniture_sel: None, card: 0, dirty: false, hidden: Default::default(), machining: Default::default() }
     }
 
     /// Name for the tab.
@@ -48,6 +49,7 @@ impl App {
         std::mem::swap(&mut self.card, &mut doc.card);
         std::mem::swap(&mut self.dirty, &mut doc.dirty);
         std::mem::swap(&mut self.hidden, &mut doc.hidden);
+        std::mem::swap(&mut self.machining, &mut doc.machining);
     }
 
     /// Make document `i` active (in `docs` the active one is a placeholder in its slot).
@@ -259,10 +261,16 @@ mod tests {
         app.add_object("panel");
         let first = crate::Sel::of(app.parts.as_ref().unwrap(), 0);
         app.hidden.insert(first);
+        app.machining.set(first, crate::viewport::Machining::NONE);
+        app.machining.off = true;
         assert_eq!(app.hidden_parts().into_iter().collect::<Vec<_>>(), vec![0]);
         app.new_project();
         assert!(app.hidden_parts().is_empty());
+        assert!(!app.machining.off);
+        assert!(app.machining.overrides.is_empty());
         app.switch_doc(0);
+        assert!(app.machining.off);
+        assert_eq!(app.machining.get(first), crate::viewport::Machining::NONE);
         assert_eq!(app.hidden_parts().into_iter().collect::<Vec<_>>(), vec![0]);
     }
 

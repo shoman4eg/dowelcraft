@@ -188,6 +188,11 @@ impl App {
                 if ui.checkbox(&mut self.show_doors, crate::i18n::t("Doors and fronts")).changed() {
                     self.revision += 1;
                 }
+                let mut show = !self.machining.off;
+                if ui.checkbox(&mut show, crate::i18n::t("Holes and grooves in 3D")).changed() {
+                    self.machining.off = !show;
+                    self.revision += 1;
+                }
                 if ui.button(crate::i18n::t("Guide lines…")).clicked() {
                     self.show_pane(Pane::Guides);
                 }
