@@ -127,6 +127,7 @@ The macOS archive also has `Dowel Craft.app`.
 ### Other
 - Interface scale 75–200% (Edit → Settings).
 - Saving never leaves a half-written file: the project is written beside the old one and replaces it only when complete.
+- Autosave keeps recovery copies of unsaved projects separately from project files; after a crash they can be recovered, saved as a copy or removed. The interval and the on/off switch are in Edit → Settings. Before replacing materials, exploding modules and other bulk operations, local backups are created; File → Local backups… restores them.
 - English and Russian: the window (Edit → Settings → Language; English by default), and the command line and MCP server with `--lang ru` or `DOWEL_LANG=ru` (messages, part names, cutting maps, drawings, CSV).
 - Every hotkey is configurable. A panel pulled out into a window comes back with “View → Put the panels back”.
 - An AI assistant can edit the project right in the open window (Linux and macOS).

@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 mod chrome;
 mod docs;
+mod autosave;
 mod editors;
 mod expr;
 mod i18n;
@@ -21,6 +22,7 @@ mod textures;
 mod theme;
 mod tools;
 mod viewport;
+mod fastener_editor;
 
 use craft_ui::docking::{Action, DockArea, DockStyle, Layout, Node, Permissions, StackEntry};
 use craft_ui::layout::{SplitAxis, SplitSize};
@@ -69,6 +71,11 @@ fn main() -> eframe::Result {
         app.open(PathBuf::from(f));
     }
     app.screenshot = screenshot;
+    if app.screenshot.is_some() {
+        app.recovery_dialog = None;
+        app.backups_dialog = None;
+        app.autosave.disable();
+    }
     app.viewport.mode = match mode.as_deref() {
         Some("hidden") => viewport::Mode::Hidden,
         Some("wire") => viewport::Mode::Wire,
@@ -309,19 +316,20 @@ fn script_control(ui: &mut egui::Ui, c: &Value, ev: &mut Vec<ScriptEvent>) {
 struct Library {
     /// Model folders; one tree per folder. Remembered in settings.
     dirs: Vec<String>,
-    models: Vec<dowel::library::ModelInfo>,
+    models: Vec<dowel::library::ModelSummary>,
     errors: Vec<String>,
     search: String,
-    thumbs: library::Thumbs,
+    view: library::View,
+    generation: u64,
     /// Folders already scanned (otherwise scan when the tab is shown).
     scanned: bool,
     /// Background folder scan in progress: the result arrives here (the window doesn't freeze on hundreds of models).
-    pending: Option<std::sync::mpsc::Receiver<(Vec<dowel::library::ModelInfo>, Vec<String>)>>,
+    pending: Option<std::sync::mpsc::Receiver<(Vec<dowel::library::ModelSummary>, Vec<String>)>>,
 }
 
 impl Library {
     fn new(dirs: Vec<String>) -> Self {
-        let mut lib = Library { dirs, models: Vec::new(), errors: Vec::new(), search: String::new(), thumbs: Default::default(), scanned: false, pending: None };
+        let mut lib = Library { dirs, models: Vec::new(), errors: Vec::new(), search: String::new(), view: Default::default(), generation: 0, scanned: false, pending: None };
         // Right at startup, in the background, so everything is ready when the tab opens.
         lib.scan();
         lib
@@ -329,12 +337,15 @@ impl Library {
 
     /// Rescan all folders on a background thread.
     fn scan(&mut self) {
+        if self.pending.is_some() {
+            return;
+        }
         let dirs = self.dirs.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let (mut models, mut errors) = (Vec::new(), Vec::new());
             for d in &dirs {
-                let (m, e) = dowel::library::scan(std::path::Path::new(d));
+                let (m, e) = dowel::library::scan_summary(std::path::Path::new(d));
                 if m.is_empty() && e.is_empty() {
                     errors.push(format!("no .fr3d models in “{d}”"));
                 }
@@ -353,7 +364,8 @@ impl Library {
         match rx.try_recv() {
             Ok((models, errors)) => {
                 (self.models, self.errors) = (models, errors);
-                self.thumbs.clear();
+                self.generation = self.generation.wrapping_add(1);
+                self.view.clear_thumbs();
                 self.pending = None;
                 false
             }
@@ -364,24 +376,6 @@ impl Library {
             }
         }
     }
-}
-
-/// PNG → egui image.
-fn decode_png(data: &[u8]) -> Option<egui::ColorImage> {
-    let mut dec = png::Decoder::new(std::io::Cursor::new(data));
-    dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-    let mut r = dec.read_info().ok()?;
-    let mut buf = vec![0; r.output_buffer_size()];
-    let info = r.next_frame(&mut buf).ok()?;
-    let px = &buf[..info.buffer_size()];
-    let rgba: Vec<u8> = match info.color_type {
-        png::ColorType::Rgba => px.to_vec(),
-        png::ColorType::Rgb => px.chunks(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect(),
-        png::ColorType::Grayscale => px.iter().flat_map(|&g| [g, g, g, 255]).collect(),
-        png::ColorType::GrayscaleAlpha => px.chunks(2).flat_map(|c| [c[0], c[0], c[0], c[1]]).collect(),
-        _ => return None,
-    };
-    Some(egui::ColorImage::from_rgba_unmultiplied([info.width as usize, info.height as usize], &rgba))
 }
 
 /// What a click on the panel contour diagram does.
@@ -546,6 +540,11 @@ struct App {
     /// All open projects; the active slot (`active`) holds a placeholder, the active one itself lives in the window fields.
     docs: Vec<docs::Doc>,
     active: usize,
+    doc_id: u64,
+    edits: u64,
+    autosave: autosave::Store,
+    recovery_dialog: Option<autosave::SnapshotDialog>,
+    backups_dialog: Option<autosave::SnapshotDialog>,
     /// The active project has unsaved changes.
     dirty: bool,
     /// Ask "Save changes?" before closing a tab.
@@ -588,6 +587,8 @@ struct App {
     fastener_kind: String,
     /// Cam lock (Minifix) cup outside the cabinet (inside by default).
     fastener_outside: bool,
+    /// The fastener-scheme editor is open while Some.
+    fastener_editor: Option<fastener_editor::FastenerEditor>,
     /// Contour diagram click action and its size (radius, chamfer leg, cutout radius), mm.
     contour_tool: (ContourTool, f64),
     /// New groove: width, depth, offset from the edge (mm), on the front face.
@@ -646,7 +647,16 @@ impl Default for App {
         let settings = settings::Settings::load();
         i18n::set_language(&settings.language);
         let textures = textures::TextureLib::new(settings.texture_dirs.clone());
+        let autosave = autosave::Store::from_config(settings::config_dir());
+        let recovered = autosave.recovery_entries();
+        let recovery_dialog = (!recovered.is_empty()).then(|| autosave::SnapshotDialog::new(autosave::DialogKind::Recovery, recovered));
+        let doc_id = autosave::new_doc_id();
         let mut app = App {
+            doc_id,
+            edits: 0,
+            autosave,
+            recovery_dialog,
+            backups_dialog: None,
             session: Some(Session::new(Project::new(&crate::i18n::t("New project")))),
             job: Job::from_project(Project::new(&crate::i18n::t("New project"))),
             path: None,
@@ -684,6 +694,7 @@ impl Default for App {
             groove: (4.0, 8.0, 16.0, false),
             fastener_kind: dowel::fasteners::library().first().map(|d| d.name.clone()).unwrap_or_default(),
             fastener_outside: false,
+            fastener_editor: None,
             library: Library::new(settings.library_dirs.clone()),
             script: None,
             problems: None,
@@ -731,6 +742,8 @@ impl App {
                 self.session = job.project.clone().map(Session::new);
                 self.job = job;
                 self.dirty = false;
+                self.edits = 0;
+                self.autosave.remove_document(self.doc_id);
                 self.selection.clear();
                 self.furniture_sel = None;
                 self.status = format!("Opened {}", path.display());
@@ -764,6 +777,9 @@ impl App {
 
     /// Same, returning the command's response (e.g. `{id}` of the new object); `None` on error.
     fn exec_ret(&mut self, cmd: &str, p: Value) -> Option<Value> {
+        if autosave::is_bulk_operation(cmd, &p) {
+            self.backup_before_operation();
+        }
         let Some(s) = &mut self.session else {
             eprintln!("[command] {cmd}: no own project (a Bazis file is open read-only)");
             return None;
@@ -773,6 +789,7 @@ impl App {
                 eprintln!("[command] {cmd} {p} → {}", if r.is_null() { "ok".into() } else { r.to_string() });
                 if !matches!(cmd, "parts" | "check" | "project.get") {
                     self.dirty = true;
+                    self.edits = self.edits.saturating_add(1);
                 }
                 self.error = None;
                 self.refresh();
@@ -851,6 +868,8 @@ impl App {
         self.status = format!("Parts imported: {}", p.panels().len());
         self.session = Some(Session::new(p));
         self.path = None;
+        self.dirty = true;
+        self.edits = self.edits.saturating_add(1);
         self.refresh();
     }
 
@@ -876,6 +895,7 @@ impl App {
         dowel::write(&p, s.project.save()).map_err(|e| format!("{}: {e}", p.display()))?;
         self.status = format!("Saved: {}", p.display());
         self.dirty = false;
+        self.autosave.remove_document(self.doc_id);
         chrome::remember(&p);
         self.path = Some(p);
         Ok(())
@@ -947,6 +967,7 @@ impl eframe::App for App {
     // Also runs while the window is minimized, when `ui` does not: a close from the taskbar must ask too.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.quit_check(ctx);
+        self.autosave_tick(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -1099,6 +1120,9 @@ impl eframe::App for App {
         self.cabinet_window(&ctx);
         self.script_window(&ctx);
         self.problems_window(&ctx);
+        self.fastener_editor_window(&ctx);
+        self.recovery_window(&ctx);
+        self.backups_window(&ctx);
         self.take_screenshot(&ctx);
     }
 }
@@ -1885,7 +1909,7 @@ impl App {
             return;
         }
         let roots: Vec<PathBuf> = self.library.dirs.iter().map(PathBuf::from).collect();
-        let place = library::show(ui, &roots, &self.library.models, &mut self.library.thumbs, editable, &self.library.search);
+        let place = library::show(ui, &roots, &self.library.models, &mut self.library.view, editable, &self.library.search, self.library.generation);
         if let Some(p) = place {
             self.exec("furniture.add", json!({ "path": p, "position": [right, 0, 0] }));
         }
