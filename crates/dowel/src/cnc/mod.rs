@@ -25,6 +25,8 @@ mod tcn;
 /// A through hole goes this much below the part.
 const OVERDRILL: f64 = 3.0;
 const EPS: f64 = 0.01;
+/// Blind by nature from this diameter: hinge cups and cam locks.
+const CUP: f64 = 15.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -202,6 +204,7 @@ fn outline(segs: &[Seg], size: [f64; 3]) -> Result<Option<Vec<[f64; 2]>>, &'stat
         let Seg::Line { a, b } = segs[i] else { return Err("the contour has arcs and is not milled") };
         pts.push(if back { b } else { a });
     }
+    pts.dedup_by(|a, b| (a[0] - b[0]).abs() < EPS && (a[1] - b[1]).abs() < EPS);
     // Points in the middle of a straight side are not corners.
     let area2 = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
     let k = pts.len();
@@ -226,10 +229,14 @@ fn part(p: &Panel) -> (bool, Vec<Program>, Vec<String>) {
     let mut notes = BTreeSet::new();
     let vertical = |d: [f64; 3]| d[2].abs() > 1.0 - 1e-6;
     let through = |h: &crate::panel::Hole| vertical(h.dir) && h.depth >= p.thickness - EPS;
-    let blind = |front: bool| p.holes.iter().filter(|h| vertical(h.dir) && !through(h) && (h.dir[2] < 0.0) == front).count();
+    let holes_ok = p.holes.iter().filter(|h| !(through(h) && h.diameter >= CUP));
+    if holes_ok.clone().count() < p.holes.len() {
+        notes.insert(t("a cup is as deep as the part is thick: not drilled, or it would come out on the other face"));
+    }
+    let blind = |front: bool| holes_ok.clone().filter(|h| vertical(h.dir) && !through(h) && (h.dir[2] < 0.0) == front).count();
     let front_up = blind(true) >= blind(false);
     // Drilled in the panel's own order: across, then along.
-    let mut holes: Vec<_> = p.holes.iter().collect();
+    let mut holes: Vec<_> = holes_ok.clone().collect();
     holes.sort_by(|a, b| (a.pos[0] * 10.0).round().total_cmp(&(b.pos[0] * 10.0).round()));
     let mut programs = Vec::new();
     for second in [false, true] {
@@ -251,7 +258,13 @@ fn part(p: &Panel) -> (bool, Vec<Program>, Vec<String>) {
                 let z = round(if lay.up { h.pos[2] } else { p.thickness - h.pos[2] });
                 let ends = [(End::Left, x, d[0], y), (End::Right, size[0] - x, -d[0], y), (End::Front, y, d[1], x), (End::Back, size[1] - y, -d[1], x)];
                 match ends.into_iter().find(|&(_, off, along, _)| along > 1.0 - 1e-6 && off.abs() < 0.1) {
-                    Some((end, _, _, at)) => edge.push(Op::Edge { end, at, z, dia, depth: deep }),
+                    Some((end, _, _, at)) => {
+                        let along = size[usize::from(matches!(end, End::Front | End::Back))];
+                        if deep >= along || z < dia / 2.0 || z > size[2] - dia / 2.0 {
+                            notes.insert(t("a hole in an end comes out of the part: check it"));
+                        }
+                        edge.push(Op::Edge { end, at, z, dia, depth: deep });
+                    }
                     None => {
                         notes.insert(t("holes at an angle or inside a cutout are not drilled"));
                     }
@@ -259,7 +272,8 @@ fn part(p: &Panel) -> (bool, Vec<Program>, Vec<String>) {
             }
         }
         for g in &p.grooves {
-            let (open_front, open_back) = ((g.z[1] - p.thickness).abs() < EPS, g.z[0].abs() < EPS);
+            let z = g.z.map(|z| z.clamp(0.0, p.thickness));
+            let (open_front, open_back) = ((z[1] - p.thickness).abs() < EPS, z[0].abs() < EPS);
             if !open_front && !open_back || open_front && open_back {
                 notes.insert(t("a groove that is not open to one face is not milled"));
                 continue;
@@ -275,7 +289,7 @@ fn part(p: &Panel) -> (bool, Vec<Program>, Vec<String>) {
             }
             let (off, left) = ((g.across[0] + g.across[1]) / 2.0, [-(b[1] - a[1]) / len, (b[0] - a[0]) / len]);
             let mid = |q: [f64; 2]| lay.point([q[0] + left[0] * off, q[1] + left[1] * off]);
-            rest.push(Op::Groove { a: mid(a), b: mid(b), width: round((g.across[1] - g.across[0]).abs()), depth: round(g.z[1] - g.z[0]) });
+            rest.push(Op::Groove { a: mid(a), b: mid(b), width: round((g.across[1] - g.across[0]).abs()), depth: round(z[1] - z[0]) });
         }
         let segs = lay.segs();
         if !second {
@@ -299,13 +313,7 @@ fn part(p: &Panel) -> (bool, Vec<Program>, Vec<String>) {
 pub fn programs(job: &Job) -> Vec<PartPrograms> {
     let mut out: Vec<PartPrograms> = Vec::new();
     for (i, p) in job.panels.iter().enumerate() {
-        let (flipped, programs, notes) = part(p);
-        let own = !p.pos.trim().is_empty();
-        let same = |q: &&mut PartPrograms| q.name == p.name && q.material == p.material && q.flipped == flipped && q.programs == programs && (!own || q.pos == p.pos.trim());
-        if let Some(q) = out.iter_mut().find(same) {
-            q.count += 1;
-            continue;
-        }
+        let (flipped, programs, mut notes) = part(p);
         // Edge banding by the ends as the part lies for program A.
         let lay = Lay::new(p, !flipped, false);
         let size = lay.size();
@@ -314,11 +322,21 @@ pub fn programs(job: &Job) -> Vec<PartPrograms> {
             let Some(Seg::Line { a, b }) = p.segs.get(e.segment).copied() else { continue };
             let (a, b) = (lay.point(a), lay.point(b));
             let on = |k: usize, v: f64| (a[k] - v).abs() < EPS && (b[k] - v).abs() < EPS;
-            for (side, here) in [on(0, 0.0), on(0, size[0]), on(1, 0.0), on(1, size[1])].into_iter().enumerate() {
-                if here {
-                    edges[side] = edges[side].max(e.thickness);
-                }
+            let sides = [on(0, 0.0), on(0, size[0]), on(1, 0.0), on(1, size[1])];
+            if let Some(side) = sides.iter().position(|here| *here) {
+                edges[side] = edges[side].max(e.thickness);
             }
+        }
+        // Slanted, curved and notched sides have no column in the list.
+        let straight = |e: &crate::panel::Edge| p.rect_side(e.segment).is_some();
+        if p.edges.iter().any(|e| e.thickness > 0.0 && !straight(e)) {
+            notes.push(t("edge banding of the shaped sides is not in the list"));
+        }
+        let own = !p.pos.trim().is_empty();
+        let same = |q: &&mut PartPrograms| q.name == p.name && q.material == p.material && q.flipped == flipped && q.edges == edges && q.notes == notes && q.programs == programs && (!own || q.pos == p.pos.trim());
+        if let Some(q) = out.iter_mut().find(same) {
+            q.count += 1;
+            continue;
         }
         out.push(PartPrograms { pos: job.number(i), name: p.name.clone(), material: p.material.clone(), count: 1, edges, flipped, holes: p.holes.len(), programs, notes });
     }
@@ -335,6 +353,12 @@ fn format_notes(f: Format, p: &PartPrograms) -> Vec<String> {
         }
         if ops().any(|o| matches!(o, Op::Outline(_))) {
             out.push(t(format!("{}: the contour is not milled", f.ext().to_uppercase())));
+        }
+    }
+    if matches!(f, Format::Bpp | Format::Hop | Format::Tcn) {
+        let widths: BTreeSet<String> = ops().filter_map(|o| if let Op::Groove { width, .. } = o { Some(n(*width)) } else { None }).collect();
+        if !widths.is_empty() {
+            out.push(t(format!("{}: the groove's width ({} mm) is set by the tool", f.ext().to_uppercase(), widths.into_iter().collect::<Vec<_>>().join(", "))));
         }
     }
     if f == Format::Bpp && ops().any(|o| matches!(o, Op::Groove { a, b, .. } if (a[1] - b[1]).abs() > EPS)) {
@@ -362,7 +386,9 @@ pub fn write(f: Format, p: &Program, name: &str) -> Vec<u8> {
 /// A name every system accepts as a file's.
 pub fn file_name(s: &str) -> String {
     let clean: String = s.chars().map(|c| if c.is_control() || "\\/:*?\"<>|".contains(c) { '_' } else { c }).collect();
-    clean.trim().trim_end_matches(['.', ' ']).to_string()
+    // Systems allow 255 bytes, a Cyrillic letter takes two; the ending is added later.
+    let short: String = clean.trim().chars().take(100).collect();
+    short.trim_end_matches(['.', ' ']).to_string()
 }
 
 /// What was written.
@@ -389,22 +415,28 @@ pub fn save(job: &Job, formats: &[Format], dir: &Path) -> Result<Saved, String> 
     }
     let mut names: BTreeSet<String> = BTreeSet::new();
     let (mut count, mut notes) = (0, Vec::new());
+    if !job.skipped.is_empty() {
+        notes.push(t(format!("parts without a program, their contour is not understood: {}", job.skipped.join(", "))));
+    }
+    if job.holes_lost > 0 {
+        notes.push(t(format!("fastener holes without a board (not exported): {}", job.holes_lost)));
+    }
     let mut rows = vec![["Pos.", "Item name", "Material", "Thickness", "Length", "Width", "Quantity", "Edge banding left", "Edge banding right", "Edge banding front", "Edge banding back", "Face down", "Holes", "Programs", "Not in the programs"].map(t).to_vec()];
     for f in formats {
         let d = dir.join(f.ext().to_uppercase());
         std::fs::create_dir_all(&d).map_err(|e| err(&d, e))?;
     }
     for p in &list {
-        // Unique also where upper and lower case are the same.
         let base = file_name(&format!("{}_{}", p.pos, p.name));
-        let mut stem = base.clone();
+        let files_of = |stem: &str| if p.programs.len() > 1 { vec![format!("{stem}_A"), format!("{stem}_B")] } else { vec![stem.to_string()] };
+        let mut files = files_of(&base);
         let mut k = 2;
-        while !names.insert(stem.to_lowercase()) {
-            stem = format!("{base} ({k})");
+        // Unique also where upper and lower case are the same.
+        while files.iter().any(|f| names.contains(&f.to_lowercase())) {
+            files = files_of(&format!("{base} ({k})"));
             k += 1;
         }
-        let two = p.programs.len() > 1;
-        let files: Vec<String> = (0..p.programs.len()).map(|i| if two { format!("{stem}_{}", ["A", "B"][i]) } else { stem.clone() }).collect();
+        names.extend(files.iter().map(|f| f.to_lowercase()));
         let mut missing = p.notes.clone();
         for f in formats {
             missing.extend(format_notes(*f, p));
@@ -501,6 +533,16 @@ mod tests {
         assert_eq!(pts[..3], [[250.0, 0.0], [500.0, 0.0], [500.0, 200.0]]);
         assert_eq!(pts.last(), pts.first());
 
+        // A cup as deep as the board, a screw through a narrow strip, a wide groove.
+        let j = job(|p| {
+            p.holes = vec![hole([50.0, 50.0, 0.0], [0.0, 0.0, 1.0], 35.0, 18.0), hole([250.0, 0.0, 9.0], [0.0, 1.0, 0.0], 5.0, 300.0)];
+            p.grooves = vec![Groove { name: "g".into(), path: [[0.0, 20.0], [500.0, 20.0]], across: [-8.0, 8.0], z: [10.0, 19.0] }];
+        });
+        let p = &programs(&j)[0];
+        assert!(!p.programs.iter().flat_map(|q| &q.ops).any(|o| matches!(o, Op::Face { .. })), "the cup is not drilled through");
+        assert_eq!(p.notes.len(), 2, "{:?}", p.notes);
+        assert!(format_notes(Format::Hop, p)[0].contains("16 mm"));
+
         let j = job(|p| {
             p.segs.push(Seg::Circle { c: [250.0, 150.0], r: 30.0 });
             p.holes = vec![hole([0.0, 100.0, 9.0], [0.6, 0.8, 0.0], 8.0, 20.0)];
@@ -521,6 +563,20 @@ mod tests {
         assert!(dir.join("MPR/1_Side_1.mpr").is_file() && dir.join("parts.csv").is_file());
         assert!(save(&j, &[Format::Mpr], &dir).is_err_and(|e| e.contains("not empty")));
         assert!(save(&j, &[], &dir.join("new")).is_err());
+
+        // Unreadable parts are told; equal names do not overwrite each other, long ones fit.
+        let mut j = job(|p| p.holes = vec![hole([40.0, 50.0, 0.0], [0.0, 0.0, 1.0], 5.0, 12.0), hole([90.0, 50.0, 18.0], [0.0, 0.0, -1.0], 5.0, 12.0)]);
+        j.project = None;
+        j.skipped = vec!["Curved".into()];
+        let two = j.panels[0].clone();
+        j.panels = vec![
+            Panel { pos: "1".into(), name: "X".into(), ..two.clone() },
+            Panel { pos: "1".into(), name: "X_A".into(), holes: Vec::new(), ..two.clone() },
+            Panel { pos: "2".into(), name: "\u{416}".repeat(300), holes: Vec::new(), ..two },
+        ];
+        let s = save(&j, &[Format::Mpr], &dir.join("names")).unwrap();
+        assert_eq!((s.programs, std::fs::read_dir(dir.join("names/MPR")).unwrap().count()), (4, 4));
+        assert!(s.notes[0].contains("Curved"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

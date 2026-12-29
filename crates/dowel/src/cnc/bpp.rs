@@ -2,11 +2,11 @@
 
 use std::fmt::Write;
 
-use super::{EPS, End, OVERDRILL, Op, Program, n};
+use super::{CUP, EPS, End, OVERDRILL, Op, Program, n};
 
 /// Drill of a face hole by its use: 0 — ordinary, 10 — through, 11 — cups from ⌀15.
 fn bpp_tool(dia: f64, through: bool) -> u32 {
-    if through { 10 } else if dia >= 15.0 { 11 } else { 0 }
+    if through { 10 } else if dia >= CUP { 11 } else { 0 }
 }
 
 pub(super) fn bpp(p: &Program) -> String {

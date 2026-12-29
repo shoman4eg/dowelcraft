@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use super::{End, OVERDRILL, Op, Program, n};
+use super::{CUP, End, OVERDRILL, Op, Program, n};
 
 pub(super) fn hop(p: &Program, name: &str) -> String {
     let [l, b, h] = p.size;
@@ -23,7 +23,7 @@ pub(super) fn hop(p: &Program, name: &str) -> String {
             writeln!(s, "EP (0,_ANF,0)")
         };
         let _ = match op {
-            Op::Face { x, y, dia, depth, through } => writeln!(s, "Bohrung ({},{},{},{},{},0,0,0,0,0,0,0)", n(*x), n(*y), n(*dia), n(-if *through { depth + OVERDRILL } else { *depth }), if *dia >= 15.0 && !through { 30 } else { 10 }),
+            Op::Face { x, y, dia, depth, through } => writeln!(s, "Bohrung ({},{},{},{},{},0,0,0,0,0,0,0)", n(*x), n(*y), n(*dia), n(-if *through { depth + OVERDRILL } else { *depth }), if *dia >= CUP && !through { 30 } else { 10 }),
             Op::Edge { end, at, z, dia, depth } => {
                 let (x, y, angle) = match end {
                     End::Left => (0.0, *at, 0),

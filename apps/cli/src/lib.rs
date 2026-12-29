@@ -207,9 +207,6 @@ fn run(args: &[String]) -> Result<(), String> {
             if !saved.notes.is_empty() {
                 eprintln!("{}\n  {}", t("not in the programs:"), saved.notes.join("\n  "));
             }
-            if job.holes_lost > 0 {
-                eprintln!("  {}", t(format!("fastener holes without a board (not exported): {}", job.holes_lost)));
-            }
         }
         "cut" => {
             let (kerf, trim) = (num(args, "--kerf")?.unwrap_or(4.0), num(args, "--trim")?.unwrap_or(10.0));
