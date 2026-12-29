@@ -25,8 +25,9 @@ A model is a Bazis .b3d file or your own .dcraft project:
                                                      board (m²) and edge banding (m) usage, like the Bazis estimate
   dowel-craft raskroy <model> [-o project.xml] [--sheet 2800x2070]
                                                      a BAZIS-Raskroy project (XML)
-  dowel-craft cnc     <model> [-o folder] [--format mpr,bpp,…]
-                                                     programs for CNC machines, a file per part side (all formats by default)
+  dowel-craft cnc     <model> [-o folder] [--format mpr,bpp,…] [--banded]
+                                                     programs for CNC machines, a file per part side (all formats by default);
+                                                     --banded: parts come to the machine already edge-banded
   dowel-craft dump    <file.b3d> [depth]              the Bazis model tree
 
 Your own project:
@@ -199,7 +200,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "cnc" => {
             let formats = cnc::formats(&opt(args, "--format").map(|l| l.split(',').collect::<Vec<_>>()).unwrap_or_default())?;
             let out = opt(args, "-o").map(PathBuf::from).unwrap_or_else(|| Path::new(path).with_extension("cnc"));
-            let saved = cnc::save(&job, &formats, &out)?;
+            let saved = cnc::save(&job, &formats, args.iter().any(|a| a == "--banded"), &out)?;
             println!("{}", t(format!("parts {}, programs {} → {}", saved.parts, saved.programs, out.display())));
             if !saved.notes.is_empty() {
                 eprintln!("{}\n  {}", t("not in the programs:"), saved.notes.join("\n  "));

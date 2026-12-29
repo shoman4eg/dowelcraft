@@ -191,7 +191,7 @@ A model is a Bazis `.b3d` file or your own `.dcraft` project.
 | `dowel-craft cut <model> [-o maps.html] [--sheet 2800x2070] [--kerf 4] [--trim 10]` | cutting: maps and “Panels for production” |
 | `dowel-craft smeta <model> [-o smeta.csv] [--coef 1.2]` | board, edge banding and hardware usage, like the Bazis estimate, with prices, sums and weight |
 | `dowel-craft raskroy <model> [-o project.xml] [--sheet 2800x2070]` | a BAZIS-Raskroy project |
-| `dowel-craft cnc <model> [-o folder] [--format mpr,bpp,…]` | programs for CNC machines (all formats by default) and `parts.csv` |
+| `dowel-craft cnc <model> [-o folder] [--format mpr,bpp,…] [--banded]` | programs for CNC machines (all formats by default) and `parts.csv`; `--banded` — parts come to the machine already edge-banded |
 | `dowel-craft drawings <model> [-o drawings.html\|.pdf]` | assembly and part drawings |
 | `dowel-craft check <model>` | model check |
 | `dowel-craft dump <file.b3d> [depth]` | the Bazis model tree (for debugging) |

@@ -19,7 +19,7 @@ fn write(s: &mut String, p: &Program, name: &str) -> fmt::Result {
             writeln!(s, "{need} (,_VE,_V,_VA,_SD,_ANF,'1')")?;
         }
         match op {
-            Op::Face { x, y, dia, depth, through } => writeln!(s, "Bohrung ({},{},{},{},{},0,0,0,0,0,0,0)", n(*x), n(*y), n(*dia), n(-depth), if *dia >= CUP && !through { 30 } else { 10 }),
+            Op::Face { x, y, dia, depth, through } => writeln!(s, "Bohrung ({},{},{},{},{},0,0,0,0,0,0,0)", n(*x), n(*y), n(*dia), n(-depth), if *through { 20 } else if *dia >= CUP { 30 } else { 10 }),
             Op::Edge { end, at, z, dia, depth } => {
                 let ([x, y], _) = end.entry(*at, p.size);
                 let angle = match end {

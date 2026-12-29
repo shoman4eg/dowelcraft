@@ -1,7 +1,7 @@
 //! Flat part contour (blob `Contour`): u32 n, n segments, then
 //! optionally n × u32 segment attributes (meaning not established).
 
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Seg {
@@ -40,6 +40,120 @@ pub fn parse(v: &[u8]) -> Option<Vec<Seg>> {
     }
     let rest = v.len() - p;
     (rest == 0 || rest == 4 * n).then_some(out)
+}
+
+/// The contour with every segment moved into the material by its own distance `by` (outwards if negative), neighbours extended
+/// or cut to meet again. Segments come in traversal order. Error if a segment is too small and vanishes.
+pub fn inset(segs: &[Seg], by: &[f64]) -> Result<Vec<Seg>, String> {
+    let sweep = |s: &Seg| if let Seg::Arc { a, c, .. } = s { length(s) / (a[0] - c[0]).hypot(a[1] - c[1]) } else { 0.0 };
+    let vanished = || "a side of the contour is too small for the edge banding: the contour is not milled".to_string();
+    if by.iter().all(|d| *d == 0.0) {
+        return Ok(segs.to_vec());
+    }
+    let area = |l: &Loop| {
+        let pts: Vec<[f64; 2]> = l.iter().flat_map(|&(i, back)| tessellate(&if back { reversed(&segs[i]) } else { segs[i] }, 0.1)).collect();
+        (0..pts.len()).map(|i| (pts[i], pts[(i + 1) % pts.len()])).map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum::<f64>()
+    };
+    let loops = loops(segs)?;
+    let areas: Vec<f64> = loops.iter().map(area).collect();
+    let outer = (0..loops.len()).fold(0, |best, i| if areas[i].abs() > areas[best].abs() { i } else { best });
+    let mut out = Vec::new();
+    for (l, lp) in loops.iter().enumerate() {
+        // The material is on the left of an outer contour that runs counterclockwise and of a cutout that runs clockwise.
+        let left = if (areas[l] > 0.0) == (l == outer) { 1.0 } else { -1.0 };
+        let mut moved = Vec::new();
+        for &(i, back) in lp {
+            let (seg, d) = (if back { reversed(&segs[i]) } else { segs[i] }, by.get(i).copied().unwrap_or(0.0) * left);
+            moved.push(match seg {
+                Seg::Line { a, b } => {
+                    let len = length(&seg).max(1e-9);
+                    let o = [-(b[1] - a[1]) / len * d, (b[0] - a[0]) / len * d];
+                    Seg::Line { a: [a[0] + o[0], a[1] + o[1]], b: [b[0] + o[0], b[1] + o[1]] }
+                }
+                // On the left of a counterclockwise arc is its centre.
+                Seg::Arc { a, b, c, ccw } => {
+                    let r = (a[0] - c[0]).hypot(a[1] - c[1]);
+                    let k = (if ccw { r - d } else { r + d }) / r;
+                    if k.is_nan() || k <= 0.0 {
+                        return Err(vanished());
+                    }
+                    let to = |p: [f64; 2]| [c[0] + (p[0] - c[0]) * k, c[1] + (p[1] - c[1]) * k];
+                    Seg::Arc { a: to(a), b: to(b), c, ccw }
+                }
+                // A cutout grows, a round part gets smaller.
+                Seg::Circle { c, r } => {
+                    let r = if l == outer { r - d * left } else { r + d * left };
+                    if r <= 0.0 {
+                        return Err(vanished());
+                    }
+                    Seg::Circle { c, r }
+                }
+            });
+        }
+        let k = moved.len();
+        let meet: Vec<Option<[f64; 2]>> = (0..k).map(|i| cross(&moved[i], &moved[(i + 1) % k])).collect();
+        for i in 0..k {
+            let (from, to) = (meet[(i + k - 1) % k], meet[i]);
+            let mut seg = moved[i];
+            if let Seg::Line { a, b } | Seg::Arc { a, b, .. } = &mut seg {
+                (*a, *b) = (from.unwrap_or(*a), to.unwrap_or(*b));
+            }
+            // Neighbours that meet beyond a short side turn it back to front, an arc then runs almost all around.
+            let turned = match (&moved[i], &seg) {
+                (Seg::Line { a, b }, Seg::Line { a: p, b: q }) => (b[0] - a[0]) * (q[0] - p[0]) + (b[1] - a[1]) * (q[1] - p[1]) < -1e-9,
+                (old @ Seg::Arc { .. }, new) => (sweep(new) - sweep(old)).abs() > PI,
+                _ => false,
+            };
+            if turned {
+                return Err(vanished());
+            }
+            out.push(seg);
+            // Sides that no longer meet (one line, different banding) get a step between them.
+            if to.is_none() && k > 1 {
+                let (a, b) = (ends(&seg).1, ends(&moved[(i + 1) % k]).0);
+                if (a[0] - b[0]).hypot(a[1] - b[1]) > 1e-6 {
+                    out.push(Seg::Line { a, b });
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Where the end of `s` meets the start of `t`, both taken as whole lines and circles: the common point nearest to them.
+fn cross(s: &Seg, t: &Seg) -> Option<[f64; 2]> {
+    let (e, f) = (ends(s).1, ends(t).0);
+    let on_line = |a: [f64; 2], b: [f64; 2], c: [f64; 2], r: f64| {
+        let (d, w) = ([b[0] - a[0], b[1] - a[1]], [a[0] - c[0], a[1] - c[1]]);
+        let (qa, qb) = (d[0] * d[0] + d[1] * d[1], d[0] * w[0] + d[1] * w[1]);
+        let root = (qb * qb - qa * (w[0] * w[0] + w[1] * w[1] - r * r)).sqrt();
+        [(-qb - root) / qa, (-qb + root) / qa].map(|u| [a[0] + d[0] * u, a[1] + d[1] * u])
+    };
+    let radius = |a: &[f64; 2], c: &[f64; 2]| (a[0] - c[0]).hypot(a[1] - c[1]);
+    let points = match (s, t) {
+        (Seg::Line { a, b }, Seg::Line { a: p, b: q }) => {
+            let (d, g) = ([b[0] - a[0], b[1] - a[1]], [q[0] - p[0], q[1] - p[1]]);
+            let det = d[0] * g[1] - d[1] * g[0];
+            // Almost one line: the ends stay where they are.
+            if det.abs() < 1e-6 * length(s) * length(t) {
+                return None;
+            }
+            let u = ((p[0] - a[0]) * g[1] - (p[1] - a[1]) * g[0]) / det;
+            [[a[0] + d[0] * u, a[1] + d[1] * u]; 2]
+        }
+        (Seg::Line { a, b }, Seg::Arc { a: p, c, .. }) | (Seg::Arc { a: p, c, .. }, Seg::Line { a, b }) => on_line(*a, *b, *c, radius(p, c)),
+        (Seg::Arc { a, c, .. }, Seg::Arc { a: p, c: q, .. }) => {
+            // Both circles hold the points of this line.
+            let (r, h, g) = (radius(a, c), radius(p, q), [q[0] - c[0], q[1] - c[1]]);
+            let dd = g[0] * g[0] + g[1] * g[1];
+            let u = (dd + r * r - h * h) / (2.0 * dd);
+            let m = [c[0] + g[0] * u, c[1] + g[1] * u];
+            on_line(m, [m[0] - g[1], m[1] + g[0]], *c, r)
+        }
+        _ => return None,
+    };
+    let far = |p: &[f64; 2]| radius(p, &e) + radius(p, &f);
+    points.into_iter().filter(|p| p[0].is_finite() && p[1].is_finite()).min_by(|a, b| far(a).total_cmp(&far(b)))
 }
 
 /// Segment length, mm.
@@ -268,6 +382,40 @@ mod tests {
         assert_eq!(l, vec![vec![(0, false), (2, true), (4, true), (1, false)], vec![(3, false)]]);
         assert_eq!(reversed(&segs[4]), Seg::Arc { a: [10.0, 5.0], b: [0.0, 5.0], c: [5.0, 5.0], ccw: false });
         assert!(loops(&segs[..2]).is_err());
+    }
+
+    #[test]
+    fn inset_moves_banded_sides_only() {
+        let line = |a, b| Seg::Line { a, b };
+        let flat = |s: &[Seg]| s.iter().flat_map(|s| [ends(s).0, ends(s).1].concat()).collect::<Vec<f64>>();
+        let near = |a: &[Seg], b: &[Seg]| a.len() == b.len() && flat(a).iter().zip(flat(b)).all(|(x, y)| (x - y).abs() < 1e-6);
+        // A cut corner: the slanted side keeps its line, the neighbours are cut where they meet it.
+        let segs = [line([0.0, 0.0], [50.0, 0.0]), line([50.0, 0.0], [50.0, 20.0]), line([50.0, 20.0], [40.0, 30.0]), line([40.0, 30.0], [0.0, 30.0]), line([0.0, 30.0], [0.0, 0.0])];
+        let got = inset(&segs, &[0.0, 1.0, 0.0, 2.0, 0.0]).unwrap();
+        assert!(near(&got, &[line([0.0, 0.0], [49.0, 0.0]), line([49.0, 0.0], [49.0, 21.0]), line([49.0, 21.0], [42.0, 28.0]), line([42.0, 28.0], [0.0, 28.0]), line([0.0, 28.0], [0.0, 0.0])]), "{got:?}");
+        // The same clockwise.
+        let back: Vec<Seg> = segs.iter().rev().map(reversed).collect();
+        let (lo, hi) = bounds(&inset(&back, &[0.0, 2.0, 0.0, 1.0, 0.0]).unwrap()).unwrap();
+        assert!((lo[0], lo[1]) == (0.0, 0.0) && (hi[0] - 49.0).abs() < 1e-9 && (hi[1] - 28.0).abs() < 1e-9);
+        // A rounded corner: only the top is banded, it meets the arc lower; all banded — the radius is smaller.
+        let round = [line([0.0, 0.0], [50.0, 0.0]), line([50.0, 0.0], [50.0, 20.0]), Seg::Arc { a: [50.0, 20.0], b: [40.0, 30.0], c: [40.0, 20.0], ccw: true }, line([40.0, 30.0], [0.0, 30.0]), line([0.0, 30.0], [0.0, 0.0])];
+        let Seg::Arc { b, .. } = inset(&round, &[0.0, 0.0, 0.0, 2.0, 0.0]).unwrap()[2] else { panic!("an arc") };
+        assert!((b[0] - 46.0).abs() < 1e-9 && (b[1] - 28.0).abs() < 1e-9, "{b:?}");
+        let all = inset(&round, &[1.0; 5]).unwrap();
+        assert!((ends(&all[2]).0[0] - 49.0).abs() < 1e-5 && loops(&all).unwrap().len() == 1);
+        // Two halves of one side with different banding get a step, a cutout grows.
+        let halves = [line([0.0, 0.0], [20.0, 0.0]), line([20.0, 0.0], [50.0, 0.0]), line([50.0, 0.0], [50.0, 30.0]), line([50.0, 30.0], [0.0, 30.0]), line([0.0, 30.0], [0.0, 0.0]), Seg::Circle { c: [25.0, 15.0], r: 5.0 }];
+        let got = inset(&halves, &[2.0, 0.0, 0.0, 0.0, 0.0, 1.0]).unwrap();
+        assert_eq!((got.len(), got[1], got[6]), (7, line([20.0, 2.0], [20.0, 0.0]), Seg::Circle { c: [25.0, 15.0], r: 6.0 }));
+        // Outwards: a small radius grows, that is no loss.
+        let small = [line([0.0, 0.0], [50.0, 0.0]), line([50.0, 0.0], [50.0, 29.0]), Seg::Arc { a: [50.0, 29.0], b: [49.0, 30.0], c: [49.0, 29.0], ccw: true }, line([49.0, 30.0], [0.0, 30.0]), line([0.0, 30.0], [0.0, 0.0])];
+        assert!(inset(&small, &[-2.5; 5]).is_ok());
+        // A corner cut by 1 mm between sides with 2 mm banding.
+        let tiny = [line([0.0, 0.0], [50.0, 0.0]), line([50.0, 0.0], [50.0, 29.0]), line([50.0, 29.0], [49.0, 30.0]), line([49.0, 30.0], [0.0, 30.0]), line([0.0, 30.0], [0.0, 0.0])];
+        assert!(inset(&tiny, &[0.0, 2.0, 0.0, 2.0, 0.0]).is_err());
+        let tiny = [tiny[0], tiny[1], Seg::Arc { a: [50.0, 29.0], b: [49.0, 30.0], c: [49.0, 29.0], ccw: true }, tiny[3], tiny[4]];
+        assert!(inset(&tiny, &[0.0, 0.5, 0.0, 0.9, 0.0]).is_err());
+        assert!(inset(&[Seg::Circle { c: [0.0, 0.0], r: 1.0 }], &[2.0]).is_err());
     }
 
     #[test]

@@ -92,11 +92,12 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {
              "sheet": {"type": "array", "items": {"type": "number"}, "description": "default sheet [length, width]"},
              "kerf": {"type": "number"}, "trim": {"type": "number"}}}},
-        {"name": "export", "description": "Save a document: cards_html (cutting maps and “Panels for production”), raskroy_xml (a BAZIS-Raskroy project), spec_csv, smeta_csv, b3d (a Bazis-Mebelshchik model from your project), drawings_html (assembly and part drawings with holes), obj (a 3D model for visualisation, with a .mtl next to it), cnc (programs for CNC machines; path is a new or empty folder, formats — which machines, all by default).",
+        {"name": "export", "description": "Save a document: cards_html (cutting maps and “Panels for production”), raskroy_xml (a BAZIS-Raskroy project), spec_csv, smeta_csv, b3d (a Bazis-Mebelshchik model from your project), drawings_html (assembly and part drawings with holes), obj (a 3D model for visualisation, with a .mtl next to it), cnc (programs for CNC machines; path is a new or empty folder, formats — which machines, all by default, banded — parts come to the machine already edge-banded, false by default).",
          "inputSchema": {"type": "object", "properties": {
              "kind": {"type": "string", "enum": ["cards_html", "raskroy_xml", "spec_csv", "smeta_csv", "b3d", "drawings_html", "obj", "cnc"]},
              "path": {"type": "string"},
-             "formats": {"type": "array", "items": {"type": "string", "enum": dowel::cnc::FORMATS.map(|f| f.ext)}}}, "required": ["kind", "path"]}},
+             "formats": {"type": "array", "items": {"type": "string", "enum": dowel::cnc::FORMATS.map(|f| f.ext)}},
+             "banded": {"type": "boolean"}}, "required": ["kind", "path"]}},
         {"name": "render_iso", "description": "A 3D picture (PNG, axonometric from front-right-top) of the project or a Bazis model.",
          "inputSchema": {"type": "object", "properties": {
              "width": {"type": "integer", "description": "picture width, pixels (900 by default)"},
@@ -315,7 +316,7 @@ impl Server {
                     "cnc" => {
                         let names: Vec<&str> = a.get("formats").and_then(Value::as_array).map(|l| l.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
                         let formats = dowel::cnc::formats(&names).map_err(t)?;
-                        let saved = dowel::cnc::save(job, &formats, &path)?;
+                        let saved = dowel::cnc::save(job, &formats, a.get("banded").and_then(Value::as_bool).unwrap_or(false), &path)?;
                         let mut out = t(format!("parts {}, programs {} → {}", saved.parts, saved.programs, path.display()));
                         if !saved.notes.is_empty() {
                             out += &format!("\n{}\n{}", t("not in the programs:"), saved.notes.join("\n"));

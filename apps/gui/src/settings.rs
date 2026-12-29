@@ -27,6 +27,8 @@ pub struct Settings {
     pub place: PlaceSettings,
     /// Machines the CNC programs are written for.
     pub cnc_formats: Vec<String>,
+    /// Parts come to the CNC machine with their edge banding on.
+    pub cnc_banded: bool,
     #[serde(deserialize_with = "lenient")]
     pub autosave: AutosaveSettings,
 }

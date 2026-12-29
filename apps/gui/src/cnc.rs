@@ -42,7 +42,9 @@ impl App {
                 }
             }
             ui.add_space(6.0);
-            ui.weak(t("A program per part, two when both faces are drilled (A and B). parts.csv lists the parts: how many, which edge banding, which face goes up."));
+            ui.checkbox(&mut self.settings.cnc_banded, t("Parts come to the machine already edge-banded")).on_hover_text(t("Off: sizes and holes are counted from the blank without edge banding, on: from the finished part."));
+            ui.add_space(6.0);
+            ui.weak(t("A program per part face: 12_1 is part 12 with its front face up, 12_2 — with the back one. parts.csv lists the parts: how many, which edge banding, what is not in the programs."));
             ui.weak(t("Check the first part of every kind on the machine: the tools and their numbers are set there."));
             if let Some(e) = &dialog.error {
                 ui.colored_label(Color32::from_rgb(230, 90, 80), e);
@@ -56,7 +58,7 @@ impl App {
         if save && let Some(dir) = rfd::FileDialog::new().pick_folder() {
             self.settings.save();
             let dir = new_folder(&dir, &self.job.name);
-            match cnc::formats(&self.settings.cnc_formats).and_then(|f| cnc::save(&self.job, &f, &dir)) {
+            match cnc::formats(&self.settings.cnc_formats).and_then(|f| cnc::save(&self.job, &f, self.settings.cnc_banded, &dir)) {
                 Ok(s) => {
                     self.error = None;
                     self.status = if s.notes.is_empty() { t(format!("Saved programs: {} → {}", s.programs, dir.display())) } else { t(format!("Saved programs: {} → {}; not everything is in them ({}), see parts.csv", s.programs, dir.display(), s.notes.len())) };

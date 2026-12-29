@@ -708,6 +708,9 @@ A model is a Bazis .b3d file or your own .dcraft project:	Модель — фа�
                                                      board (m²) and edge banding (m) usage, like the Bazis estimate	                                                     расход плит (м²) и кромки (м), как смета Базиса
   dowel-craft raskroy <model> [-o project.xml] [--sheet 2800x2070]	  dowel-craft raskroy <модель> [-o проект.xml] [--sheet 2800x2070]
                                                      a BAZIS-Raskroy project (XML)	                                                     проект для БАЗИС-Раскроя (XML)
+  dowel-craft cnc     <model> [-o folder] [--format mpr,bpp,…] [--banded]	  dowel-craft cnc     <модель> [-o папка] [--format mpr,bpp,…] [--banded]
+                                                     programs for CNC machines, a file per part side (all formats by default);	                                                     программы для станков с ЧПУ, по файлу на сторону детали (по умолчанию все форматы);
+                                                     --banded: parts come to the machine already edge-banded	                                                     --banded: детали идут на станок уже с кромкой
   dowel-craft dump    <file.b3d> [depth]              the Bazis model tree	  dowel-craft dump    <файл.b3d> [глубина]            дерево модели Базиса
 Your own project:	Свой проект:
   dowel-craft import <file.b3d> [-o project.dcraft]  Bazis model → your project (parts become editable)	  dowel-craft import <файл.b3d> [-o проект.dcraft]   модель Базиса → свой проект (детали можно править)
@@ -1112,7 +1115,12 @@ For a hinge select the door and, with Ctrl, the side panel (top, bottom) it hang
 For a handle select one front only	Для ручки выделите только один фасад
 Programs for CNC machines…	Программы для станков с ЧПУ…
 Programs for CNC machines	Программы для станков с ЧПУ
-A program per part, two when both faces are drilled (A and B). parts.csv lists the parts: how many, which edge banding, which face goes up.	Программа на каждую деталь, две — если сверлить нужно с обеих сторон (A и B). В parts.csv — список деталей: сколько штук, какая кромка, какой стороной вверх.
+A program per part face: 12_1 is part 12 with its front face up, 12_2 — with the back one. parts.csv lists the parts: how many, which edge banding, what is not in the programs.	Программа на каждую сторону детали: 12_1 — деталь 12 лицевой стороной вверх, 12_2 — тыльной. В parts.csv — список деталей: сколько штук, какая кромка, что не вошло в программы.
+Parts come to the machine already edge-banded	Детали идут на станок уже с кромкой
+Off: sizes and holes are counted from the blank without edge banding, on: from the finished part.	Выключено: размеры и отверстия считаются от заготовки без кромки, включено — от готовой детали.
+marks up to 2 mm wide are not drilled	метки до 2 мм не сверлятся
+a side of the contour is too small for the edge banding: the contour is not milled	сторона контура слишком мала для кромки: контур не фрезеруется
+a side has different edge banding along it: the whole side is counted by the thickest one	на одной стороне разная кромка: вся сторона посчитана по самой толстой
 Machines	Станки
 Check the first part of every kind on the machine: the tools and their numbers are set there.	Проверьте на станке первую деталь каждого вида: инструмент и его номера задаются там.
 parts {}, programs {} → {}	деталей {}, программ {} → {}

@@ -1,70 +1,71 @@
-//! CNC programs against ready ones for the same Bazis model (local `reference/cnc/al-11`; skipped without it): the same files
-//! with the same operations. Their order may differ: the reference follows the model's internal order.
+//! CNC programs against ready ones for the same Bazis model (local `reference/cnc`; skipped without it): the same files, byte
+//! for byte; in DXF — the same geometry on the same layers, the files themselves are of different versions.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use dowel::cnc::{FORMATS, save};
 use dowel::job::Job;
 
-fn text(path: &Path) -> String {
-    let bytes = std::fs::read(path).unwrap();
-    // HOP is in the Windows encoding.
-    String::from_utf8(bytes).unwrap_or_else(|e| encoding_rs::WINDOWS_1251.decode(e.as_bytes()).0.into_owned()).replace("\r\n", "\n")
-}
-
-/// Operations of a program, sorted.
-fn operations(f: &str, text: &str) -> Vec<String> {
-    let mut out: Vec<String> = match f {
-        "mpr" | "fmc" => text.split("\n\n").map(|b| b.trim().to_string()).collect(),
-        "cix" => text.split("BEGIN MACRO").flat_map(|b| b.split("END MACRO")).map(|b| b.trim().to_string()).collect(),
-        // The operation's sequence number depends on the order.
-        "tcn" => text.lines().map(|l| l.split(' ').filter(|w| !w.starts_with("WS=")).collect::<Vec<_>>().join(" ")).collect(),
-        "bpp" | "hop" => text.lines().map(str::to_string).collect(),
-        "dxf" => {
-            // Pairs "code, value"; an entity starts with code 0.
-            let lines: Vec<&str> = text.lines().collect();
-            let mut entities: Vec<Vec<(&str, &str)>> = Vec::new();
-            for pair in lines.chunks(2) {
-                if pair[0] == "0" {
-                    entities.push(Vec::new());
-                }
-                entities.last_mut().unwrap().push((pair[0], pair[1]));
-            }
-            for e in entities.iter_mut().filter(|e| e[0].1 == "LINE") {
-                // A line may run either way.
-                let at = |code: &str| e.iter().find(|(c, _)| *c == code).unwrap().1;
-                if (at("10"), at("20")) > (at("11"), at("21")) {
-                    for p in e.iter_mut() {
-                        p.0 = match p.0 {
-                            "10" => "11",
-                            "11" => "10",
-                            "20" => "21",
-                            "21" => "20",
-                            c => c,
-                        };
+/// Entities of a DXF: kind, layer, coordinates to a thousandth.
+fn drawing(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let pairs: Vec<(&str, &str)> = lines.chunks(2).filter(|p| p.len() == 2).map(|p| (p[0], p[1])).collect();
+    let start = pairs.iter().position(|p| *p == ("2", "ENTITIES")).unwrap();
+    let mut entities: Vec<Vec<(&str, &str)>> = Vec::new();
+    for &(code, value) in pairs[start + 1..].iter().take_while(|p| **p != ("0", "ENDSEC")) {
+        match (code, value) {
+            // Points of an old polyline follow it as entities; the new one holds them itself.
+            ("0", "VERTEX" | "SEQEND") => {}
+            ("0", _) => entities.push(vec![(code, value)]),
+            _ => entities.last_mut().unwrap().push((code, value)),
+        }
+    }
+    let mut out: Vec<String> = entities
+        .iter()
+        .map(|e| {
+            let get = |c: &str| e.iter().find(|(k, _)| *k == c).map_or("", |p| p.1);
+            let num = |v: &str| (v.parse::<f64>().unwrap() * 1e3).round() / 1e3 + 0.0;
+            let all = |c: &str| e.iter().filter(|(k, _)| *k == c).map(|p| num(p.1)).collect::<Vec<_>>();
+            let kind = e[0].1.trim_start_matches("LW").trim_start_matches('M');
+            let (xs, ys) = (all("10"), all("20"));
+            let mut points: Vec<(f64, f64)> = xs.into_iter().zip(ys).collect();
+            match kind {
+                "POLYLINE" => {
+                    // An old polyline starts with a point of zeros that is not on it, the new one repeats its points.
+                    if e[0].1 == "POLYLINE" {
+                        points.remove(0);
                     }
                 }
-                e.sort_unstable();
+                "LINE" => points.push((num(get("11")), num(get("21")))),
+                "CIRCLE" => points.push((num(get("40")), 0.0)),
+                "TEXT" => return format!("TEXT {} {} {points:?}", get("8"), get("1")),
+                k => panic!("{k}"),
             }
-            entities.iter().map(|e| format!("{e:?}")).collect()
-        }
-        _ => panic!("compare {f}"),
-    };
+            if kind != "CIRCLE" {
+                points.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                points.dedup();
+            }
+            format!("{kind} {} {points:?}", get("8"))
+        })
+        .collect();
     out.sort();
     out
 }
 
 #[test]
 fn programs_match_the_reference() {
-    let reference = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/cnc/al-11");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/cnc");
+    let reference = root.join("al-11-2");
     if !reference.exists() {
         return;
     }
     let dir = std::env::temp_dir().join(format!("dowel-cnc-ref-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let job = Job::open(&reference.join("model.b3d")).unwrap();
-    save(&job, &FORMATS, &dir).unwrap();
+    let job = Job::open(&root.join("al-11/model.b3d")).unwrap();
+    save(&job, &FORMATS, false, &dir).unwrap();
     let mut compared = 0;
+    let mut differ: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for f in FORMATS {
         let folder = f.ext.to_uppercase();
         // A format added later has no reference yet.
@@ -72,19 +73,34 @@ fn programs_match_the_reference() {
             continue;
         }
         let list = |root: &Path| {
-            let mut names: Vec<_> = std::fs::read_dir(root.join(&folder)).unwrap().map(|e| e.unwrap().file_name()).collect();
+            let mut names: Vec<_> = std::fs::read_dir(root.join(&folder)).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
             names.sort();
             names
         };
         assert_eq!(list(&dir), list(&reference), "{folder}");
         for name in list(&reference) {
-            let read = |root: &Path| operations(f.ext, &text(&root.join(&folder).join(&name)));
+            let read = |root: &Path| String::from_utf8(std::fs::read(root.join(&folder).join(&name)).unwrap()).unwrap();
             let (ours, theirs) = (read(&dir), read(&reference));
-            let differ = ours.iter().zip(&theirs).find(|(a, b)| a != b);
-            assert!(ours.len() == theirs.len() && differ.is_none(), "{folder} {name:?}: {} and {} operations, {differ:#?}", ours.len(), theirs.len());
+            let same = if f.ext == "dxf" { drawing(&ours) == drawing(&theirs) } else { ours == theirs };
+            if !same {
+                differ.entry(folder.clone()).or_default().push(name);
+            }
             compared += 1;
         }
     }
+    // The list of parts; its last column is ours only.
+    let rows = |root: &Path| -> Vec<Vec<String>> {
+        let text = std::fs::read_to_string(root.join("parts.csv")).unwrap();
+        text.lines().skip(1).map(|l| l.split(';').take(14).map(str::to_string).collect()).filter(|r: &Vec<String>| !r[0].is_empty()).collect()
+    };
+    let (ours, theirs) = (rows(&dir), rows(&reference));
+    assert_eq!(ours.len(), theirs.len());
+    for r in theirs {
+        // The test runs in English.
+        let r: Vec<String> = r.into_iter().map(|c| if c == "\u{434}\u{430}" { "yes".into() } else { c }).collect();
+        assert!(ours.contains(&r), "{r:?} is not in ours: {:?}", ours.iter().find(|o| o[0] == r[0]));
+    }
+    assert!(differ.is_empty(), "{differ:#?}, ours are in {}", dir.display());
     assert_eq!(compared, 7 * 67);
     std::fs::remove_dir_all(&dir).unwrap();
 }

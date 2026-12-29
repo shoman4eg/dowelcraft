@@ -28,10 +28,10 @@ fn write(s: &mut String, p: &Program, _name: &str) -> fmt::Result {
                 continue;
             }
             ws += 1;
-            let mut hole = |x: f64, y: f64, depth: f64, dia: f64| writeln!(s, "W#81{{ ::WTp WS={ws}  #1={} #2={} #3={} #8015=0 #1002={} #205= #201=1 #1001=0 }}W", n(x), n(y), n(-depth), n(dia));
+            let mut hole = |x: f64, y: f64, depth: f64, dia: f64, through: bool| writeln!(s, "W#81{{ ::WTp WS={ws}  #1={} #2={} #3={} #8015=0 #1002={} #205= #201=1 #1001={} }}W", n(x), n(y), n(-depth), n(dia), u8::from(through));
             match op {
-                Op::Face { x, y, dia, depth, .. } => hole(*x, *y, *depth, *dia),
-                Op::Edge { at, z, dia, depth, .. } => hole(*at, *z, *depth, *dia),
+                Op::Face { x, y, dia, depth, through } => hole(*x, *y, *depth, *dia, *through),
+                Op::Edge { at, z, dia, depth, .. } => hole(*at, *z, *depth, *dia, false),
                 Op::Groove { .. } | Op::Outline(_) => {
                     let Some((points, depth)) = op.path(h) else { continue };
                     let side = if matches!(op, Op::Outline(_)) { 2 } else { 0 };

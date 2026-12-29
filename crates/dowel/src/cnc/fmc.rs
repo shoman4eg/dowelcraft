@@ -13,13 +13,16 @@ fn write(s: &mut String, p: &Program, _name: &str) -> fmt::Result {
         write!(s, "[VARDEFAU]\nINH={value}\nVAR=@{name}\n\n")?;
     }
     write!(s, "[PGKOPF40]\nABSTS=20\nAFB=1\nAXV=0\nAYV=0\nBEZB=Workpiece\nFAGRP=\nFFarbe=8\nFTB={}\nFTD={}\nFTL={}\n", n(b), n(h), n(l))?;
-    s.push_str("HOLKA=-1\nKOM1=(NULL)\nKOM2=(NULL)\nLFarbe=0\nLOESEN=1\nMPB=22\nNLB=0\nRTB=B+(2*AY)\nRTL=L+(2*AX)\nSPGLWKS=0\nVERSION=4.0.4.1\nWKDS=0\nZSCHABLO=0\n\n");
+    // Parts wider than 600 mm have another clamping code (in the reference 22 up to 598.4 mm, 0 from 641 mm).
+    let clamping = if b > 600.0 { 0 } else { 22 };
+    write!(s, "HOLKA=-1\nKOM1=(NULL)\nKOM2=(NULL)\nLFarbe=0\nLOESEN=1\nMPB={clamping}\nNLB=0\nRTB=B+(2*AY)\nRTL=L+(2*AX)\nSPGLWKS=0\nVERSION=4.0.4.1\nWKDS=0\nZSCHABLO=0\n\n")?;
     for op in &p.ops {
         match op {
-            Op::Face { x, y, dia, depth, .. } => write!(
+            // A drill for through holes is told by a diameter larger by 0.1.
+            Op::Face { x, y, dia, depth, through } => write!(
                 s,
                 "[VBDMES40]\nAFB=1\nBEZB=Drilling\nDM={}\nF=8000\nFAN=2000\nGRP=1\nLGEAB=4\nLGEAN=4\nMRICHT=0\nN=9000\nTASTEIN=-1\nTI={}\nX={}\nY={}\nZSM=0\n\n",
-                n(*dia),
+                n(if *through { dia + 0.1 } else { *dia }),
                 n(*depth),
                 n(*x),
                 n(*y)

@@ -52,6 +52,13 @@ pub struct Edge {
     pub segment: usize,
 }
 
+impl Edge {
+    /// How much smaller the blank is than the contour under this banding: trimming less the allowance.
+    pub(crate) fn trim(&self) -> f64 {
+        (if self.clip { self.thickness } else { 0.0 }) - self.allowance
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Panel {
     pub name: String,
@@ -169,11 +176,16 @@ impl Panel {
     }
 
     fn trim(&self, side: RectSide) -> f64 {
+        self.side_max(side, Edge::trim)
+    }
+
+    /// The largest `value` of the banding on a side, 0 without banding.
+    pub(crate) fn side_max(&self, side: RectSide, value: impl Fn(&Edge) -> f64) -> f64 {
         // A side may consist of several segments — take the thickest edge banding.
         self.edges
             .iter()
             .filter(|e| self.rect_side(e.segment) == Some(side))
-            .map(|e| if e.clip { e.thickness } else { 0.0 } - e.allowance)
+            .map(value)
             // An allowance larger than the banding thickness makes the blank larger than the bounding box; no banding — 0.
             .reduce(f64::max)
             .unwrap_or(0.0)

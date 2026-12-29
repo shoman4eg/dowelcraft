@@ -1,9 +1,10 @@
 //! Programs for CNC drilling and nesting machines, one or two per part: Biesse (BPP, CIX), IMA (FMC), HolzHer (HOP), Homag
-//! woodWOP (MPR), TpaCAD (TCN) and DXF. Checked against ready programs for the same Bazis model (`reference/cnc/al-11`).
+//! woodWOP (MPR), TpaCAD (TCN) and DXF. The rules are those of BAZIS-CNC, checked against ready programs for the same Bazis
+//! model (`reference/cnc/al-11-2`).
 //!
-//! How a part lies on the machine: finished size (edge banding included), X along the grain (without grain — along the longer
-//! side), the face with more blind holes up (program A). Holes in the ends and through holes are made from side A; if the other
-//! face has holes too, the part is turned over its short end (X runs from the other end) for program B.
+//! How a part lies on the machine: the blank before edge banding (`banded` — the finished part), its longer side along X.
+//! Program 1 has the panel's front face up, program 2 — the back one, X runs from the other end. A program is written for a face
+//! that has work; holes in the ends, through holes and the outline go with face 1 if it has work, otherwise with face 2.
 //! What a format or this module cannot do is never dropped silently: it is listed in `PartPrograms::notes`.
 
 use std::collections::BTreeSet;
@@ -13,7 +14,7 @@ use std::path::{Path, PathBuf};
 use crate::contour::{self, Seg};
 use crate::i18n::t;
 use crate::job::Job;
-use crate::panel::{Panel, material_name};
+use crate::panel::{Edge, Groove, Hole, Panel, RectSide, material_name};
 
 mod bpp;
 mod cix;
@@ -23,9 +24,9 @@ mod hop;
 mod mpr;
 mod tcn;
 
-/// A through hole goes this much below the part.
-const OVERDRILL: f64 = 3.0;
 const EPS: f64 = 0.01;
+/// Marks for screws up to this diameter are made by hand, not on the machine.
+const MARK: f64 = 2.0;
 /// Blind by nature from this diameter: hinge cups and cam locks.
 const CUP: f64 = 15.0;
 
@@ -52,7 +53,7 @@ enum Grooves {
     Line,
     /// The same, only along X.
     LineAlong,
-    /// With the width.
+    /// Drawn with its width.
     Full,
 }
 
@@ -70,14 +71,14 @@ pub fn formats<S: AsRef<str>>(names: &[S]) -> Result<Vec<&'static Format>, Strin
 /// End of the part a horizontal hole enters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
-    /// X = 0, drilled towards +X.
-    Left,
+    /// Y = 0, drilled towards +Y.
+    Front,
     /// X = length.
     Right,
-    /// Y = 0.
-    Front,
     /// Y = width.
     Back,
+    /// X = 0.
+    Left,
 }
 
 impl End {
@@ -95,7 +96,7 @@ impl End {
 /// Coordinates from the lower left corner of the part as it lies on the machine; Z from the bottom.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
-    /// The depth of a through hole includes `OVERDRILL`.
+    /// A through hole is as deep as the part is thick.
     Face { x: f64, y: f64, dia: f64, depth: f64, through: bool },
     /// `at` runs along the end: Y on the left and right ones, X on the front and back.
     Edge { end: End, at: f64, z: f64, dia: f64, depth: f64 },
@@ -119,6 +120,8 @@ impl Op {
 /// One program: a part on the table.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Program {
+    /// The face on top: 1 — front, 2 — back.
+    pub face: u8,
     /// Length, width, thickness.
     pub size: [f64; 3],
     pub ops: Vec<Op>,
@@ -133,12 +136,11 @@ pub struct PartPrograms {
     pub name: String,
     pub material: String,
     pub count: usize,
-    /// Edge banding thickness on the left, right, front and back ends.
+    /// Edge banding thickness on the left, right, front and back ends, as the part lies for its first program.
     pub edges: [f64; 4],
-    /// Side A is the panel's back face.
-    pub flipped: bool,
+    /// Without marks.
     pub holes: usize,
-    /// A and, if the other face has work, B.
+    /// One or two, by the face on top.
     pub programs: Vec<Program>,
     /// What is not in the programs (in English; translate on output).
     pub notes: Vec<String>,
@@ -149,9 +151,9 @@ fn round(v: f64) -> f64 {
     (v * 1e4).round() / 1e4 + 0.0
 }
 
-/// Number with up to 3 decimals.
+/// Number with up to 2 decimals.
 fn n(v: f64) -> String {
-    digits(v, 3)
+    digits(v, 2)
 }
 
 fn digits(v: f64, decimals: usize) -> String {
@@ -167,23 +169,61 @@ struct Lay<'a> {
     swap: bool,
     flip: [bool; 2],
     up: bool,
+    /// How much of the contour is missing at the machine: left, right, bottom, top (negative — the part is larger there).
+    trim: [f64; 4],
+    banded: bool,
+}
+
+const SIDES: [RectSide; 4] = [RectSide::Left, RectSide::Right, RectSide::Bottom, RectSide::Top];
+
+/// How much of the contour is missing under a banding: the blank is without it, the finished part has the one outside too.
+fn missing(e: &Edge, banded: bool) -> f64 {
+    if !banded {
+        e.trim()
+    } else if e.clip {
+        0.0
+    } else {
+        -e.thickness
+    }
+}
+
+/// The same for a contour segment.
+fn missing_at(p: &Panel, segment: usize, banded: bool) -> f64 {
+    p.edges.iter().filter(|e| e.segment == segment).map(|e| missing(e, banded)).reduce(f64::max).unwrap_or(0.0)
 }
 
 impl Lay<'_> {
-    fn new(p: &Panel, up: bool, second: bool) -> Lay<'_> {
-        let swap = p.along_y();
-        // Both faces of side A keep the panel unmirrored; side B is side A turned over its short end.
-        let a_up = up != second;
-        let (fx, fy) = if swap { (true, !a_up) } else { (!a_up, false) };
-        Lay { p, swap, flip: [fx != second, fy], up }
+    fn new(p: &Panel, up: bool, banded: bool) -> Lay<'_> {
+        let trim = SIDES.map(|s| p.side_max(s, |e| missing(e, banded)));
+        let swap = p.size.1 - trim[2] - trim[3] > p.size.0 - trim[0] - trim[1] + EPS;
+        // A part laid across is turned one way or the other: with the grain along X a banded left
+        // side goes to the far end, Y = width.
+        let across = swap && p.along_y() && p.side_max(RectSide::Left, |e| e.thickness) > 0.0;
+        // The back face is up after a turn over the short end.
+        Lay { p, swap, flip: [(swap && !across) != !up, across], up, trim, banded }
     }
 
     fn size(&self) -> [f64; 3] {
-        let (x, y) = self.p.size;
+        let [l, r, b, t] = self.trim;
+        let (x, y) = (self.p.size.0 - l - r, self.p.size.1 - b - t);
         (if self.swap { [y, x, self.p.thickness] } else { [x, y, self.p.thickness] }).map(round)
     }
 
+    /// A value of the edge banding by the ends of the laid part: left, right, front, back.
+    fn ends(&self, value: impl Fn(&Edge) -> f64) -> [f64; 4] {
+        let [l, r, b, t] = SIDES.map(|s| self.p.side_max(s, &value));
+        let ([mut x0, mut x1], [mut y0, mut y1]) = if self.swap { ([b, t], [l, r]) } else { ([l, r], [b, t]) };
+        if self.flip[0] {
+            (x0, x1) = (x1, x0);
+        }
+        if self.flip[1] {
+            (y0, y1) = (y1, y0);
+        }
+        [x0, x1, y0, y1]
+    }
+
     fn point(&self, p: [f64; 2]) -> [f64; 2] {
+        let p = [p[0] - self.trim[0], p[1] - self.trim[2]];
         let q = if self.swap { [p[1], p[0]] } else { p };
         let size = self.size();
         std::array::from_fn(|k| round(if self.flip[k] { size[k] - q[k] } else { q[k] }))
@@ -196,17 +236,23 @@ impl Lay<'_> {
     }
 
     /// The contour as laid; laying a face down mirrors it, so arcs change direction.
-    fn segs(&self) -> Vec<Seg> {
+    fn segs(&self) -> Result<Vec<Seg>, String> {
         let mirrored = self.swap ^ self.flip[0] ^ self.flip[1];
-        self.p
-            .segs
-            .iter()
-            .map(|s| match *s {
+        // A side of the blank is sawn in one line, whatever banding its pieces have.
+        let by = |i: usize| match self.p.rect_side(i) {
+            Some(side) => SIDES.iter().position(|s| *s == side).map_or(0.0, |k| self.trim[k]),
+            None => missing_at(self.p, i, self.banded),
+        };
+        let by: Vec<f64> = (0..self.p.segs.len()).map(by).collect();
+        let segs = contour::inset(&self.p.segs, &by)?;
+        Ok(segs
+            .into_iter()
+            .map(|s| match s {
                 Seg::Line { a, b } => Seg::Line { a: self.point(a), b: self.point(b) },
                 Seg::Arc { a, b, c, ccw } => Seg::Arc { a: self.point(a), b: self.point(b), c: self.point(c), ccw: ccw != mirrored },
                 Seg::Circle { c, r } => Seg::Circle { c: self.point(c), r: round(r) },
             })
-            .collect()
+            .collect())
     }
 }
 
@@ -242,47 +288,83 @@ fn outline(segs: &[Seg], size: [f64; 3]) -> Result<Option<Vec<[f64; 2]>>, &'stat
     Ok(Some(std::iter::once(start).chain((1..=k).map(|i| pts[(longest + i) % k])).chain([start]).collect()))
 }
 
-/// Programs of a part: sides, drilling, grooves, outline.
-fn part(p: &Panel) -> (bool, Vec<Program>, Vec<String>) {
+fn vertical(d: [f64; 3]) -> bool {
+    d[2].abs() > 1.0 - 1e-6
+}
+
+/// A mark for a screw in a face: not machine work.
+fn mark(h: &Hole) -> bool {
+    vertical(h.dir) && h.diameter <= MARK + EPS
+}
+
+/// Programs of a part: faces, drilling, grooves, outline.
+fn part(p: &Panel, banded: bool) -> (Vec<Program>, Vec<String>) {
     let mut notes = BTreeSet::new();
-    let vertical = |d: [f64; 3]| d[2].abs() > 1.0 - 1e-6;
-    let through = |h: &crate::panel::Hole| vertical(h.dir) && h.depth >= p.thickness - EPS;
-    let holes_ok = p.holes.iter().filter(|h| !(through(h) && h.diameter >= CUP));
-    if holes_ok.clone().count() < p.holes.len() {
+    let through = |h: &Hole| vertical(h.dir) && h.depth >= p.thickness - EPS;
+    let deep_cup = |h: &Hole| through(h) && h.diameter >= CUP;
+    if p.holes.iter().any(deep_cup) {
         notes.insert(t("a cup is as deep as the part is thick: not drilled, or it would come out on the other face"));
     }
-    let blind = |front: bool| holes_ok.clone().filter(|h| vertical(h.dir) && !through(h) && (h.dir[2] < 0.0) == front).count();
-    let front_up = blind(true) >= blind(false);
-    // Drilled in the panel's own order: across, then along.
-    let mut holes: Vec<_> = holes_ok.clone().collect();
-    holes.sort_by(|a, b| (a.pos[0] * 10.0).round().total_cmp(&(b.pos[0] * 10.0).round()));
+    if p.holes.iter().any(mark) {
+        notes.insert(t("marks up to 2 mm wide are not drilled"));
+    }
+    let holes: Vec<&Hole> = p.holes.iter().filter(|h| !mark(h) && !deep_cup(h)).collect();
+    let uneven = |side: RectSide| {
+        let mut parts = (0..p.segs.len()).filter(|&i| p.rect_side(i) == Some(side)).map(|i| missing_at(p, i, banded));
+        parts.next().is_some_and(|first| parts.any(|v| (v - first).abs() > EPS))
+    };
+    if SIDES.into_iter().any(uneven) {
+        notes.insert(t("a side has different edge banding along it: the whole side is counted by the thickest one"));
+    }
+    // A groove and the face it is open to: front or back.
+    let mut grooves: Vec<(&Groove, [f64; 2], bool)> = Vec::new();
+    for g in &p.grooves {
+        let z = g.z.map(|z| z.clamp(0.0, p.thickness));
+        let (front, back) = ((z[1] - p.thickness).abs() < EPS, z[0].abs() < EPS);
+        if front == back {
+            notes.insert(t("a groove that is not open to one face is not milled"));
+        } else {
+            grooves.push((g, z, front));
+        }
+    }
+    let work = |front: bool| holes.iter().any(|h| vertical(h.dir) && !through(h) && (h.dir[2] < 0.0) == front) || grooves.iter().any(|g| g.2 == front);
+    let main = work(true) || !work(false);
     let mut programs = Vec::new();
-    for second in [false, true] {
-        let lay = Lay::new(p, front_up != second, second);
-        let size = lay.size();
-        let (mut face, mut edge, mut rest) = (Vec::new(), Vec::new(), Vec::new());
+    for up in [true, false].into_iter().filter(|&up| up == main || work(up)) {
+        let lay = Lay::new(p, up, banded);
+        let (size, missing) = (lay.size(), lay.ends(|e| missing(e, banded)));
+        let (mut face, mut edge) = (Vec::new(), Vec::new());
         for h in &holes {
             let (dia, deep) = (round(h.diameter), round(h.depth));
             let ([x, y], d) = (lay.point([h.pos[0], h.pos[1]]), lay.dir(h.dir));
             if vertical(h.dir) {
                 let thru = through(h);
-                let here = if thru { !second } else { d[2] < 0.0 };
+                let here = if thru { up == main } else { d[2] < 0.0 };
                 if here {
-                    let op = Op::Face { x, y, dia, depth: if thru { round(size[2] + OVERDRILL) } else { deep }, through: thru };
-                    if !face.contains(&op) {
-                        face.push(op);
-                    }
+                    face.push(Op::Face { x, y, dia, depth: if thru { size[2] } else { deep }, through: thru });
                 }
-            } else if !second {
+            } else if up == main {
                 let z = round(if lay.up { h.pos[2] } else { p.thickness - h.pos[2] });
-                let ends = [(End::Left, x, d[0], y), (End::Right, size[0] - x, -d[0], y), (End::Front, y, d[1], x), (End::Back, size[1] - y, -d[1], x)];
-                match ends.into_iter().find(|&(_, off, along, _)| along > 1.0 - 1e-6 && off.abs() < 0.1) {
-                    Some((end, _, _, at)) => {
+                let ends = [(End::Front, y, d[1], x), (End::Right, size[0] - x, -d[0], y), (End::Back, size[1] - y, -d[1], x), (End::Left, x, d[0], y)];
+                let end = ends.into_iter().find_map(|(end, off, along, at)| {
+                    let missing = missing[match end {
+                        End::Left => 0,
+                        End::Right => 1,
+                        End::Front => 2,
+                        End::Back => 3,
+                    }];
+                    // The hole starts on the contour, which is `missing` away from the end at the machine.
+                    (along > 1.0 - 1e-6 && (off + missing).abs() < 0.1).then_some((end, at, missing))
+                });
+                match end {
+                    Some((end, at, missing)) => {
+                        // BAZIS-CNC drills deeper by the banding, not shallower.
+                        let depth = round(deep + missing.abs());
                         let along = size[usize::from(matches!(end, End::Front | End::Back))];
-                        if deep >= along || z < dia / 2.0 || z > size[2] - dia / 2.0 {
+                        if depth >= along || z < dia / 2.0 || z > size[2] - dia / 2.0 {
                             notes.insert(t("a hole in an end comes out of the part: check it"));
                         }
-                        edge.push(Op::Edge { end, at, z, dia, depth: deep });
+                        edge.push(Op::Edge { end, at, z, dia, depth });
                     }
                     None => {
                         notes.insert(t("holes at an angle or inside a cutout are not drilled"));
@@ -290,16 +372,22 @@ fn part(p: &Panel) -> (bool, Vec<Program>, Vec<String>) {
                 }
             }
         }
-        for g in &p.grooves {
-            let z = g.z.map(|z| z.clamp(0.0, p.thickness));
-            let (open_front, open_back) = ((z[1] - p.thickness).abs() < EPS, z[0].abs() < EPS);
-            if !open_front && !open_back || open_front && open_back {
-                notes.insert(t("a groove that is not open to one face is not milled"));
-                continue;
-            }
-            if open_front != lay.up {
-                continue;
-            }
+        // Row by row, the ends one after another.
+        let key = |o: &Op| match *o {
+            Op::Face { x, y, .. } => (0, y, x),
+            Op::Edge { end, at, .. } => (end as u8 + 1, at, 0.0),
+            _ => (0, 0.0, 0.0),
+        };
+        let order = |a: &Op, b: &Op| {
+            let (a, b) = (key(a), key(b));
+            a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.total_cmp(&b.2))
+        };
+        face.sort_by(order);
+        edge.sort_by(order);
+        face.dedup();
+        edge.dedup();
+        let mut milled = Vec::new();
+        for &(g, z, _) in grooves.iter().filter(|g| g.2 == up) {
             // From the edge of the path to the middle of the groove.
             let [a, b] = g.path;
             let len = (b[0] - a[0]).hypot(b[1] - a[1]);
@@ -308,56 +396,51 @@ fn part(p: &Panel) -> (bool, Vec<Program>, Vec<String>) {
             }
             let (off, left) = ((g.across[0] + g.across[1]) / 2.0, [-(b[1] - a[1]) / len, (b[0] - a[0]) / len]);
             let mid = |q: [f64; 2]| lay.point([q[0] + left[0] * off, q[1] + left[1] * off]);
-            rest.push(Op::Groove { a: mid(a), b: mid(b), width: round((g.across[1] - g.across[0]).abs()), depth: round(z[1] - z[0]) });
+            // Always away from the zero corner.
+            let (mut a, mut b) = (mid(a), mid(b));
+            if (a[0], a[1]) > (b[0], b[1]) {
+                (a, b) = (b, a);
+            }
+            milled.push(Op::Groove { a, b, width: round((g.across[1] - g.across[0]).abs()), depth: round(z[1] - z[0]) });
         }
-        let segs = lay.segs();
-        if !second {
+        let segs = lay.segs().unwrap_or_else(|e| {
+            notes.insert(t(e));
+            Vec::new()
+        });
+        let mut shape = None;
+        if up == main {
             match outline(&segs, size) {
-                Ok(Some(points)) => rest.push(Op::Outline(points)),
-                Ok(None) => {}
+                Ok(points) => shape = points.map(Op::Outline),
                 Err(e) => {
                     notes.insert(t(e));
                 }
             }
         }
-        let ops: Vec<Op> = face.into_iter().chain(edge).chain(rest).collect();
-        if !second || !ops.is_empty() {
-            programs.push(Program { size, ops, segs });
-        }
+        let ops = face.into_iter().chain(shape).chain(edge).chain(milled).collect();
+        programs.push(Program { face: if up { 1 } else { 2 }, size, ops, segs });
     }
-    (!front_up, programs, notes.into_iter().collect())
+    (programs, notes.into_iter().collect())
 }
 
-/// Programs for every kind of part of the job: equal parts under one number share a program.
-pub fn programs(job: &Job) -> Vec<PartPrograms> {
+/// Programs for every kind of part of the job: equal parts under one number share a program. `banded` — parts come to the
+/// machine with their edge banding on.
+pub fn programs(job: &Job, banded: bool) -> Vec<PartPrograms> {
     let mut out: Vec<PartPrograms> = Vec::new();
     for (i, p) in job.panels.iter().enumerate() {
-        let (flipped, programs, mut notes) = part(p);
-        // Edge banding by the ends as the part lies for program A.
-        let lay = Lay::new(p, !flipped, false);
-        let size = lay.size();
-        let mut edges = [0.0f64; 4];
-        for e in &p.edges {
-            let Some(Seg::Line { a, b }) = p.segs.get(e.segment).copied() else { continue };
-            let (a, b) = (lay.point(a), lay.point(b));
-            let on = |k: usize, v: f64| (a[k] - v).abs() < EPS && (b[k] - v).abs() < EPS;
-            let sides = [on(0, 0.0), on(0, size[0]), on(1, 0.0), on(1, size[1])];
-            if let Some(side) = sides.iter().position(|here| *here) {
-                edges[side] = edges[side].max(e.thickness);
-            }
-        }
+        let (programs, mut notes) = part(p, banded);
+        let edges = Lay::new(p, programs[0].face == 1, banded).ends(|e| e.thickness);
         // Slanted, curved and notched sides have no column in the list.
         let straight = |e: &crate::panel::Edge| p.rect_side(e.segment).is_some();
         if p.edges.iter().any(|e| e.thickness > 0.0 && !straight(e)) {
             notes.push(t("edge banding of the shaped sides is not in the list"));
         }
         let own = !p.pos.trim().is_empty();
-        let same = |q: &&mut PartPrograms| q.name == p.name && q.material == p.material && q.flipped == flipped && q.edges == edges && q.notes == notes && q.programs == programs && (!own || q.pos == p.pos.trim());
+        let same = |q: &&mut PartPrograms| q.name == p.name && q.material == p.material && q.edges == edges && q.notes == notes && q.programs == programs && (!own || q.pos == p.pos.trim());
         if let Some(q) = out.iter_mut().find(same) {
             q.count += 1;
             continue;
         }
-        out.push(PartPrograms { pos: job.number(i), name: p.name.clone(), material: p.material.clone(), count: 1, edges, flipped, holes: p.holes.len(), programs, notes });
+        out.push(PartPrograms { pos: job.number(i), name: p.name.clone(), material: p.material.clone(), count: 1, edges, holes: p.holes.iter().filter(|h| !mark(h)).count(), programs, notes });
     }
     out
 }
@@ -413,8 +496,8 @@ pub struct Saved {
 }
 
 /// Writes the programs into `dir`: a folder per format, a file per program and `parts.csv`, the list of parts. The folder must
-/// be new or empty: a program left from another time must not get to the machine.
-pub fn save(job: &Job, formats: &[&Format], dir: &Path) -> Result<Saved, String> {
+/// be new or empty: a program left from another time must not get to the machine. `banded` — see `programs`.
+pub fn save(job: &Job, formats: &[&Format], banded: bool, dir: &Path) -> Result<Saved, String> {
     let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     if formats.is_empty() {
         return Err("choose at least one CNC format".into());
@@ -422,7 +505,7 @@ pub fn save(job: &Job, formats: &[&Format], dir: &Path) -> Result<Saved, String>
     if std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some()) {
         return Err(format!("the folder “{}” is not empty: old programs must not mix with new ones", dir.display()));
     }
-    let list = programs(job);
+    let list = programs(job, banded);
     if list.is_empty() {
         return Err("no parts to export".into());
     }
@@ -447,16 +530,16 @@ pub fn save(job: &Job, formats: &[&Format], dir: &Path) -> Result<Saved, String>
         std::fs::create_dir_all(&d).map_err(|e| err(&d, e))?;
     }
     for p in &list {
-        let base = file_name(&format!("{}_{}", p.pos, p.name));
-        let files_of = |stem: &str| if p.programs.len() > 1 { vec![format!("{stem}_A"), format!("{stem}_B")] } else { vec![stem.to_string()] };
-        let mut files = files_of(&base);
+        let base = file_name(&p.pos);
+        // Two parts never share a name: 12_1 of one and 12_2 of the other would pass for the faces of one board. Unique also
+        // where upper and lower case are the same.
+        let mut stem = base.clone();
         let mut k = 2;
-        // Unique also where upper and lower case are the same.
-        while files.iter().any(|f| names.contains(&f.to_lowercase())) {
-            files = files_of(&format!("{base} ({k})"));
+        while !names.insert(stem.to_lowercase()) {
+            stem = format!("{base} ({k})");
             k += 1;
         }
-        names.extend(files.iter().map(|f| f.to_lowercase()));
+        let files: Vec<String> = p.programs.iter().map(|q| format!("{stem}_{}", q.face)).collect();
         let mut missing = p.notes.clone();
         for f in formats {
             missing.extend(format_notes(f, p));
@@ -470,7 +553,7 @@ pub fn save(job: &Job, formats: &[&Format], dir: &Path) -> Result<Saved, String>
         let num = |v: f64| n(v).replace('.', ",");
         let edge = |v: f64| if v > 0.0 { num(v) } else { String::new() };
         let [e0, e1, e2, e3] = p.edges.map(edge);
-        let down = if p.flipped { t("yes") } else { String::new() };
+        let down = if p.programs[0].face == 2 { t("yes") } else { String::new() };
         rows.push(vec![p.pos.clone(), p.name.clone(), material_name(&p.material).to_string(), num(h), num(l), num(b), p.count.to_string(), e0, e1, e2, e3, down, p.holes.to_string(), files.join(", "), missing.join("; ")]);
         if !missing.is_empty() {
             notes.push(format!("{} “{}”: {}", p.pos, p.name, missing.join("; ")));
@@ -505,51 +588,103 @@ mod tests {
         Hole { pos, dir, diameter, depth }
     }
 
+    fn band(segment: usize, thickness: f64) -> Edge {
+        Edge { material: "Band".into(), thickness, width: 19.0, allowance: 0.0, clip: true, segment }
+    }
+
     #[test]
-    fn sides_and_turning_over() {
+    fn faces_and_turning_over() {
         let (down, up) = ([0.0, 0.0, -1.0], [0.0, 0.0, 1.0]);
-        let j = job(|p| {
-            p.holes = vec![
-                hole([40.0, 50.0, 0.0], up, 5.0, 12.0),
-                hole([60.0, 50.0, 0.0], up, 15.0, 13.0),
-                hole([100.0, 70.0, 18.0], down, 8.0, 11.0),
-                hole([200.0, 30.0, 18.0], down, 7.0, 18.0),
-                hole([0.0, 120.0, 8.0], [1.0, 0.0, 0.0], 8.0, 30.0),
-            ];
-        });
-        let list = programs(&j);
+        let work = vec![
+            hole([40.0, 50.0, 0.0], up, 5.0, 12.0),
+            hole([60.0, 50.0, 0.0], up, 15.0, 13.0),
+            hole([100.0, 70.0, 18.0], down, 8.0, 11.0),
+            hole([200.0, 30.0, 18.0], down, 7.0, 18.0),
+            hole([0.0, 120.0, 8.0], [1.0, 0.0, 0.0], 8.0, 30.0),
+            hole([300.0, 30.0, 18.0], down, 2.0, 1.0),
+        ];
+        let j = job(|p| p.holes = work.clone());
+        let list = programs(&j, false);
         let [p] = &list[..] else { panic!("one part") };
-        assert!(p.flipped && p.notes.is_empty(), "the back face has more blind holes: it goes up");
-        // Laid on its front face: X runs from the other end. The through hole and the end are made from side A.
-        assert_eq!(p.programs[0].size, [500.0, 300.0, 18.0]);
+        // The mark ⌀2 is left out and told about.
+        assert_eq!(p.notes.len(), 1, "{:?}", p.notes);
+        // Through holes and the ends go with the front face, which has work.
+        assert_eq!((p.programs[0].face, p.programs[0].size), (1, [500.0, 300.0, 18.0]));
         assert_eq!(
             p.programs[0].ops,
             [
-                Op::Face { x: 460.0, y: 50.0, dia: 5.0, depth: 12.0, through: false },
-                Op::Face { x: 440.0, y: 50.0, dia: 15.0, depth: 13.0, through: false },
-                Op::Face { x: 300.0, y: 30.0, dia: 7.0, depth: 21.0, through: true },
-                Op::Edge { end: End::Right, at: 120.0, z: 10.0, dia: 8.0, depth: 30.0 },
+                Op::Face { x: 200.0, y: 30.0, dia: 7.0, depth: 18.0, through: true },
+                Op::Face { x: 100.0, y: 70.0, dia: 8.0, depth: 11.0, through: false },
+                Op::Edge { end: End::Left, at: 120.0, z: 8.0, dia: 8.0, depth: 30.0 },
             ]
         );
-        assert_eq!(p.programs[1].ops, [Op::Face { x: 100.0, y: 70.0, dia: 8.0, depth: 11.0, through: false }]);
-        // Without holes a part lies as it is and has one program.
-        let plain = programs(&job(|_| {}));
-        assert_eq!((plain[0].flipped, plain[0].programs.len(), plain[0].programs[0].ops.len()), (false, 1, 0));
+        // The back face: X runs from the other end.
+        let back = [Op::Face { x: 440.0, y: 50.0, dia: 15.0, depth: 13.0, through: false }, Op::Face { x: 460.0, y: 50.0, dia: 5.0, depth: 12.0, through: false }];
+        assert_eq!((p.programs[1].face, &p.programs[1].ops[..]), (2, &back[..]));
+        // Nothing on the front face: one program, all of it from the back.
+        let p = &programs(&job(|p| p.holes = vec![work[0], work[3], work[4]]), false)[0];
+        assert_eq!((p.programs.len(), p.programs[0].face), (1, 2));
+        assert_eq!(p.programs[0].ops[2], Op::Edge { end: End::Right, at: 120.0, z: 10.0, dia: 8.0, depth: 30.0 });
+        // Without holes a part has one program, front face up.
+        let plain = programs(&job(|_| {}), false);
+        assert_eq!((plain[0].programs.len(), plain[0].programs[0].face, plain[0].programs[0].ops.len()), (1, 1, 0));
+    }
+
+    /// Sizes and places are counted from the blank, or from the finished part if it comes banded.
+    #[test]
+    fn edge_banding_on_and_off() {
+        let make = |clip: bool| {
+            job(|p| {
+                p.edges = vec![band(0, 0.4), Edge { clip, ..band(1, 2.0) }];
+                p.holes = vec![hole([40.0, 50.0, 18.0], [0.0, 0.0, -1.0], 5.0, 12.0), hole([0.0, 120.0, 8.0], [1.0, 0.0, 0.0], 8.0, 30.0)];
+            })
+        };
+        let run = |clip: bool, banded: bool| programs(&make(clip), banded)[0].programs[0].clone();
+        let face = |x, y| Op::Face { x, y, dia: 5.0, depth: 12.0, through: false };
+        let edge = |at, depth| Op::Edge { end: End::Left, at, z: 8.0, dia: 8.0, depth };
+        let blank = run(true, false);
+        assert_eq!((blank.size, blank.ops), ([498.0, 299.6, 18.0], vec![face(38.0, 49.6), edge(119.6, 32.0)]));
+        let done = run(true, true);
+        assert_eq!((done.size, done.ops), ([500.0, 300.0, 18.0], vec![face(40.0, 50.0), edge(120.0, 30.0)]));
+        // Banding that does not trim the panel comes on top of its size.
+        assert_eq!(run(false, false).size, [500.0, 299.6, 18.0]);
+        let over = run(false, true);
+        assert_eq!((over.size, over.ops), ([502.0, 300.0, 18.0], vec![face(42.0, 50.0), edge(120.0, 32.0)]));
+    }
+
+    /// The longer side goes along X; with a banded left side the part is turned the other way.
+    #[test]
+    fn long_side_along_x() {
+        let laid = |edges: Vec<Edge>| {
+            let j = job(|p| {
+                let q = [[0.0, 0.0], [300.0, 0.0], [300.0, 500.0], [0.0, 500.0]];
+                p.segs = (0..4).map(|i| Seg::Line { a: q[i], b: q[(i + 1) % 4] }).collect();
+                p.texture = Texture::Vertical;
+                p.edges = edges.clone();
+                p.holes = vec![hole([40.0, 60.0, 18.0], [0.0, 0.0, -1.0], 5.0, 12.0)];
+            });
+            let p = &programs(&j, true)[0];
+            let Op::Face { x, y, .. } = p.programs[0].ops[0] else { panic!("a hole") };
+            assert_eq!(p.programs[0].size, [500.0, 300.0, 18.0]);
+            ([x, y], p.edges)
+        };
+        assert_eq!(laid(vec![]), ([440.0, 40.0], [0.0; 4]));
+        assert_eq!(laid(vec![band(3, 2.0), band(0, 0.4)]), ([60.0, 260.0], [0.4, 0.0, 0.0, 2.0]));
     }
 
     /// A groove goes to the program of its face; what cannot be made is told.
     #[test]
     fn grooves_outlines_and_what_is_left_out() {
         let j = job(|p| p.grooves = vec![Groove { name: "g".into(), path: [[0.0, 20.0], [500.0, 20.0]], across: [-2.0, 2.0], z: [0.0, 8.0] }]);
-        let p = &programs(&j)[0];
-        assert!(p.programs[0].ops.is_empty());
-        assert_eq!(p.programs[1].ops, [Op::Groove { a: [500.0, 20.0], b: [0.0, 20.0], width: 4.0, depth: 8.0 }]);
-        assert!(format_notes(&cix::FORMAT, p)[0].contains("grooves") && format_notes(&mpr::FORMAT, p).is_empty());
+        let p = &programs(&j, false)[0];
+        assert_eq!((p.programs.len(), p.programs[0].face), (1, 2));
+        assert_eq!(p.programs[0].ops, [Op::Groove { a: [0.0, 20.0], b: [500.0, 20.0], width: 4.0, depth: 8.0 }]);
+        assert!(format_notes(&cix::FORMAT, p)[0].contains("grooves") && format_notes(&dxf::FORMAT, p).is_empty());
 
         // A cut corner: the outline starts in the middle of the longest side and runs counterclockwise.
         let line = |a, b| Seg::Line { a, b };
         let j = job(|p| p.segs = vec![line([0.0, 0.0], [500.0, 0.0]), line([500.0, 0.0], [500.0, 200.0]), line([500.0, 200.0], [400.0, 300.0]), line([400.0, 300.0], [0.0, 300.0]), line([0.0, 300.0], [0.0, 0.0])]);
-        let Op::Outline(pts) = &programs(&j)[0].programs[0].ops[0] else { panic!("an outline") };
+        let Op::Outline(pts) = &programs(&j, false)[0].programs[0].ops[0] else { panic!("an outline") };
         assert_eq!(pts[..3], [[250.0, 0.0], [500.0, 0.0], [500.0, 200.0]]);
         assert_eq!(pts.last(), pts.first());
 
@@ -558,7 +693,7 @@ mod tests {
             p.holes = vec![hole([50.0, 50.0, 0.0], [0.0, 0.0, 1.0], 35.0, 18.0), hole([250.0, 0.0, 9.0], [0.0, 1.0, 0.0], 5.0, 300.0)];
             p.grooves = vec![Groove { name: "g".into(), path: [[0.0, 20.0], [500.0, 20.0]], across: [-8.0, 8.0], z: [10.0, 19.0] }];
         });
-        let p = &programs(&j)[0];
+        let p = &programs(&j, false)[0];
         assert!(!p.programs.iter().flat_map(|q| &q.ops).any(|o| matches!(o, Op::Face { .. })), "the cup is not drilled through");
         assert_eq!(p.notes.len(), 2, "{:?}", p.notes);
         assert!(format_notes(&hop::FORMAT, p)[0].contains("16 mm"));
@@ -568,9 +703,21 @@ mod tests {
             p.holes = vec![hole([0.0, 100.0, 9.0], [0.6, 0.8, 0.0], 8.0, 20.0)];
             p.grooves = vec![Groove { name: "g".into(), path: [[0.0, 20.0], [500.0, 20.0]], across: [-2.0, 2.0], z: [4.0, 8.0] }];
         });
-        let p = &programs(&j)[0];
+        let p = &programs(&j, false)[0];
         assert!(p.programs[0].ops.is_empty());
         assert_eq!(p.notes.len(), 3, "{:?}", p.notes);
+    }
+
+    /// Half of a side is banded: still a rectangle, nothing to mill, and told about.
+    #[test]
+    fn a_side_with_different_banding() {
+        let j = job(|p| {
+            let q = [[0.0, 0.0], [500.0, 0.0], [500.0, 300.0], [0.0, 300.0], [0.0, 100.0]];
+            p.segs = (0..5).map(|i| Seg::Line { a: q[i], b: q[(i + 1) % 5] }).collect();
+            p.edges = vec![band(3, 2.0)];
+        });
+        let p = &programs(&j, false)[0];
+        assert_eq!((p.programs[0].size, p.programs[0].ops.len(), p.notes.len()), ([498.0, 300.0, 18.0], 0, 1), "{:?}", p.notes);
     }
 
     #[test]
@@ -578,11 +725,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dowel-cnc-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let j = job(|_| {});
-        let s = save(&j, &FORMATS, &dir).unwrap();
+        let s = save(&j, &FORMATS, false, &dir).unwrap();
         assert_eq!((s.parts, s.programs), (1, 7));
-        assert!(dir.join("MPR/1_Side_1.mpr").is_file() && dir.join("parts.csv").is_file());
-        assert!(save(&j, &[&mpr::FORMAT], &dir).is_err_and(|e| e.contains("not empty")));
-        assert!(save(&j, &[], &dir.join("new")).is_err());
+        assert!(dir.join("MPR/1_1.mpr").is_file() && dir.join("parts.csv").is_file());
+        assert!(save(&j, &[&mpr::FORMAT], false, &dir).is_err_and(|e| e.contains("not empty")));
+        assert!(save(&j, &[], false, &dir.join("new")).is_err());
 
         // Unreadable parts are told; equal names do not overwrite each other, long ones fit.
         let mut j = job(|p| p.holes = vec![hole([40.0, 50.0, 0.0], [0.0, 0.0, 1.0], 5.0, 12.0), hole([90.0, 50.0, 18.0], [0.0, 0.0, -1.0], 5.0, 12.0)]);
@@ -594,8 +741,10 @@ mod tests {
             Panel { pos: "1".into(), name: "X_A".into(), holes: Vec::new(), ..two.clone() },
             Panel { pos: "2".into(), name: "\u{416}".repeat(300), holes: Vec::new(), ..two },
         ];
-        let s = save(&j, &[&mpr::FORMAT], &dir.join("names")).unwrap();
+        let s = save(&j, &[&mpr::FORMAT], false, &dir.join("names")).unwrap();
         assert_eq!((s.programs, std::fs::read_dir(dir.join("names/MPR")).unwrap().count()), (4, 4));
+        // Different parts under one number: work on the front of one, on the back of the other.
+        assert!(["1_1", "1_2", "1 (2)_1", "2_1"].iter().all(|n| dir.join(format!("names/MPR/{n}.mpr")).is_file()));
         assert!(s.notes[0].contains("Curved") && std::fs::read_to_string(dir.join("names/parts.csv")).unwrap().contains("Curved"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
