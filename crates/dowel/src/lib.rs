@@ -7,6 +7,7 @@ pub mod drawing;
 pub mod export;
 pub mod fasteners;
 pub mod geom;
+pub mod hardware;
 pub mod job;
 pub mod library;
 pub mod i18n;

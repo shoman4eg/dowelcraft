@@ -19,7 +19,18 @@ guess.back	задн,стен
 # Hardware kinds as Bazis libraries name them.
 library.drawer	Ящик
 library.hinge	Петля
+library.handle	Ручка
 library.leg	Опора
+# FurnType stems used to recognize broad hardware categories.
+furn.handle	ручк,handle
+furn.hinge	петл,hinge,sensys set,навеска
+furn.shelf	полкодерж,менсолодерж,shelf support
+furn.runner	направля,runner,tandem
+furn.drawer	ящик,drawer
+furn.connector	стяжк,эксцентр,confirmat,minifix,соединительн
+furn.leg	опор,ножк,колесо,подпятник
+furn.lift	подъем,подъём,газлифт,подъемник,lift set
+furn.basket	корзин,basket
 # Built-in fasteners by their former Russian names (projects saved before 0.5 still open).
 fastener.Confirmat 7x50	Конфирмат 7х50
 fastener.Minifix 15 cam	Эксцентрик Minifix 15

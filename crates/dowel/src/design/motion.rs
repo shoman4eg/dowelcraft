@@ -8,6 +8,8 @@ use super::{Kind, Part};
 pub enum Motion {
     /// A door turns about a vertical axis through (`x`, `z`): `-1` — hinges on the left, `1` — on the right.
     Swing { x: f64, z: f64, side: f64 },
+    /// A door turns about a horizontal X axis through (`y`, `z`): `-1` — hinges on top, `1` — on the bottom.
+    SwingX { y: f64, z: f64, side: f64 },
     /// A drawer front and its box slide forward (+Z) by `d` mm.
     Slide { d: f64 },
 }
@@ -18,7 +20,7 @@ pub const DOOR_ANGLE: f64 = 95.0;
 const DRAWER_OUT: f64 = 0.8;
 const EPS: f64 = 0.5;
 
-/// Motion of every part; `hinges` — x of hinge models (from hardware), to tell a door's hinge side.
+/// Motion of every part; `hinges` — positions of hinge models (from hardware), to tell a door's hinge edge.
 ///
 /// Doors facing the front (thickness along Z) turn about their hinge edge: the side with hinge models, otherwise
 /// the one away from a neighbouring door leaf, otherwise the left. A drawer front takes along the parts behind it
@@ -34,21 +36,28 @@ pub fn motions(parts: &[Part], hinges: &[[f64; 3]]) -> Vec<Option<Motion>> {
                 // Hinge models at each edge of the door (a neighbour's hinges sit just past the other edge: counted apart).
                 let at_edge = |x: f64| hinges.iter().filter(|h| (h[0] - x).abs() < 40.0 && h[1] >= p.origin[1] - EPS && h[1] <= hi(p, 1) + EPS).count();
                 let (on_left, on_right) = (at_edge(x0 + 20.0), at_edge(x1 - 20.0));
-                // A neighbouring leaf in the same plane, edge to edge (a double door): hinges go on the far side.
-                let leaf = |left: bool| {
-                    parts.iter().any(|q| {
-                        q.kind == Kind::Door
-                            && (q.origin[2] - p.origin[2]).abs() < EPS
-                            && q.origin[1] < hi(p, 1)
-                            && hi(q, 1) > p.origin[1]
-                            && if left { (hi(q, 0) - x0).abs() < 10.0 } else { (q.origin[0] - x1).abs() < 10.0 }
-                    })
-                };
-                // The edge with more hinge models; otherwise the right edge only for the right leaf of a pair, else the left.
-                let left = if on_left != on_right { on_left > on_right } else { !(leaf(true) && !leaf(false)) };
-                // About the front edge: the door never goes behind its own front plane (an inset door or one flush
-                // with the sides would otherwise swing into them).
-                out[i] = Some(Motion::Swing { x: if left { x0 } else { x1 }, z: hi(p, 2), side: if left { -1.0 } else { 1.0 } });
+                let at_horizontal = |y: f64| hinges.iter().filter(|h| (h[1] - y).abs() < 40.0 && h[0] >= x0 - EPS && h[0] <= x1 + EPS).count();
+                let (on_bottom, on_top) = (at_horizontal(p.origin[1] + 20.0), at_horizontal(hi(p, 1) - 20.0));
+                if on_left == 0 && on_right == 0 && on_bottom != on_top {
+                    let bottom = on_bottom > on_top;
+                    out[i] = Some(Motion::SwingX { y: if bottom { p.origin[1] } else { hi(p, 1) }, z: hi(p, 2), side: if bottom { 1.0 } else { -1.0 } });
+                } else {
+                    // A neighbouring leaf in the same plane, edge to edge (a double door): hinges go on the far side.
+                    let leaf = |left: bool| {
+                        parts.iter().any(|q| {
+                            q.kind == Kind::Door
+                                && (q.origin[2] - p.origin[2]).abs() < EPS
+                                && q.origin[1] < hi(p, 1)
+                                && hi(q, 1) > p.origin[1]
+                                && if left { (hi(q, 0) - x0).abs() < 10.0 } else { (q.origin[0] - x1).abs() < 10.0 }
+                        })
+                    };
+                    // The edge with more hinge models; otherwise the right edge only for the right leaf of a pair, else the left.
+                    let left = if on_left != on_right { on_left > on_right } else { !(leaf(true) && !leaf(false)) };
+                    // About the front edge: the door never goes behind its own front plane (an inset door or one flush
+                    // with the sides would otherwise swing into them).
+                    out[i] = Some(Motion::Swing { x: if left { x0 } else { x1 }, z: hi(p, 2), side: if left { -1.0 } else { 1.0 } });
+                }
             }
             Kind::Drawer => {
                 let inside = |q: &Part| {
@@ -85,6 +94,11 @@ pub fn moved(m: Motion, f: f64, p: [f64; 3]) -> [f64; 3] {
             let (dx, dz) = (p[0] - x, p[2] - z);
             [x + dx * a.cos() + dz * a.sin(), p[1], z - dx * a.sin() + dz * a.cos()]
         }
+        Motion::SwingX { y, z, side } => {
+            let a = (side * DOOR_ANGLE * f).to_radians();
+            let (dy, dz) = (p[1] - y, p[2] - z);
+            [p[0], y + dy * a.cos() - dz * a.sin(), z + dy * a.sin() + dz * a.cos()]
+        }
     }
 }
 
@@ -95,6 +109,10 @@ pub fn turned(m: Motion, f: f64, n: [f64; 3]) -> [f64; 3] {
         Motion::Swing { side, .. } => {
             let a = (side * DOOR_ANGLE * f).to_radians();
             [n[0] * a.cos() + n[2] * a.sin(), n[1], -n[0] * a.sin() + n[2] * a.cos()]
+        }
+        Motion::SwingX { side, .. } => {
+            let a = (side * DOOR_ANGLE * f).to_radians();
+            [n[0], n[1] * a.cos() - n[2] * a.sin(), n[1] * a.sin() + n[2] * a.cos()]
         }
     }
 }
