@@ -422,6 +422,9 @@ pub struct Project {
     /// Custom fastener library; empty — the default library ([`crate::fasteners::library`]).
     #[serde(default)]
     pub fastener_defs: Vec<crate::fasteners::Def>,
+    /// Named handle and hinge placement schemes saved with the project.
+    #[serde(default, skip_serializing_if = "crate::hardware::PlacementSchemes::is_empty")]
+    pub placement_schemes: crate::hardware::PlacementSchemes,
     /// Guide lines: parts snap to them when dragged or resized.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guides: Vec<Guide>,
@@ -482,6 +485,7 @@ impl Project {
             objects: Vec::new(),
             fasteners: Vec::new(),
             fastener_defs: Vec::new(),
+            placement_schemes: Default::default(),
             guides: Vec::new(),
         }
     }
@@ -506,6 +510,31 @@ impl Project {
             + self.cabinets.iter().filter(|c| c.fastener.as_deref().is_some_and(is)).count()
             + self.corners.iter().filter(|c| c.fastener.as_deref().is_some_and(is)).count()
             + self.defs().iter().filter(|d| d.items.iter().any(|(item, _)| is(item))).count()
+    }
+
+    pub fn resolve_hardware_sources(&mut self, project_file: &std::path::Path) {
+        fn walk(list: &mut [Object], dir: &std::path::Path) {
+            for object in list {
+                match object {
+                    Object::Furniture(furniture) => {
+                        if furniture.source.is_empty() || std::path::Path::new(&furniture.source).is_absolute() {
+                            continue;
+                        }
+                        let candidate = dir.join(&furniture.source);
+                        if candidate.is_file() {
+                            let resolved = std::path::absolute(&candidate).unwrap_or(candidate);
+                            furniture.source = resolved.display().to_string();
+                        }
+                    }
+                    Object::Block(block) => walk(&mut block.children, dir),
+                    Object::Panel(_) => {}
+                }
+            }
+        }
+        let file = std::path::absolute(project_file).unwrap_or_else(|_| project_file.to_path_buf());
+        if let Some(dir) = file.parent() {
+            walk(&mut self.objects, dir);
+        }
     }
 
     pub fn load(json: &str) -> Result<Self, String> {

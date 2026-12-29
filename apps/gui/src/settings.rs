@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use dowel::hardware::{HandleOrientation, HingeCountRule, HorizontalAnchor, VerticalAnchor};
+pub use dowel::hardware::{HandlePlacement, HandlePreset, HingeCountRule, HingePlacement, HingePreset};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -49,18 +49,6 @@ impl AutosaveSettings {
             self.interval_minutes = Self::default().interval_minutes;
         }
     }
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct HandlePreset {
-    pub name: String,
-    pub placement: HandlePlacement,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct HingePreset {
-    pub name: String,
-    pub placement: HingePlacement,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -168,53 +156,6 @@ impl PlaceSettings {
     }
 }
 
-/// Handle placement dialog defaults: the same center/auto strategy that was used before the dialog.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(default)]
-pub struct HandlePlacement {
-    pub orientation: HandleOrientation,
-    pub horizontal: HorizontalAnchor,
-    pub horizontal_offset: f64,
-    pub vertical: VerticalAnchor,
-    pub vertical_offset: f64,
-}
-
-impl Default for HandlePlacement {
-    fn default() -> Self {
-        HandlePlacement { orientation: HandleOrientation::Auto, horizontal: HorizontalAnchor::Center, horizontal_offset: 50.0, vertical: VerticalAnchor::Center, vertical_offset: 50.0 }
-    }
-}
-
-/// Hinge placement dialog defaults: automatic count, 100 mm end offset and no 32 mm grid.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(default)]
-pub struct HingePlacement {
-    pub auto_count: bool,
-    pub count: usize,
-    pub end_offset: f64,
-    pub system32: bool,
-    pub grid_origin: f64,
-    pub count_rules: Vec<HingeCountRule>,
-}
-
-impl Default for HingePlacement {
-    fn default() -> Self {
-        HingePlacement {
-            auto_count: true,
-            count: 2,
-            end_offset: 100.0,
-            system32: false,
-            grid_origin: 0.0,
-            count_rules: vec![
-                HingeCountRule { max_span: 900.0, count: 2 },
-                HingeCountRule { max_span: 1600.0, count: 3 },
-                HingeCountRule { max_span: 2000.0, count: 4 },
-                HingeCountRule { max_span: 100000.0, count: 5 },
-            ],
-        }
-    }
-}
-
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(default)]
 pub struct GridSettings {
@@ -293,6 +234,8 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+    use dowel::hardware::{HandleOrientation, HorizontalAnchor, VerticalAnchor};
+
     use super::*;
 
     #[test]

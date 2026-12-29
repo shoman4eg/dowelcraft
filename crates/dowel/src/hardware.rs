@@ -148,6 +148,108 @@ pub enum VerticalAnchor {
     Bottom,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct HandlePlacement {
+    pub orientation: HandleOrientation,
+    pub horizontal: HorizontalAnchor,
+    pub horizontal_offset: f64,
+    pub vertical: VerticalAnchor,
+    pub vertical_offset: f64,
+}
+
+impl Default for HandlePlacement {
+    fn default() -> Self {
+        HandlePlacement { orientation: HandleOrientation::Auto, horizontal: HorizontalAnchor::Center, horizontal_offset: 50.0, vertical: VerticalAnchor::Center, vertical_offset: 50.0 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct HingePlacement {
+    pub auto_count: bool,
+    pub count: usize,
+    pub end_offset: f64,
+    pub system32: bool,
+    pub grid_origin: f64,
+    pub count_rules: Vec<HingeCountRule>,
+}
+
+impl Default for HingePlacement {
+    fn default() -> Self {
+        HingePlacement {
+            auto_count: true,
+            count: 2,
+            end_offset: 100.0,
+            system32: false,
+            grid_origin: 0.0,
+            count_rules: vec![
+                HingeCountRule { max_span: 900.0, count: 2 },
+                HingeCountRule { max_span: 1600.0, count: 3 },
+                HingeCountRule { max_span: 2000.0, count: 4 },
+                HingeCountRule { max_span: 100000.0, count: 5 },
+            ],
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct HandlePreset {
+    pub name: String,
+    pub placement: HandlePlacement,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct HingePreset {
+    pub name: String,
+    pub placement: HingePlacement,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct PlacementSchemes {
+    pub handle_presets: Vec<HandlePreset>,
+    pub hinge_presets: Vec<HingePreset>,
+}
+
+impl PlacementSchemes {
+    pub fn is_empty(&self) -> bool {
+        self.handle_presets.is_empty() && self.hinge_presets.is_empty()
+    }
+
+    pub fn save_handle(&mut self, name: &str, placement: &HandlePlacement) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        if let Some(preset) = self.handle_presets.iter_mut().find(|preset| preset.name == name) {
+            preset.placement = placement.clone();
+        } else {
+            self.handle_presets.push(HandlePreset { name: name.to_string(), placement: placement.clone() });
+        }
+    }
+
+    pub fn save_hinge(&mut self, name: &str, placement: &HingePlacement) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        if let Some(preset) = self.hinge_presets.iter_mut().find(|preset| preset.name == name) {
+            preset.placement = placement.clone();
+        } else {
+            self.hinge_presets.push(HingePreset { name: name.to_string(), placement: placement.clone() });
+        }
+    }
+
+    pub fn delete_handle(&mut self, name: &str) {
+        self.handle_presets.retain(|preset| preset.name != name);
+    }
+
+    pub fn delete_hinge(&mut self, name: &str) {
+        self.hinge_presets.retain(|preset| preset.name != name);
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct HandleAnchor {
