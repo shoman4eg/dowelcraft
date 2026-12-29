@@ -309,7 +309,7 @@ fn script_control(ui: &mut egui::Ui, c: &Value, ev: &mut Vec<ScriptEvent>) {
 struct Library {
     /// Model folders; one tree per folder. Remembered in settings.
     dirs: Vec<String>,
-    models: Vec<dowel::library::ModelSummary>,
+    models: Vec<dowel::library::ModelInfo>,
     errors: Vec<String>,
     search: String,
     view: library::View,
@@ -317,7 +317,7 @@ struct Library {
     /// Folders already scanned (otherwise scan when the tab is shown).
     scanned: bool,
     /// Background folder scan in progress: the result arrives here (the window doesn't freeze on hundreds of models).
-    pending: Option<std::sync::mpsc::Receiver<(Vec<dowel::library::ModelSummary>, Vec<String>)>>,
+    pending: Option<std::sync::mpsc::Receiver<(Vec<dowel::library::ModelInfo>, Vec<String>)>>,
 }
 
 impl Library {
@@ -330,15 +330,12 @@ impl Library {
 
     /// Rescan all folders on a background thread.
     fn scan(&mut self) {
-        if self.pending.is_some() {
-            return;
-        }
         let dirs = self.dirs.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let (mut models, mut errors) = (Vec::new(), Vec::new());
             for d in &dirs {
-                let (m, e) = dowel::library::scan_summary(std::path::Path::new(d));
+                let (m, e) = dowel::library::scan(std::path::Path::new(d));
                 if m.is_empty() && e.is_empty() {
                     errors.push(format!("no .fr3d models in “{d}”"));
                 }
