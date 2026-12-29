@@ -314,8 +314,8 @@ pub fn texture_name(t: Texture) -> &'static str {
 
 /// Text field with a draft: typed text is kept while the field has focus
 /// and returned on leaving the field or Enter, if it differs from `value`.
-pub fn text_field(ui: &mut egui::Ui, key: impl egui::AsId, value: &str) -> Option<String> {
-    let id = egui::Id::new(key);
+pub fn text_field(ui: &mut egui::Ui, key: impl std::hash::Hash + std::fmt::Debug, value: &str) -> Option<String> {
+    let id = egui::Id::unique(key);
     let mut draft = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.to_owned());
     let r = ui.add(egui::TextEdit::singleline(&mut draft).id(id.with("edit")).desired_width(ui.available_width().min(320.0)));
     if r.lost_focus() {

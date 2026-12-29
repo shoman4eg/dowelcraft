@@ -1,0 +1,15 @@
+[package]
+name = "craft-ui"
+version.workspace = true
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+description = "Panel docking and icon buttons for egui, from storytold/craft-libs"
+
+[lints]
+workspace = true
+
+[dependencies]
+egui = { version = "0.38", default-features = false }
+
+[dev-dependencies]
+egui = { version = "0.38", features = ["default_fonts"] }

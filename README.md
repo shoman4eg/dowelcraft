@@ -75,7 +75,7 @@ The macOS archive also has `Dowel Craft.app`.
 ## Features
 
 ### Design
-- **Cabinet templates:** floor cabinet, wall cabinet, L-shaped corner unit, countertop. The cabinet buttons open a “New cabinet” window: sizes, plinth (none, board, legs), doors, evenly spaced shelves, materials. Change the width later and every part is recalculated.
+- **Cabinet templates:** floor cabinet, wall cabinet, L-shaped corner unit, countertop. The cabinet buttons open a “New cabinet” window: sizes, plinth (none, board, legs), doors, evenly spaced shelves, materials, with a front view of the result beside the form. Change the width later and every part is recalculated.
 - **Cabinet options:** size, plinth (a board or adjustable legs), back panel (nailed on or in grooves: the sides, bottom and top get a groove 1 mm wider than the back panel, 8 mm deep, 16 mm from the back edge; width, depth and offset are adjustable), partitions, shelves per section, doors, drawers (front heights bottom to top, or “auto” — sharing the free height equally), carcass and front materials, edge banding.
 - **Fill an opening with the mouse:** shelf, partition, door, drawers — click inside an opening in 3D (it turns to look from the front) and the part fits between its neighbours. Offsets are adjustable. A second door cannot be placed into an occupied opening.
 - **Free panels** drawn by two corners in the front, left or top view (part corners attract the mouse): move, rotate, array copy, mirror, resize with handles. Contour: fillets, chamfers, cut-outs, grooves along an edge.
@@ -291,7 +291,8 @@ Some tests compare results with Bazis sample files kept in local `reference/` an
   - `live.rs` — the MCP link to the open window;
   - `i18n.rs` and `lang/` — the interface language: code is English, `lang/ru.tsv` holds the Russian (english<TAB>russian), `lang/bazis.tsv` the Russian names Bazis needs (formula letters, XML values). A test fails if Cyrillic gets into code.
 - `crates/script` — the BAZIS-Script runtime (Boa engine).
-- `apps/gui` — the `dowel-craft` program: the window (egui 0.36, 3D on wgpu); commands and `mcp` are handed to:
+- `crates/craft-ui` — panel docking and icon buttons, copied from craft-libs.
+- `apps/gui` — the `dowel-craft` program: the window (egui 0.38, 3D on wgpu); commands and `mcp` are handed to:
   - `apps/cli` — the command line;
   - `apps/mcp` — the MCP server.
 - `apps/console` — `dowel-craft.com` for Windows terminals.

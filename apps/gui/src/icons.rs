@@ -564,7 +564,7 @@ pub fn button(ui: &mut egui::Ui, icon: Icon, size: f32, tooltip: &str, selected:
 }
 
 fn hover_id() -> egui::Id {
-    egui::Id::new("icon_hover_tip")
+    egui::Id::unique("icon_hover_tip")
 }
 
 /// Description of the hovered icon — for the status bar (like command hints in cadcraft).
@@ -626,7 +626,7 @@ mod tests {
             let mut out = ctx.run_ui(input, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
                     let style = DockStyle::from_ui(ui);
-                    let _ = DockArea::new(egui::Id::new("dock")).show(ui, &layout, &style, |_| "Tools".to_string(), |_| Permissions::default(), |ui, _| {
+                    let _ = DockArea::new(egui::Id::unique("dock")).show(ui, &layout, &style, |_| "Tools".to_string(), |_| Permissions::default(), |ui, _| {
                         let r = super::button(ui, super::Icon::Cabinet, 36.0, "Floor cabinet", false);
                         *rect = r.rect;
                         *open = r.is_tooltip_open();

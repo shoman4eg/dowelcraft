@@ -1011,7 +1011,7 @@ impl eframe::App for App {
             (style.background, style.tab_background, style.active_background) = (t.panel, t.chrome, t.tab_active);
             (style.text, style.inactive_text, style.accent) = (t.text, t.text_dim, t.accent);
             style.border = Stroke::new(1.0, t.border);
-            let out = DockArea::new(egui::Id::new("dock")).show(ui, &layout, &style, |p| i18n::t(p.label()), permissions, |ui, pane| match pane {
+            let out = DockArea::new(egui::Id::unique("dock")).show(ui, &layout, &style, |p| i18n::t(p.label()), permissions, |ui, pane| match pane {
                 Pane::Tools => side(ui, "tools", |ui| self.tools_panel(ui)),
                 // Canvas: the view chosen in the top bar.
                 Pane::Model | Pane::Parts | Pane::Cut => match self.view {
@@ -1314,7 +1314,7 @@ impl App {
                 });
             }
             let nm = &mut self.new_material;
-            let name_id = egui::Id::new("new_material_name");
+            let name_id = egui::Id::unique("new_material_name");
             let names: Vec<&str> = project.materials.iter().map(|m| m.name.as_str()).collect();
             // While not being edited the name is the first free one in this project ("Chipboard 16", else "Chipboard 16 (2)"…):
             // the form is shared by all tabs.
@@ -1397,7 +1397,7 @@ impl App {
                 });
             }
             let (n, t, w) = &mut self.new_edge;
-            let name_id = egui::Id::new("new_edge_name");
+            let name_id = egui::Id::unique("new_edge_name");
             let names: Vec<&str> = project.edges.iter().map(|e| e.name.as_str()).collect();
             if !ui.memory(|m| m.has_focus(name_id)) {
                 let free = free_name(n, &names);
@@ -2399,19 +2399,13 @@ impl App {
         let Some(path) = self.screenshot.clone() else { return };
         self.frames += 1;
         if self.frames == self.shot_frames {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
-        }
-        let image = ctx.input(|i| {
-            i.events.iter().find_map(|e| match e {
-                egui::Event::Screenshot { image, .. } => Some(image.clone()),
-                _ => None,
-            })
-        });
-        if let Some(img) = image {
-            if let Err(e) = save_png(&path, &img) {
-                eprintln!("screenshot: {e}");
-            }
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            let window = ctx.clone();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
+                if let Err(e) = save_png(&path, &img) {
+                    eprintln!("screenshot: {e}");
+                }
+                window.send_viewport_cmd(egui::ViewportCommand::Close);
+            })));
         }
         ctx.request_repaint();
     }
@@ -2419,11 +2413,11 @@ impl App {
 
 fn save_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String> {
     let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
-    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), img.size[0] as u32, img.size[1] as u32);
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), img.width() as u32, img.height() as u32);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
     let mut w = enc.write_header().map_err(|e| e.to_string())?;
-    let data: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+    let data: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_array()).collect();
     w.write_image_data(&data).map_err(|e| e.to_string())
 }
 

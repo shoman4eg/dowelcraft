@@ -188,7 +188,7 @@ impl TextureLib {
             Target::New => crate::i18n::t("New material texture"),
             Target::Material(m) => crate::i18n::t(format!("Texture of material “{m}”")),
         };
-        egui::Window::new(title).id(egui::Id::new("texture_picker")).open(&mut open).default_size([460.0, 560.0]).show(ctx, |ui| {
+        egui::Window::new(title).id(egui::Id::unique("texture_picker")).open(&mut open).default_size([460.0, 560.0]).show(ctx, |ui| {
             egui::CollapsingHeader::new(crate::i18n::t(format!("Texture folders ({})", self.dirs.len()))).default_open(self.dirs.is_empty()).show(ui, |ui| {
                 let mut remove = None;
                 for (i, d) in self.dirs.iter().enumerate() {

@@ -111,7 +111,7 @@ impl App {
         let mut action = None;
         let mut discard_confirmed = false;
         egui::Window::new(t("Fastener schemes"))
-            .id(egui::Id::new("fastener_editor"))
+            .id(egui::Id::unique("fastener_editor"))
             .open(&mut open)
             .collapsible(false)
             .default_pos([220.0, 70.0])
@@ -210,7 +210,7 @@ const WARN: Color32 = Color32::from_rgb(240, 180, 70);
 /// Schemes of the project with a search; "New" and "Duplicate".
 fn catalogue(ui: &mut egui::Ui, catalog: &[Def], editor: &mut FastenerEditor, action: &mut Option<Action>) {
     ui.strong(t("Catalogue"));
-    ui.add(egui::TextEdit::singleline(&mut editor.search).id(egui::Id::new("fastener_search")).hint_text(t("Search schemes")).desired_width(180.0));
+    ui.add(egui::TextEdit::singleline(&mut editor.search).id(egui::Id::unique("fastener_search")).hint_text(t("Search schemes")).desired_width(180.0));
     ui.add_space(6.0);
     let query = editor.search.to_lowercase();
     for name in catalog.iter().map(Def::short_name) {
@@ -664,7 +664,7 @@ mod tests {
             }
             let mut out = ctx.run_ui(input, |ui| {
                 if focus {
-                    ui.ctx().memory_mut(|m| m.request_focus(egui::Id::new("fastener_search")));
+                    ui.ctx().memory_mut(|m| m.request_focus(egui::Id::unique("fastener_search")));
                 }
                 app.fastener_editor_window(&ui.ctx().clone());
             });

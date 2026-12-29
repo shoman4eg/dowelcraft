@@ -396,7 +396,7 @@ impl App {
         self.modify = None;
         // A cabinet is set up in the "New cabinet" window first.
         if matches!(kind, "cabinet" | "wall") {
-            self.new_cabinet = Some(NewCabinet { args, shelves: 1 });
+            self.new_cabinet = Some(NewCabinet { args, shelves: 1, preview: None });
             return;
         }
         if let Some(id) = self.exec_ret(cmd, args).and_then(|v| v.get("id").and_then(Value::as_u64)) {
@@ -419,6 +419,8 @@ impl App {
         let num = |a: &Value, k: &str| a.get(k).and_then(Value::as_f64).unwrap_or(0.0);
         let (mut open, mut create) = (true, false);
         egui::Window::new(t("New cabinet")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+            ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
             crate::editors::props(ui, "new_cabinet", |ui| {
                 for (key, label, min) in [("width", "Width", 100.0), ("height", "Height", 100.0), ("depth", "Depth", 100.0)] {
                     crate::editors::caption(ui, label);
@@ -463,8 +465,19 @@ impl App {
                     ui.end_row();
                 }
             });
-            ui.separator();
+            ui.add_space(6.0);
             create = ui.button(t("Create")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter));
+            });
+            ui.separator();
+            // The cabinet as it would be built, rebuilt only when a parameter changes.
+            let built = with_shelves(project, a.clone(), nc.shelves);
+            if nc.preview.as_ref().is_none_or(|(k, _)| *k != built) {
+                nc.preview = Some((built.clone(), preview_parts(project, built)));
+            }
+            if let Some((_, parts)) = &nc.preview {
+                draw_preview(ui, parts);
+            }
+            });
         });
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             open = false;
@@ -480,12 +493,9 @@ impl App {
 
     /// Adds the cabinet from the "New cabinet" window with `shelves` shelves spaced evenly inside it — one undo step,
     /// all or nothing — and selects it. A floor cabinet goes to the right of what is there now.
-    fn create_cabinet(&mut self, mut args: Value, shelves: u32) {
+    fn create_cabinet(&mut self, args: Value, shelves: u32) {
         let Some(s) = &self.session else { return };
-        let (space, t) = (shelf_space(&s.project, &args), thickness(&s.project, &args));
-        // Shelf heights are from the inner bottom; the gaps between them are equal.
-        let gap = (space - f64::from(shelves) * t) / f64::from(shelves + 1);
-        args["shelves"] = json!((1..=shelves).map(|i| json!({ "section": 0, "height": (gap * f64::from(i) + t * f64::from(i - 1)).round() })).collect::<Vec<_>>());
+        let mut args = with_shelves(&s.project, args, shelves);
         if args.get("position").and_then(|p| p.get(1)).and_then(Value::as_f64).unwrap_or(0.0) <= 0.0 {
             args["position"][0] = json!(self.free_x());
         }
@@ -775,6 +785,57 @@ impl App {
 pub(crate) struct NewCabinet {
     pub args: Value,
     pub shelves: u32,
+    /// The preview's parts and the `cabinet.add` arguments they were built from.
+    pub preview: Option<(Value, Vec<design::Part>)>,
+}
+
+/// `cabinet.add` arguments with `shelves` shelves spaced evenly inside (heights from the inner bottom, equal gaps).
+fn with_shelves(p: &design::Project, mut args: Value, shelves: u32) -> Value {
+    let (space, t) = (shelf_space(p, &args), thickness(p, &args));
+    let gap = (space - f64::from(shelves) * t) / f64::from(shelves + 1);
+    args["shelves"] = json!((1..=shelves).map(|i| json!({ "section": 0, "height": (gap * f64::from(i) + t * f64::from(i - 1)).round() })).collect::<Vec<_>>());
+    args
+}
+
+/// The parts of the cabinet `args` would add, built in an empty project with the same materials and edge bandings.
+fn preview_parts(p: &design::Project, mut args: Value) -> Vec<design::Part> {
+    let mut scratch = design::Project::new("preview");
+    (scratch.materials, scratch.edges) = (p.materials.clone(), p.edges.clone());
+    args["position"] = json!([0, 0, 0]);
+    let mut s = design::Session::new(scratch);
+    if s.execute("cabinet.add", &args).is_err() {
+        return Vec::new();
+    }
+    dowel::job::parts(&dowel::job::Job::from_project(s.project)).unwrap_or_default()
+}
+
+/// A front view of `parts`, fitted into a box beside the form: the back ones first, fronts see-through over them.
+fn draw_preview(ui: &mut egui::Ui, parts: &[design::Part]) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(220.0, 280.0), egui::Sense::hover());
+    let lo = |k: usize| parts.iter().map(|p| p.origin[k]).fold(f64::MAX, f64::min);
+    let hi = |k: usize| parts.iter().map(|p| p.origin[k] + p.size[k]).fold(f64::MIN, f64::max);
+    // From the floor: a cabinet on legs stands above it.
+    let (x0, x1, y0, y1) = (lo(0), hi(0), lo(1).min(0.0), hi(1));
+    if parts.is_empty() || x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let area = rect.shrink2(egui::vec2(30.0, 20.0));
+    let k = (f64::from(area.width()) / (x1 - x0)).min(f64::from(area.height()) / (y1 - y0));
+    let base = egui::pos2(area.center().x - ((x1 - x0) * k / 2.0) as f32, area.bottom());
+    let at = |x: f64, y: f64| base + egui::vec2(((x - x0) * k) as f32, -((y - y0) * k) as f32);
+    let mut order: Vec<&design::Part> = parts.iter().collect();
+    order.sort_by(|a, b| (a.origin[2] + a.size[2]).total_cmp(&(b.origin[2] + b.size[2])));
+    let painter = ui.painter_at(rect);
+    for p in order {
+        let r = egui::Rect::from_two_pos(at(p.origin[0], p.origin[1]), at(p.origin[0] + p.size[0], p.origin[1] + p.size[1]));
+        let front = matches!(p.kind, design::Kind::Door | design::Kind::Drawer);
+        let fill = if front { Color32::from_rgba_unmultiplied(0xad, 0xcb, 0xe8, 110) } else { Color32::from_rgb(0xed, 0xdc, 0xbf) };
+        painter.rect(r, 0.0, fill, egui::Stroke::new(1.0, Color32::from_rgb(0x55, 0x4a, 0x3c)), egui::StrokeKind::Inside);
+    }
+    let font = egui::FontId::proportional(12.0);
+    let dim = ui.visuals().weak_text_color();
+    painter.text(egui::pos2(base.x + ((x1 - x0) * k / 2.0) as f32, area.top() - 4.0), egui::Align2::CENTER_BOTTOM, crate::num(x1 - x0), font.clone(), dim);
+    painter.text(egui::pos2(base.x - 2.0, area.center().y), egui::Align2::RIGHT_CENTER, crate::num(y1 - y0), font, dim);
 }
 
 /// Board thickness of the cabinet being set up (its material), mm.

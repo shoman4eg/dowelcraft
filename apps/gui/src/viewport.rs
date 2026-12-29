@@ -241,7 +241,13 @@ impl Camera {
         let forward = [sy * cp, -sp, -cy * cp];
         let right = [cy, 0.0, sy];
         let up = cross(right, forward);
-        (forward, right, up)
+        // Within ~2° of looking along an axis (front, left, top at 89.9°) the view is exactly flat: the picture,
+        // picking and the flat tools' overlays (guide lines, part edges) then agree at every depth.
+        let snap = |v: [f32; 3]| (0..3).find(|&k| v[k].abs() > 0.9995).map(|k| std::array::from_fn(|i| if i == k { v[k].signum() } else { 0.0 }));
+        match (snap(right), snap(up)) {
+            (Some(r), Some(u)) => (cross(u, r), r, u),
+            _ => (forward, right, up),
+        }
     }
 
     /// "World → clip" matrix for a `w`×`h` pixel window; `depth` — half-length of the scene along the view.
@@ -1161,7 +1167,7 @@ impl Viewport {
     /// World axes pointing right and up on screen for an unrotated view ("Front", "Left", "Top").
     fn screen_axes(&self) -> Option<[usize; 2]> {
         let (_, r, u) = self.camera.basis();
-        let axis = |v: [f32; 3]| (0..3).find(|&k| v[k].abs() > 0.999);
+        let axis = |v: [f32; 3]| (0..3).find(|&k| v[k].abs() == 1.0);
         Some([axis(r)?, axis(u)?])
     }
 
@@ -1378,6 +1384,8 @@ impl Viewport {
         }
 
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+        // The rendered picture goes under everything this view draws over it (the guide tool paints before the render).
+        let picture = ui.painter().add(egui::Shape::Noop);
         // This frame's mouse movement goes in first: the size handles drawn below then move together with the part.
         if let Some(d) = &mut self.dragging
             && resp.dragged_by(egui::PointerButton::Primary)
@@ -1744,7 +1752,7 @@ impl Viewport {
             pass.draw(axes, 0..1);
         }
         rs.queue.submit([enc.finish()]);
-        ui.painter().image(target.id, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+        ui.painter().set(picture, egui::Shape::image(target.id, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE));
         if self.dragging.is_some() {
             let mv = self.drag_offset();
             let text = ["X", "Y", "Z"].iter().zip(mv).find(|(_, v)| *v != 0.0).map_or_else(|| crate::i18n::t("offset: 0"), |(a, v)| crate::i18n::t(format!("offset along {a}: {v} mm")));
@@ -1890,6 +1898,22 @@ pub fn ruler_text(a: [f64; 3], b: [f64; 3]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A view a degree off the front or top is exactly flat: a near and a far point at one height land on one screen
+    /// row, so a guide line caught on an edge sits on it whatever the edge's depth.
+    #[test]
+    fn nearly_flat_view_is_exactly_flat() {
+        for (yaw, pitch) in [(1.0, 0.0), (0.0, -1.0), (0.0, 89.9), (90.5, 0.3)] {
+            let v = Viewport::with_view(yaw, pitch, "View");
+            let axes = v.screen_axes().expect("a flat view");
+            let depth = 3 - axes[0] - axes[1];
+            let mut far = [100.0, 1400.0, 700.0];
+            let near = v.to_screen(far);
+            far[depth] += 2000.0;
+            assert_eq!(near, v.to_screen(far), "view {yaw},{pitch}");
+        }
+        assert!(!Viewport::with_view(3.0, 0.0, "View").flat());
+    }
 
     /// In the front, left and top views a guide line is drawn where a click on it reads back its own position;
     /// a turned 3D view has none.
