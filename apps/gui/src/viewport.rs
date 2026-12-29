@@ -1802,7 +1802,9 @@ impl Viewport {
         let (f, _, _) = cam.basis();
         let alpha = if self.mode == Mode::XRay { 0.22 } else { 1.0 };
         let mut u: Vec<u8> = vp.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
-        for v in [-f[0], -f[1], -f[2], 0.0, alpha, 0.0005, 0.0, 0.0] {
+        // Edge lines are drawn a little in front of their faces, about a pixel: more, and those under a thin rim show through.
+        let ahead = ((0.3 + 1.5 * cam.mm_per_px) * 0.5 / depth).min(0.0005);
+        for v in [-f[0], -f[1], -f[2], 0.0, alpha, ahead, 0.0, 0.0] {
             u.extend_from_slice(&f32::to_le_bytes(v));
         }
 

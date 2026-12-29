@@ -24,6 +24,9 @@ pub struct Cut {
     /// Along its first size.
     pub along: [f64; 3],
     pub size: [f64; 2],
+    /// Of the rounded corners.
+    #[serde(default)]
+    pub radius: f64,
     /// A circle as wide as the first size.
     #[serde(default)]
     pub round: bool,
@@ -45,7 +48,24 @@ impl Cut {
             [c[0] + u[0] * x - u[1] * y, c[1] + u[1] * x + u[0] * y]
         };
         let p = [corner(-1.0, -1.0), corner(-1.0, 1.0), corner(1.0, 1.0), corner(1.0, -1.0)];
-        (0..4).map(|i| Seg::Line { a: p[i], b: p[(i + 1) % 4] }).collect()
+        let r = self.radius.clamp(0.0, self.size[0].min(self.size[1]) / 2.0 - 0.01);
+        if r < 0.01 {
+            return (0..4).map(|i| Seg::Line { a: p[i], b: p[(i + 1) % 4] }).collect();
+        }
+        // `r` from a corner towards another one.
+        let step = |a: [f64; 2], b: [f64; 2]| {
+            let l = (b[0] - a[0]).hypot(b[1] - a[1]);
+            [(b[0] - a[0]) / l * r, (b[1] - a[1]) / l * r]
+        };
+        let sides = |i: usize| {
+            let (a, b, next) = (p[i], p[(i + 1) % 4], p[(i + 2) % 4]);
+            let (back, on) = (step(b, a), step(b, next));
+            let from = step(a, b);
+            let end = [b[0] + back[0], b[1] + back[1]];
+            let line = Seg::Line { a: [a[0] + from[0], a[1] + from[1]], b: end };
+            [line, Seg::Arc { a: end, b: [b[0] + on[0], b[1] + on[1]], c: [end[0] + on[0], end[1] + on[1]], ccw: false }]
+        };
+        (0..4).flat_map(sides).collect()
     }
 }
 
@@ -134,6 +154,11 @@ fn find(f: &Furniture, at: &Frame, mesh: &[Tri], parts: &[Part]) -> Result<Cut, 
     let (c, w, h) = ([(x0 + x1) / 2.0, (y0 + y1) / 2.0], x1 - x0, y1 - y0);
     let far = body.iter().map(|p| (p[0] - c[0]).hypot(p[1] - c[1])).fold(0.0, f64::max);
     let round = (w - h).abs() < 0.5 && far < w / 2.0 * 1.03;
+    // A rounded corner stands short of the sharp one by (2 − √2) radii in x + y.
+    let reach = body.iter().map(|p| (p[0] - c[0]).abs() + (p[1] - c[1]).abs()).fold(0.0, f64::max);
+    let corner = ((w + h) / 2.0 - reach) / (2.0 - std::f64::consts::SQRT_2);
+    // Down to whole mm (0.1 is noise of the model): a smaller radius never presses on the body.
+    let radius = if round || corner < 0.5 { 0.0 } else { (corner + GAP + 0.1).floor() };
     // Whole mm; what is left over a round number is noise of the model.
     let size = [w, h].map(|v| (v + 2.0 * GAP - 0.05).ceil());
     let mut middle = [0.0; 3];
@@ -142,15 +167,16 @@ fn find(f: &Furniture, at: &Frame, mesh: &[Tri], parts: &[Part]) -> Result<Cut, 
     let face = frame.apply([on[0], on[1], if from_zero { 0.0 } else { t }]);
     let dir = axes.map(|a| dot(a, frame.z) * if from_zero { 1.0 } else { -1.0 });
     let along = std::array::from_fn(|k| if k == u { 1.0 } else { 0.0 });
-    Ok(Cut { at: at.local(face), dir, along, size, round })
+    Ok(Cut { at: at.local(face), dir, along, size, radius, round })
 }
 
-/// `furniture.cut {id, size?, round?, remove?}`.
+/// `furniture.cut {id, size?, radius?, round?, remove?}`.
 pub(super) fn command(pr: &mut Project, p: &Value) -> Result<Value, String> {
     #[derive(Deserialize)]
     struct Args {
         id: u32,
         size: Option<[f64; 2]>,
+        radius: Option<f64>,
         round: Option<bool>,
         #[serde(default)]
         remove: bool,
@@ -172,6 +198,12 @@ pub(super) fn command(pr: &mut Project, p: &Value) -> Result<Value, String> {
             }
             c.size = size;
         }
+        if let Some(r) = a.radius {
+            if !(r.is_finite() && (r == 0.0 || (r > 0.0 && r < c.size[0].min(c.size[1]) / 2.0))) {
+                return Err(format!("corner radius {r} must be less than half the cut-out"));
+            }
+            c.radius = r;
+        }
         c.round = a.round.unwrap_or(c.round);
         cut = Some(c);
     }
@@ -181,7 +213,7 @@ pub(super) fn command(pr: &mut Project, p: &Value) -> Result<Value, String> {
     if uncut(pr).contains(&a.id) {
         return Err("the cut-out does not fit: it goes over the edge of the panel, meets another cut-out, or the opening is there already".into());
     }
-    Ok(json!({ "size": c.size, "round": c.round }))
+    Ok(json!({ "size": c.size, "radius": c.radius, "round": c.round }))
 }
 
 /// Hardware whose opening is not cut where it stands now.
@@ -233,7 +265,7 @@ mod tests {
         let (mut s, mesh) = kitchen();
         let (f, at) = furniture(&s.project).remove(0);
         let cut = find(&f, &at, &mesh, &build(&s.project).unwrap()).unwrap();
-        assert_eq!((cut.size, cut.round), ([238.0, 112.0], false), "the body and 1 mm around, not the rim or the clamp");
+        assert_eq!((cut.size, cut.radius, cut.round), ([238.0, 112.0], 0.0, false), "the body and 1 mm around, not the rim or the clamp");
         assert_eq!(build(&s.project).unwrap()[0].panel.holes.len(), 1);
         let Some(Object::Furniture(own)) = find_mut(&mut s.project.objects, 50) else { panic!() };
         own.cut = Some(cut);
@@ -259,6 +291,32 @@ mod tests {
         s.execute("undo", &json!({})).unwrap();
         s.execute("object.remove", &json!({ "ids": [50] })).unwrap();
         assert_eq!(opening(&s), None);
+    }
+
+    /// The corners are rounded like the body's: a sharp one would look out from under the rim.
+    #[test]
+    fn corners_are_rounded_like_the_body() {
+        let (mut s, _) = kitchen();
+        let (f, at) = furniture(&s.project).remove(0);
+        let mesh: Vec<Tri> = (0..64)
+            .map(|k| {
+                let a = std::f32::consts::TAU * (k as f32 + 0.5) / 64.0;
+                let p = [a.cos() * 12.0 + 106.0 * a.cos().signum(), a.sin() * 12.0 + 43.0 * a.sin().signum()];
+                [[p[0], p[1], 0.0], [p[0], p[1], -60.0], [0.0, 0.0, -60.0]]
+            })
+            .collect();
+        let cut = find(&f, &at, &mesh, &build(&s.project).unwrap()).unwrap();
+        assert_eq!((cut.size, cut.radius), ([238.0, 112.0], 13.0));
+        let Some(Object::Furniture(own)) = find_mut(&mut s.project.objects, 50) else { panic!() };
+        own.cut = Some(cut);
+        assert_eq!(opening(&s), Some(([281.0, 244.0], [238.0, 112.0])));
+        let segs = build(&s.project).unwrap()[0].panel.segs.clone();
+        assert_eq!(segs[4..].iter().filter(|s| matches!(s, Seg::Arc { .. })).count(), 4);
+        let area = 238.0 * 112.0 - (4.0 - std::f64::consts::PI) * 169.0;
+        assert!((contour::enclosed(&segs[4..]) - area).abs() < 3.0, "round outwards, not inwards");
+        s.execute("furniture.cut", &json!({ "id": 50, "radius": 0 })).unwrap();
+        assert_eq!(build(&s.project).unwrap()[0].panel.segs.len(), 8);
+        assert!(s.execute("furniture.cut", &json!({ "id": 50, "radius": 60 })).is_err());
     }
 
     #[test]

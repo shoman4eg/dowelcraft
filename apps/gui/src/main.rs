@@ -2090,6 +2090,15 @@ impl App {
                         if done && size != cut.size {
                             cmds.push(("furniture.cut", json!({ "id": id, "size": size })));
                         }
+                        if !cut.round {
+                            let mut radius = cut.radius;
+                            let most = (cut.size[0].min(cut.size[1]) / 2.0 - 0.1).max(0.0);
+                            let r = expr::add(ui, &mut radius, |d| d.range(0.0..=most).speed(0.5).prefix("R "));
+                            if (r.drag_stopped() || r.changed() && !r.dragged()) && radius != cut.radius {
+                                cmds.push(("furniture.cut", json!({ "id": id, "radius": radius })));
+                            }
+                            r.on_hover_text(i18n::t("Corner radius"));
+                        }
                         if ui.button("×").on_hover_text(i18n::t("Remove the cut-out")).clicked() {
                             cmds.push(("furniture.cut", json!({ "id": id, "remove": true })));
                         }

@@ -310,6 +310,11 @@ fn inside(p: [f64; 2], poly: &[[f64; 2]]) -> bool {
     c
 }
 
+#[cfg(test)]
+pub(crate) fn enclosed(ring: &[Seg]) -> f64 {
+    rings(ring).unwrap().iter().map(|r| area(r).abs()).sum()
+}
+
 /// Whether a point is inside a single closed contour.
 pub fn holds(ring: &[Seg], p: [f64; 2]) -> bool {
     rings(ring).is_ok_and(|r| r.iter().any(|r| inside(p, r)))
