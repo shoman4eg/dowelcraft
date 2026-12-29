@@ -471,6 +471,8 @@ enum MenuAct {
     Delete,
     Block,
     Explode,
+    /// Turn the grain of the selected panels by 90°.
+    TurnTexture,
     Deselect,
     /// Select every part of the same material as the clicked one.
     SameMaterial,
@@ -773,6 +775,10 @@ impl App {
             eprintln!("[command] {cmd}: no own project (a Bazis file is open read-only)");
             return None;
         };
+        // A guide line placed or shown now must be seen.
+        if matches!(cmd, "guide.add" | "guide.show_all") || cmd == "guide.set" && p["hidden"] == json!(false) {
+            self.settings.hide_guides = false;
+        }
         let before = autosave::is_bulk_operation(cmd, &p).then(|| s.project.clone());
         match s.execute(cmd, &p) {
             Ok(r) => {
@@ -1098,7 +1104,8 @@ impl eframe::App for App {
         }
         // Grid settings go to all model views.
         let g = self.settings.grid;
-        let guides = self.session.as_ref().map(|s| s.project.guides.clone()).unwrap_or_default();
+        // Hidden ones are not there for the views: nothing snaps to them.
+        let guides = self.session.as_ref().filter(|_| !self.settings.hide_guides).map(|s| s.project.guides.clone()).unwrap_or_default();
         let fill = self.fill.as_ref().map(|t| viewport::FillGhost {
             plane: t.plane,
             thickness: self.session.as_ref().and_then(|s| s.project.material(&t.material).ok()).map_or(16.0, |m| m.thickness),
@@ -1118,12 +1125,17 @@ impl eframe::App for App {
         if count != std::mem::replace(&mut self.dim_count, count) || !self.selection.is_empty() || self.furniture_sel.is_some() {
             self.dim_sel = None;
         }
+        // What the mouse or a position field moves: the objects, not only the boards that were clicked.
+        let shift = editors::shown_shift(&ctx);
+        let moving = shift.map_or_else(|| self.delete_targets(), |(id, _)| vec![id]);
         for v in std::iter::once(&mut self.viewport).chain(self.views.iter_mut()) {
             v.grid = viewport::Grid { on: g.on, step: g.step, major: g.major };
             v.ruler = self.ruler.clone();
             v.dim_tool = self.dim_tool.clone();
             v.dimensions = dimensions.clone();
             v.dim_sel = self.dim_sel;
+            v.shift = shift.map_or([0.0; 3], |s| s.1);
+            v.moving = moving.clone();
             v.guides = guides.clone();
             v.guiding = self.guiding.is_some();
             v.placing = self.guide_place.clone();
@@ -1234,6 +1246,7 @@ impl App {
             "ruler" => self.toggle_ruler(),
             "guide" => self.toggle_guides(),
             "dimension" => self.toggle_dimension(),
+            "texture" => self.menu_apply(MenuAct::TurnTexture),
             "open" => self.open.0 = !self.open.0,
             "undo" if undo => self.exec("undo", json!({})),
             "redo" if redo => self.exec("redo", json!({})),
@@ -1359,6 +1372,14 @@ impl App {
                             let r = crate::expr::add(ui, &mut tile[k], |d| d.range(10.0..=5000.0));
                             if done(&r) && Some(tile) != m.texture_size {
                                 cmds.push(("material.set", json!({ "name": m.name, "texture_size": tile })));
+                            }
+                            ui.end_row();
+                        }
+                        if m.texture.is_some() {
+                            editors::caption(ui, "Picture");
+                            let mut turned = m.texture_turned;
+                            if ui.checkbox(&mut turned, i18n::t("turned by 90°")).on_hover_text(i18n::t("For a picture whose grain runs from left to right")).changed() {
+                                cmds.push(("material.set", json!({ "name": m.name, "texture_turned": turned })));
                             }
                             ui.end_row();
                         }
@@ -1585,20 +1606,37 @@ impl App {
         self.selection.iter().filter_map(|s| s.find(parts)).collect()
     }
 
-    /// How "Place" puts a model of this type (`FurnType`) on the selected parts; `None` — just into the project. A model
-    /// without a known type is taken for what the selection suits.
-    fn place_hosts(&self, kind: &str) -> Result<Option<(place::PlaceKind, Value)>, &'static str> {
+    /// How "Place" puts a model of this type (`FurnType`) on the selected parts; `None` — like any other hardware. A model
+    /// without a type is judged by its name.
+    fn place_hosts(&self, kind: &str, name: &str) -> Result<Option<(place::PlaceKind, Value)>, &'static str> {
         use place::PlaceKind::{Handle, Hinge};
         let hinge = self.hinge_selection().map(|(door, body)| (Hinge, json!({ "door": door, "body": body })));
         let handle = self.front_selection().map(|front| (Handle, json!({ "front": front })));
-        match dowel::hardware::category(kind) {
+        match dowel::hardware::category_of(kind, name) {
             Some("hinge") if hinge.is_none() && handle.is_some() => Err("For a hinge select the door and, with Ctrl, the side panel (top, bottom) it hangs on"),
             Some("handle") if handle.is_none() && hinge.is_some() => Err("For a handle select one front only"),
             Some("hinge") => Ok(hinge),
             Some("handle") => Ok(handle),
-            Some(_) => Ok(None),
-            None => Ok(hinge.or(handle)),
+            _ => Ok(None),
         }
+    }
+
+    /// "Place" for hardware without rules of its own (a lock, a socket): on the selected part, else into the project.
+    fn place_plain(&mut self, path: &std::path::Path, right: f64) {
+        let on = match (&self.selection[..], &self.parts) {
+            ([one], Ok(parts)) => one.find(parts).map(|i| {
+                let p = &parts[i];
+                let nth = parts[..i].iter().filter(|q| q.owner == p.owner && q.id == p.id).count();
+                json!({ "owner": p.owner, "id": p.id, "nth": nth })
+            }),
+            _ => None,
+        };
+        let placed = on.is_some();
+        let Some(r) = self.exec_ret("furniture.add", json!({ "path": path, "position": [right, 0, 0], "on": on })) else { return };
+        // Selected at once: it can be dragged to its place.
+        self.selection.clear();
+        self.furniture_sel = r["id"].as_u64().map(|id| id as u32);
+        self.status = i18n::t(if placed { "Placed on the selected part: drag it to its place or type the numbers in “Properties”" } else { "Placed beside the model. To put it on a part, select one part first" });
     }
 
     /// A door and a carcass panel selected together: hinges go between them.
@@ -1692,7 +1730,7 @@ impl App {
         }
     }
 
-    /// Objects that Delete removes: selected parts or the selected furniture.
+    /// Objects that Delete removes and the mouse drags: selected parts or the selected furniture.
     fn delete_targets(&self) -> Vec<u32> {
         let ids = self.targets();
         if ids.is_empty() { self.furniture_sel.into_iter().collect() } else { ids }
@@ -1717,6 +1755,9 @@ impl App {
         let explodable = ids.iter().any(|&id| self.explode_cmd(id).is_some());
         if ui.add_enabled(editable && explodable, egui::Button::new(crate::i18n::t("Explode"))).on_hover_text(crate::i18n::t("Block — contents to the project root; cabinet, corner unit, countertop — into separate panels")).clicked() {
             act = Some(MenuAct::Explode);
+        }
+        if ui.add_enabled(editable && !ids.is_empty(), egui::Button::new(crate::i18n::t("Turn the texture by 90°")).shortcut_text(self.settings.key_label("texture"))).clicked() {
+            act = Some(MenuAct::TurnTexture);
         }
         ui.menu_button(crate::i18n::t("Guide line at the edge"), |ui| {
             for (axis, high, label) in [(0, false, "Left edge"), (0, true, "Right edge"), (1, false, "Bottom edge"), (1, true, "Top edge"), (2, false, "Back edge"), (2, true, "Front edge")] {
@@ -1763,6 +1804,12 @@ impl App {
                     }
                 }
                 self.selection.clear();
+            }
+            MenuAct::TurnTexture => {
+                let ids = self.targets();
+                if !ids.is_empty() && self.exec_ret("panel.turn_texture", json!({ "ids": ids })).is_some() {
+                    self.status = i18n::t("The texture is turned; cutting follows the new direction");
+                }
             }
             MenuAct::Deselect => {
                 self.selection.clear();
@@ -1972,10 +2019,10 @@ impl App {
         let roots: Vec<PathBuf> = self.library.dirs.iter().map(PathBuf::from).collect();
         let place = library::show(ui, &roots, &self.library.models, &mut self.library.view, editable, &self.library.search, self.library.generation);
         if let Some(p) = place {
-            let kind = self.library.models.iter().find(|m| m.path == p).map(|m| m.kind.clone()).unwrap_or_default();
-            match self.place_hosts(&kind) {
+            let (kind, name) = self.library.models.iter().find(|m| m.path == p).map(|m| (m.kind.clone(), m.name.clone())).unwrap_or_default();
+            match self.place_hosts(&kind, &name) {
                 Ok(Some((kind, hosts))) => self.open_place_dialog(p, kind, hosts),
-                Ok(None) => self.exec("furniture.add", json!({ "path": p, "position": [right, 0, 0] })),
+                Ok(None) => self.place_plain(&p, right),
                 Err(e) => self.error = Some(e.into()),
             }
         }
@@ -2005,7 +2052,7 @@ impl App {
             editors::value_box(ui, format!("{} (missed panels: {lost})", f.holes.len()));
             ui.end_row();
             editors::caption(ui, "Origin X, Y, Z");
-            if let Some(o) = editors::position_editor(ui, fr.origin) {
+            if let Some(o) = editors::position_editor(ui, id, fr.origin) {
                 let d: [f64; 3] = std::array::from_fn(|k| o[k] - fr.origin[k]);
                 cmds.push(("object.move", json!({ "ids": [id], "d": d })));
             }
@@ -2146,6 +2193,11 @@ impl App {
             ui.heading(crate::i18n::t("Panel"));
             let vars = vec![(["L", bazis("alias.L")], p.size.0, "length"), (["W", bazis("alias.W")], p.size.1, "width"), (["T", bazis("alias.T")], p.thickness, "thickness")];
             expr::with_vars(vars, || editors::panel_editor(ui, &project, fp, (p.size.0, p.size.1, p.thickness), &mut cmds));
+            // Its position is in its block, which may be turned.
+            if let Some(world) = p.frame {
+                let home = fp.frame.origin;
+                editors::turn_shift(ui.ctx(), |d| world.dir(fp.frame.local(std::array::from_fn(|k| home[k] + d[k]))));
+            }
             ui.separator();
             ui.heading(crate::i18n::t("Edge facing"));
             let names: Vec<String> = project.edges.iter().map(|e| e.name.clone()).collect();
@@ -2315,6 +2367,7 @@ impl App {
 
     fn iso_view(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
         ui.add_space(4.0);
+        let mut toggled = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             ui.add_space(8.0);
@@ -2325,7 +2378,20 @@ impl App {
             }
             self.doors_toggle(ui);
             self.open_toggle(ui);
+            if self.session.is_some() {
+                ui.separator();
+                let st = &mut self.settings;
+                for (icon, tip, hidden) in [(icons::Icon::Dimension, "Dimensions: show or hide", &mut st.hide_dimensions), (icons::Icon::Guides, "Guide lines: show or hide", &mut st.hide_guides)] {
+                    if icons::button(ui, icon, 26.0, tip, !*hidden).clicked() {
+                        *hidden = !*hidden;
+                        toggled = true;
+                    }
+                }
+            }
         });
+        if toggled {
+            self.settings.save();
+        }
         // Shared mode, furniture boxes and "Show all" for all views.
         let list = self.session.as_ref().map(|s| design::furniture(&s.project)).unwrap_or_default();
         let boxes: Vec<viewport::FurnView> = list
@@ -2337,10 +2403,10 @@ impl App {
             .collect();
         let refit = self.viewport.needs_fit();
         // Material textures: full name "Name\rArticle" → image and tile.
-        let textures: Vec<(String, String, [f64; 2])> = self.session.as_ref().map(|s| {
+        let textures: Vec<(String, String, [f64; 2], bool)> = self.session.as_ref().map(|s| {
             s.project.materials.iter().filter_map(|m| {
                 let full = if m.article.is_empty() { m.name.clone() } else { format!("{}\r{}", m.name, m.article) };
-                Some((full, m.texture.clone()?, m.texture_size.unwrap_or([1000.0, 1000.0])))
+                Some((full, m.texture.clone()?, m.texture_size.unwrap_or([1000.0, 1000.0]), m.texture_turned))
             }).collect()
         }).unwrap_or_default();
         self.viewport.textures = textures.clone();
@@ -2441,7 +2507,7 @@ impl App {
                     }
                 }
                 viewport::Click::Move(d) => {
-                    let ids = self.targets();
+                    let ids = self.delete_targets();
                     if !ids.is_empty() {
                         self.exec("object.move", json!({ "ids": ids, "d": d }));
                     }
@@ -2608,15 +2674,18 @@ mod tests {
         let mut app = App { session: Some(Session::new(Project::new("Place"))), ..App::default() };
         app.exec("material.add", json!({ "name": "Board", "thickness": 16 }));
         app.exec("cabinet.add", json!({ "width": 600, "height": 720, "depth": 500, "material": "Board", "doors": 1 }));
-        let kind = |app: &App, k: &str| app.place_hosts(k).map(|h| h.map(|(kind, _)| kind == place::PlaceKind::Hinge));
+        let kind = |app: &App, k: &str| app.place_hosts(k, "model").map(|h| h.map(|(kind, _)| kind == place::PlaceKind::Hinge));
         assert_eq!(kind(&app, "Hinge"), Ok(None), "nothing selected: just into the project");
         let (side, door) = (Sel { owner: 1, id: 0, nth: 0 }, Sel { owner: 1, id: 0, nth: 4 });
         app.selection = vec![door];
         assert!(kind(&app, "Hinge").is_err(), "the side panel is missing");
-        assert_eq!((kind(&app, "Handle"), kind(&app, ""), kind(&app, "Basket")), (Ok(Some(false)), Ok(Some(false)), Ok(None)));
+        assert_eq!((kind(&app, "Handle"), kind(&app, ""), kind(&app, "Basket")), (Ok(Some(false)), Ok(None), Ok(None)));
+        // Without a type the name tells: a lock is not a handle.
+        let named = |n: &str| app.place_hosts("", n).map(|h| h.is_some());
+        assert_eq!((named("Handle 128"), named("Lock with a handle")), (Ok(true), Ok(false)));
         app.selection = vec![door, side];
         assert!(kind(&app, "Handle").is_err());
-        assert_eq!((kind(&app, "Hinge"), kind(&app, "")), (Ok(Some(true)), Ok(Some(true))));
+        assert_eq!((kind(&app, "Hinge"), kind(&app, "")), (Ok(Some(true)), Ok(None)));
     }
 
     #[test]

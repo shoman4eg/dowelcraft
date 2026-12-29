@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::Part;
+use super::{Kind, Part};
 use crate::contour::{self, Seg};
 
 /// A point this close to a part's corner is that corner, mm (3D points come with rounding).
@@ -147,4 +147,187 @@ pub fn follow(list: &mut Vec<Dimension>, before: &[Part], after: &[Part]) {
         (d.a, d.b) = (a, b);
         true
     });
+}
+
+type Range = ([f64; 3], [f64; 3]);
+
+/// Bounding box of parts.
+fn bounds(parts: &[Part], set: &[usize]) -> Range {
+    let grow = |(lo, hi): Range, &i: &usize| {
+        let p = &parts[i];
+        (std::array::from_fn(|k| lo[k].min(p.origin[k])), std::array::from_fn(|k| hi[k].max(p.origin[k] + p.size[k])))
+    };
+    set.iter().fold(([f64::MAX; 3], [f64::MIN; 3]), grow)
+}
+
+/// A cabinet, countertop or a separate front with what belongs to it.
+struct Unit {
+    /// Objects it is made of: itself, its doors and drawers.
+    owners: Vec<u32>,
+    /// Its boards without the back panel, doors and drawers.
+    body: Vec<usize>,
+    fronts: Vec<usize>,
+    lo: [f64; 3],
+    hi: [f64; 3],
+}
+
+/// Doors, drawers and boards put into a cabinet are objects of their own: each goes to the cabinet it stands in. Loose boards
+/// that touch make up one unit.
+fn units(parts: &[Part]) -> Vec<Unit> {
+    let mut all: Vec<Unit> = Vec::new();
+    for (i, p) in parts.iter().enumerate() {
+        let u = match all.iter_mut().find(|u| u.owners[0] == p.owner) {
+            Some(u) => u,
+            None => {
+                all.push(Unit { owners: vec![p.owner], body: Vec::new(), fronts: Vec::new(), lo: [0.0; 3], hi: [0.0; 3] });
+                all.last_mut().expect("just added")
+            }
+        };
+        match p.kind {
+            Kind::Body => u.body.push(i),
+            Kind::Door | Kind::Drawer => u.fronts.push(i),
+            Kind::Back => {}
+        }
+    }
+    let size = |u: &mut Unit| (u.lo, u.hi) = bounds(parts, if u.body.is_empty() { &u.fronts } else { &u.body });
+    all.retain_mut(|u| {
+        size(u);
+        !u.body.is_empty() || !u.fronts.is_empty()
+    });
+    // Boards of a cabinet drawn panel by panel.
+    let loose = |u: &Unit| u.fronts.is_empty() && u.body.iter().all(|&i| parts[i].id != 0 && parts[i].id == parts[i].owner);
+    let touch = |a: &Unit, b: &Unit| (0..3).all(|k| a.lo[k] < b.hi[k] + 1.0 && b.lo[k] < a.hi[k] + 1.0);
+    // Stands in the opening or before it: within the width and height, a front's overlap aside.
+    let within = |a: &Unit, b: &Unit| (0..3).all(|k| a.lo[k] > b.lo[k] - 30.0 && (a.hi[k] < b.hi[k] + 30.0 || a.body.is_empty() && a.lo[k].max(b.hi[k]) - b.hi[k] < 30.0 && a.hi[k] - a.lo[k] < 60.0));
+    let mut merge = |take: &dyn Fn(&Unit, &Unit) -> bool| {
+        while let Some((i, j)) = (0..all.len()).flat_map(|i| (0..all.len()).map(move |j| (i, j))).find(|&(i, j)| i != j && take(&all[i], &all[j])) {
+            let inner = all.remove(i);
+            let u = &mut all[if i < j { j - 1 } else { j }];
+            // The boxes of drawers are not the cabinet's boards.
+            if inner.fronts.is_empty() {
+                u.body.extend(inner.body);
+                size(u);
+            }
+            u.owners.extend(inner.owners);
+            u.fronts.extend(inner.fronts);
+        }
+    };
+    let cabinet = |u: &Unit| u.body.len() > 1;
+    merge(&|a, b| loose(a) && cabinet(b) && !loose(b) && within(a, b));
+    merge(&|a, b| loose(a) && loose(b) && touch(a, b));
+    // Drawer boxes are smaller than the cabinet they run in.
+    let volume = |u: &Unit| (0..3).map(|k| u.hi[k] - u.lo[k]).product::<f64>();
+    merge(&|a, b| !a.fronts.is_empty() && cabinet(b) && (a.body.is_empty() || volume(a) < volume(b)) && within(a, b));
+    all
+}
+
+/// Distance between a unit and its dimensions, mm.
+const GAP: f64 = 80.0;
+
+/// Usual dimensions of the objects `ids` (all of them if none is named): width, height and depth, the sections, the height of
+/// the fronts. What is in `have` already is not repeated.
+pub fn usual(parts: &[Part], ids: &[u32], have: &[Dimension]) -> Vec<Dimension> {
+    let units = units(parts);
+    let owners: Vec<u32> = parts.iter().filter(|p| ids.contains(&p.id) || ids.contains(&p.owner)).map(|p| p.owner).collect();
+    // Boards along the axes only: the box of a slanted unit is not its size. A single loose board is measured when asked for.
+    let straight = |p: &Part| p.panel.frame.is_some_and(|f| [f.x, f.y].iter().all(|v| v.iter().any(|c| c.abs() > 0.9999)));
+    let usual = |u: &&Unit| {
+        let named = u.owners.iter().any(|o| owners.contains(o));
+        let set = if u.body.is_empty() { &u.fronts } else { &u.body };
+        let loose = set.len() == 1 && u.fronts.is_empty() && parts[set[0]].id != 0;
+        (named || ids.is_empty() && !loose) && set.iter().chain(&u.fronts).all(|&i| straight(&parts[i]))
+    };
+    let chosen: Vec<&Unit> = units.iter().filter(usual).collect();
+    let mut out: Vec<Dimension> = Vec::new();
+    // Along `axis` from `from` to `to`, the line passing through `line`.
+    let mut add = |a: &[usize], from: f64, b: &[usize], to: f64, axis: usize, line: [f64; 3]| {
+        let end = |set: &[usize], at: f64| {
+            let away = |c: &[f64; 3]| (0..3).filter(|&k| k != axis).map(|k| (c[k] - line[k]).powi(2)).sum::<f64>();
+            let all = set.iter().flat_map(|&i| corners(&parts[i]).into_iter().map(move |c| (i, c)));
+            all.filter(|(_, c)| (c[axis] - at).abs() < 0.5).min_by(|p, q| away(&p.1).total_cmp(&away(&q.1)))
+        };
+        let (Some((i, p)), Some((j, q))) = (end(a, from), end(b, to)) else { return };
+        let (Some(a), Some(b)) = (Anchor::new(parts, i, p), Anchor::new(parts, j, q)) else { return };
+        let offset = std::array::from_fn(|k| if k == axis { 0.0 } else { ((line[k] - p[k]) * 10.0).round() / 10.0 + 0.0 });
+        let known = |d: &Dimension| d.axis == Some(axis) && (d.a == a && d.b == b || d.a == b && d.b == a);
+        if !have.iter().chain(&out).any(known) {
+            out.push(Dimension { a, b, axis: Some(axis), offset });
+        }
+    };
+    let close = |a: f64, b: f64| (a - b).abs() < 5.0;
+    // Along which axis the unit is deep: its fronts look that way, along Z without them.
+    let deep_axis = |u: &Unit| if !u.fronts.is_empty() && u.fronts.iter().all(|&i| parts[i].size[0] < parts[i].size[2]) { 0 } else { 2 };
+    // Its sides and partitions from left to right: upright boards standing on the bottom. The sides of drawers hang over it.
+    let boards = |u: &Unit| {
+        let w = 2 - deep_axis(u);
+        let bottom = |y: f64| close(y, u.lo[1]) || u.body.iter().any(|&i| parts[i].size[1] < 60.0 && parts[i].size[w] > u.hi[w] - u.lo[w] - 2.0 * parts[i].size[1] - 5.0 && close(parts[i].origin[1] + parts[i].size[1], y));
+        let upright = |p: &Part| p.size[w] < 60.0 && p.size[1] > 0.5 * (u.hi[1] - u.lo[1]) && p.size[2 - w] > 60.0 && bottom(p.origin[1]);
+        let mut v: Vec<usize> = u.body.iter().copied().filter(|&i| upright(&parts[i])).collect();
+        v.sort_by(|&a, &b| parts[a].origin[w].total_cmp(&parts[b].origin[w]));
+        v
+    };
+    // The widths of a row are on one line; if a unit has sections, they are between it and the widths.
+    let low = if chosen.iter().any(|u| boards(u).len() > 2) { 2.0 * GAP } else { GAP };
+    let mut seen: Vec<(f64, f64)> = Vec::new();
+    for u in &chosen {
+        let (lo, hi) = (u.lo, u.hi);
+        let flat = hi[1] - lo[1] < 60.0;
+        // Floor units: under the floor, whatever their legs or plinth are. A worktop: above it.
+        let floor = if lo[1] < 250.0 { lo[1].min(0.0) } else { lo[1] };
+        let level = |d: f64| if flat { hi[1] + GAP } else { floor - d };
+        // Something stands right beside it there.
+        let beside = |x: f64, side: usize| units.iter().any(|v| v.owners[0] != u.owners[0] && close([v.hi, v.lo][side][0], x) && v.lo[1] < hi[1] - 5.0 && v.hi[1] > lo[1] + 5.0 && v.hi[1] - v.lo[1] >= 60.0);
+        // Of the measured units alike in this the first or the last from the left.
+        let edge = |last: bool, alike: &dyn Fn(&Unit) -> bool| {
+            let x = |v: &&&Unit| if last { -v.lo[0] } else { v.lo[0] };
+            chosen.iter().filter(|v| v.hi[1] - v.lo[1] >= 60.0 && alike(v)).min_by(|a, b| x(a).total_cmp(&x(b))).is_some_and(|v| v.owners[0] == u.owners[0])
+        };
+        let set = if u.body.is_empty() { &u.fronts } else { &u.body };
+        add(set, lo[0], set, hi[0], 0, [0.0, level(low), hi[2]]);
+        // One height for a row: on its free side, else in front.
+        let row = |v: &Unit| close(v.lo[1], lo[1]) && close(v.hi[1], hi[1]);
+        if !flat && edge(false, &row) {
+            let last = chosen.iter().filter(|v| row(v)).max_by(|a, b| a.hi[0].total_cmp(&b.hi[0])).unwrap_or(u);
+            if !beside(lo[0], 0) {
+                add(set, lo[1], set, hi[1], 1, [lo[0] - GAP, 0.0, hi[2]]);
+            } else if !units.iter().any(|v| close(v.lo[0], last.hi[0]) && v.lo[1] < hi[1] - 5.0 && v.hi[1] > lo[1] + 5.0) {
+                let set = if last.body.is_empty() { &last.fronts } else { &last.body };
+                add(set, lo[1], set, hi[1], 1, [last.hi[0] + GAP, 0.0, last.hi[2]]);
+            } else {
+                add(set, lo[1], set, hi[1], 1, [lo[0], 0.0, hi[2] + GAP]);
+            }
+        }
+        // And one depth, at its end; of units turned sideways this is their width, each has its own.
+        let deep = hi[2] - lo[2];
+        if flat {
+            add(set, lo[2], set, hi[2], 2, [hi[0] + GAP, hi[1], 0.0]);
+        } else if deep >= 60.0 && (deep_axis(u) == 0 || edge(true, &|v| deep_axis(v) == 2 && close(v.hi[2] - v.lo[2], deep) && close(v.lo[1], lo[1]))) {
+            add(set, lo[2], set, hi[2], 2, [hi[0], level(GAP), 0.0]);
+        }
+        // Where the unit is seen from: its deep axis and the plane of the fronts there.
+        let d = deep_axis(u);
+        let outside = |p: &Part| if d == 2 || p.origin[d] > (lo[d] + hi[d]) / 2.0 { p.origin[d] + p.size[d] } else { p.origin[d] };
+        let boards = boards(u);
+        if boards.len() > 2 {
+            let face = u.fronts.first().map_or(hi[2], |&i| outside(&parts[i]));
+            for pair in boards.windows(2) {
+                let (p, q) = (&parts[pair[0]], &parts[pair[1]]);
+                let (from, to) = (p.origin[2 - d] + p.size[2 - d], q.origin[2 - d]);
+                if to > from {
+                    add(&pair[..1], from, &pair[1..], to, 2 - d, std::array::from_fn(|k| if k == 1 { level(GAP) } else { face }));
+                }
+            }
+        }
+        // The height of the fronts in their middle, one for all of a row.
+        for &i in &u.fronts {
+            let p = &parts[i];
+            let (y, h) = (p.origin[1], p.size[1]);
+            if seen.iter().any(|s| close(s.0, y) && close(s.1, h)) {
+                continue;
+            }
+            seen.push((y, h));
+            add(&[i], y, &[i], y + h, 1, std::array::from_fn(|k| if k == d { outside(p) } else { p.origin[k] + p.size[k] / 2.0 }));
+        }
+    }
+    out
 }

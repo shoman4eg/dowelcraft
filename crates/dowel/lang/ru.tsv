@@ -1173,3 +1173,21 @@ no dimension {}	нет размера {}
 {a: [x,y,z], b: [x,y,z], axis?: x|y|z, offset?: [dx,dy,dz]} → {index}. A dimension between two part corners, along an axis or straight without it; offset — where its line is, from the first corner. It follows the parts and goes away with them	{a: [x,y,z], b: [x,y,z], axis?: x|y|z, offset?: [dx,dy,dz]} → {index}. Размер между двумя углами деталей: вдоль оси, без неё — напрямую; offset — где идёт его линия, от первого угла. Следует за деталями и удаляется вместе с ними
 {index, offset: [dx,dy,dz]} — move a dimension's line	{index, offset: [dx,dy,dz]} — передвинуть линию размера
 remove every dimension	удалить все размеры
+Cabinet dimensions	Размеры шкафа
+Cabinet dimensions: width, height, depth, sections and the height of the fronts of the selected cabinets, of all if nothing is selected	Размеры шкафа: ширина, высота, глубина, секции и высота фасадов у выделенных шкафов, а если ничего не выделено — у всех
+No new dimensions: they are there already	Новых размеров нет: все уже стоят
+Dimensions added: {}. Ctrl+Z removes them	Добавлено размеров: {}. Ctrl+Z уберёт их
+Dimensions: show or hide	Размеры: показать или скрыть
+Guide lines: show or hide	Направляющие: показать или скрыть
+{ids?: objects, all by default} → {added}. The usual dimensions of cabinets: width, height, depth, sections, the height of the fronts; those already there are not repeated	{ids?: объекты, по умолчанию все} → {added}. Обычные размеры шкафов: ширина, высота, глубина, секции, высота фасадов; уже стоящие не повторяются
+Turn the texture by 90°	Повернуть текстуру на 90°
+Texture 90°	Текстура 90°
+Turn the texture of the selected panels by 90° (T): in 3D and in cutting. A cabinet's own parts — after “Explode”	Повернуть текстуру выделенных панелей на 90° (T): в 3D и в раскрое. Детали самого корпуса — после «Разрушить»
+The texture is turned; cutting follows the new direction	Текстура повёрнута, раскрой учтёт новое направление
+only separate panels can be turned: a cabinet's own parts after “Explode”	повернуть можно только отдельные панели: детали корпуса — после «Разрушить»
+Picture	Картинка
+turned by 90°	повёрнута на 90°
+For a picture whose grain runs from left to right	Для картинки, на которой волокна идут слева направо
+{ids: panels or blocks} → {turned}. Turns the grain of the panels by 90°: in 3D, in the parts list and in cutting	{ids: панели или блоки} → {turned}. Поворачивает волокна панелей на 90°: в 3D, в списке деталей и в раскрое
+Placed on the selected part: drag it to its place or type the numbers in “Properties”	Поставлено на выделенную деталь: перетащите на место мышью или впишите числа в «Свойствах»
+Placed beside the model. To put it on a part, select one part first	Поставлено рядом с моделью. Чтобы поставить на деталь, сначала выделите её одну

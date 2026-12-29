@@ -64,12 +64,19 @@ fn shift(pr: &mut Project, id: u32, d: [f64; 3]) -> Result<(), String> {
     } else if let Some(c) = pr.countertops.iter_mut().find(|c| c.id == id) {
         add(&mut c.position);
     } else {
-        match find_mut(&mut pr.objects, id) {
-            Some(Object::Panel(p)) => add(&mut p.frame.origin),
-            Some(Object::Block(b)) => add(&mut b.frame.origin),
-            Some(Object::Furniture(f)) => add(&mut f.frame.origin),
-            None => return Err(format!("no object {id}")),
+        /// The frame of the block the object is in, in the model's axes.
+        fn home(list: &[Object], id: u32, at: &Frame) -> Option<Frame> {
+            list.iter().find_map(|o| match o {
+                _ if o.id() == id => Some(*at),
+                Object::Block(b) => home(&b.children, id, &at.then(&b.frame)),
+                _ => None,
+            })
         }
+        let home = home(&pr.objects, id, &Frame::IDENTITY).ok_or_else(|| format!("no object {id}"))?;
+        // `d` is along the model's axes, the place is kept in those of the block.
+        let turned = [home.x, home.y, home.z].map(|v| (0..3).map(|k| v[k] * d[k]).sum::<f64>());
+        let origin = &mut tree_frame(pr, id)?.origin;
+        *origin = std::array::from_fn(|k| clean(origin[k] + turned[k]));
     }
     Ok(())
 }

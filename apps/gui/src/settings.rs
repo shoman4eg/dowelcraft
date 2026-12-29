@@ -31,6 +31,8 @@ pub struct Settings {
     pub cnc_banded: bool,
     /// Dimensions of the project are not drawn in 3D.
     pub hide_dimensions: bool,
+    /// Nor its guide lines.
+    pub hide_guides: bool,
     #[serde(deserialize_with = "lenient")]
     pub autosave: AutosaveSettings,
 }

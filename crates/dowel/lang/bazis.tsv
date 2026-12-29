@@ -22,7 +22,8 @@ library.hinge	Петля
 library.handle	Ручка
 library.leg	Опора
 # FurnType stems used to recognize broad hardware categories.
-furn.handle	ручк,handle
+furn.lock	замок,замки,замка,шпингалет,latch,lock with,lock for,furniture lock
+furn.handle	ручк,скоба,кнопк,handle,knob
 furn.hinge	петл,hinge,sensys set,навеска
 furn.shelf	полкодерж,менсолодерж,shelf support
 furn.runner	направля,runner,tandem

@@ -199,6 +199,11 @@ impl App {
                     self.settings.hide_dimensions = !shown;
                     self.settings.save();
                 }
+                let mut shown = !self.settings.hide_guides;
+                if ui.checkbox(&mut shown, crate::i18n::t("Guide lines")).changed() {
+                    self.settings.hide_guides = !shown;
+                    self.settings.save();
+                }
                 if ui.button(crate::i18n::t("Guide lines…")).clicked() {
                     self.show_pane(Pane::Guides);
                 }

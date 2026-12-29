@@ -13,6 +13,7 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("ruler", "Ruler", "M"),
     ("guide", "Guide lines", "G"),
     ("dimension", "Dimension", "D"),
+    ("texture", "Turn the texture by 90°", "T"),
     ("open", "Open doors and drawers", "O"),
     ("cam.front", "Camera: front", "1"),
     ("cam.left", "Camera: left", "2"),

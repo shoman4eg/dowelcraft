@@ -51,10 +51,8 @@ pub fn export(parts: &[Part], project: Option<&Project>, title: &str, mtl_file: 
             }
             materials.push((part.panel.material.clone(), key.clone()));
         }
-        let tile = project
-            .and_then(|p| p.materials.iter().find(|m| design::full(&m.name, &m.article) == part.panel.material))
-            .and_then(|m| m.texture_size)
-            .unwrap_or([1000.0, 1000.0]);
+        let look = project.and_then(|p| p.materials.iter().find(|m| design::full(&m.name, &m.article) == part.panel.material));
+        let (tile, turned) = (look.and_then(|m| m.texture_size).unwrap_or([1000.0, 1000.0]), look.is_some_and(|m| m.texture_turned));
         let name = format!("{} {}", part.panel.pos, part.panel.name);
         let _ = write!(obj, "\no {}\nusemtl {key}\n", name.trim());
         // Only this part's vertices, renumbered.
@@ -67,7 +65,10 @@ pub fn export(parts: &[Part], project: Option<&Project>, title: &str, mtl_file: 
         }
         for &i in &used {
             let v = mesh.vertices[i as usize];
-            let _ = writeln!(obj, "vt {} {}", f64::from(v.uv[0]) / tile[0], f64::from(v.uv[1]) / tile[1]);
+            // On decor images the grain runs from top to bottom.
+            let (along, across) = (f64::from(v.uv[0]) / tile[0], f64::from(v.uv[1]) / tile[1]);
+            let [x, y] = if turned { [along, across] } else { [across, along] };
+            let _ = writeln!(obj, "vt {x} {y}");
         }
         for &i in &used {
             let n = mesh.vertices[i as usize].normal;

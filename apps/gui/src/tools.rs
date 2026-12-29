@@ -43,6 +43,7 @@ enum Pick {
     Script,
     Ruler,
     Dimension,
+    DimensionAll,
     Guides,
 }
 
@@ -124,6 +125,9 @@ impl App {
             if tool(ui, editable && explodable, Icon::Explode, "Explode a cabinet, corner unit, countertop or block into separate panels", false).clicked() {
                 pick = Some(Pick::Menu(MenuAct::Explode));
             }
+            if tool(ui, editable && selected, Icon::TurnTexture, "Turn the texture of the selected panels by 90° (T): in 3D and in cutting. A cabinet's own parts — after “Explode”", false).clicked() {
+                pick = Some(Pick::Menu(MenuAct::TurnTexture));
+            }
             if tool(ui, editable && deletable, Icon::Erase, "Delete (Del)", false).clicked() {
                 pick = Some(Pick::Menu(MenuAct::Delete));
             }
@@ -140,6 +144,9 @@ impl App {
             }
             if tool(ui, editable, Icon::Dimension, "Dimension (D): click two part corners, move the line aside and click. It follows the parts and is saved in the project; click it to select, drag to move, Delete removes it", self.dim_tool.is_some()).clicked() {
                 pick = Some(Pick::Dimension);
+            }
+            if tool(ui, editable, Icon::DimensionAll, "Cabinet dimensions: width, height, depth, sections and the height of the fronts of the selected cabinets, of all if nothing is selected", false).clicked() {
+                pick = Some(Pick::DimensionAll);
             }
             if tool(ui, editable, Icon::Guides, "Guide line (G): click a part edge in the front view or in 3D from the front, left or top, move the mouse or type the offset (-50 — to the other side), click or Enter places it; drag a line to move it; right click or Esc — cancel. Parts snap to them", self.guiding.is_some()).clicked() {
                 pick = Some(Pick::Guides);
@@ -165,6 +172,7 @@ impl App {
             Some(Pick::Script) => self.pick_script(),
             Some(Pick::Ruler) => self.toggle_ruler(),
             Some(Pick::Dimension) => self.toggle_dimension(),
+            Some(Pick::DimensionAll) => self.usual_dimensions(),
             Some(Pick::Guides) => self.toggle_guides(),
             None => {}
         }
@@ -204,6 +212,8 @@ impl App {
         let on = self.guiding.is_none() && self.session.is_some();
         self.leave_tools();
         self.guiding = on.then(crate::GuideTool::default);
+        // A line placed now must be seen.
+        self.settings.hide_guides &= !on;
         // Placed in 3D looking from the front, left or top: a turned view turns to the front.
         if self.guiding.is_some() {
             self.show_3d_front(true);

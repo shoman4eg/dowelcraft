@@ -218,7 +218,9 @@ struct HandleLayout {
 }
 
 /// Hardware categories told by the model's `FurnType`: key of its words in `bazis.tsv` and the category's name.
-const CATEGORIES: [(&str, &str); 9] = [
+const CATEGORIES: [(&str, &str); 10] = [
+    // First: a “lock with a handle” is a lock.
+    ("furn.lock", "lock"),
     ("furn.handle", "handle"),
     ("furn.hinge", "hinge"),
     ("furn.shelf", "shelf support"),
@@ -235,6 +237,59 @@ pub fn category(kind: &str) -> Option<&'static str> {
     let kind = kind.trim().to_lowercase();
     let has = |key: &str| crate::i18n::bazis(key).split(',').map(str::trim).any(|word| !word.is_empty() && kind.contains(word));
     CATEGORIES.iter().find(|(key, _)| has(key)).map(|(_, category)| *category)
+}
+
+/// The same for a model by its type or, if it has none, by its name.
+pub fn category_of(kind: &str, name: &str) -> Option<&'static str> {
+    if kind.trim().is_empty() { category(name) } else { category(kind) }
+}
+
+/// Where a model stands to be screwed to a part: in the middle of its face, turned the way its holes are drilled. The face is
+/// the front one of upright boards and doors, the upper one of level boards, for sides — the one looking out of `middle` (the
+/// cabinet's centre along X).
+pub fn put_on(model: &ModelInfo, part: &Part, middle: f64) -> Result<Frame, String> {
+    let f = part.panel.frame.ok_or("the part has no position")?;
+    let (w, h, t) = (part.panel.size.0, part.panel.size.1, part.panel.thickness);
+    let centre = f.apply([w / 2.0, h / 2.0, t / 2.0]);
+    // The normal of the face: of its two directions the one described above.
+    let main = (0..3).max_by(|&a, &b| f.z[a].abs().total_cmp(&f.z[b].abs())).unwrap_or(2);
+    let wanted = if main == 0 && centre[0] < middle { -1.0 } else { 1.0 };
+    let out = if f.z[main] * wanted > 0.0 { f.z } else { f.z.map(|v| -v) };
+    let face: [f64; 3] = std::array::from_fn(|k| centre[k] + out[k] * t / 2.0);
+    // Models are drawn with their origin on the mounting plane; most of the holes go into it.
+    let axis = |d: [f64; 3]| (0..3).find(|&k| d[k].abs() > 0.999).map(|k| (k, d[k] > 0.0));
+    let count = |a: (usize, bool)| model.holes.iter().filter(|h| axis(h.dir) == Some(a)).count();
+    let into = model.holes.iter().filter_map(|h| axis(h.dir)).max_by_key(|&a| count(a));
+    let holes: Vec<&WorldHole> = model.holes.iter().filter(|h| into.is_some() && axis(h.dir) == into).collect();
+    // Without holes the model stands as it is drawn, its lower or back side on the face.
+    let (k, positive) = into.unwrap_or((if main == 1 { 1 } else { 2 }, false));
+    let away: [f64; 3] = std::array::from_fn(|i| if i != k { 0.0 } else if positive { -1.0 } else { 1.0 });
+    // Of the ways to turn it so, the one that keeps the model upright.
+    let unit = |k: usize, s: f64| std::array::from_fn::<f64, 3, _>(|i| if i == k { s } else { 0.0 });
+    let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f64>();
+    let up = if out[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [0.0, 0.0, -1.0] };
+    let side = crate::geom::cross(up, out);
+    let len = dot(side, side).sqrt();
+    let side = side.map(|v| v / len);
+    let up = crate::geom::cross(out, side);
+    // Axes of the face; the model's three axes go to them with some signs.
+    let base = [side, up, out];
+    let turns = (0..3).flat_map(|x| (0..3).filter(move |&y| y != x).flat_map(move |y| [1.0, -1.0].into_iter().flat_map(move |sx| [1.0, -1.0].map(move |sy| (x, sx, y, sy)))));
+    let frames = turns.map(|(x, sx, y, sy)| Frame::new([0.0; 3], base[x].map(|v| v * sx), base[y].map(|v| v * sy)));
+    let score = |g: &Frame| dot(g.dir(unit(1, 1.0)), [0.0, 1.0, 0.0]) * 2.0 + dot(g.dir(unit(0, 1.0)), [1.0, 0.0, 0.0]);
+    let turned = frames.filter(|g| dot(g.dir(away), out) > 0.999).max_by(|a, b| score(a).total_cmp(&score(b))).ok_or("the model cannot be turned to the face")?;
+    let mut point: [f64; 3] = std::array::from_fn(|i| (model.lo[i] + model.hi[i]) / 2.0);
+    if holes.is_empty() {
+        point[k] = model.lo[k];
+    } else {
+        // The plane most of the holes start on, their middle on the face's middle.
+        let n = holes.len() as f64;
+        point = std::array::from_fn(|i| holes.iter().map(|h| h.pos[i]).sum::<f64>() / n);
+        let start = |h: &&&WorldHole| holes.iter().filter(|o| (o.pos[k] - h.pos[k]).abs() < 0.5).count();
+        point[k] = holes.iter().max_by_key(start).map_or(point[k], |h| h.pos[k]);
+    }
+    let shift = turned.dir(point);
+    Ok(Frame { origin: std::array::from_fn(|i| face[i] - shift[i]), ..turned })
 }
 
 /// Refuse a model that says it is something else; one without a type is judged by its holes.

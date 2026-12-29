@@ -61,6 +61,9 @@ pub struct Material {
     /// Texture tile size on parts, mm (length along the grain × width); none — 1000 × 1000.
     #[serde(default)]
     pub texture_size: Option<[f64; 2]>,
+    /// The grain on the image runs from left to right, not from top to bottom as usual.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub texture_turned: bool,
     /// Price per m² for the estimate; 0 — not set.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub price: f64,
@@ -678,7 +681,7 @@ pub fn import(name: &str, panels: &[Panel], blocks: &[BlockInfo], panel_block: &
             None => {
                 let taken = p.materials.iter().any(|m| m.name == mat_name);
                 let key = if taken { format!("{mat_name} ({})", src.thickness) } else { mat_name.to_string() };
-                p.materials.push(Material { name: key.clone(), article: article.into(), thickness: src.thickness, sheet: default_sheet(), price: 0.0, price_per_sheet: false, weight: 0.0, coef: default_coef(), trim: None, kerf: None, texture: None, texture_size: None });
+                p.materials.push(Material { name: key.clone(), article: article.into(), thickness: src.thickness, sheet: default_sheet(), price: 0.0, price_per_sheet: false, weight: 0.0, coef: default_coef(), trim: None, kerf: None, texture: None, texture_size: None, texture_turned: false });
                 seen.push(((src.material.as_str(), src.thickness), key.clone()));
                 key
             }

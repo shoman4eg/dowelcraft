@@ -22,6 +22,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("dimension.add", "{a: [x,y,z], b: [x,y,z], axis?: x|y|z, offset?: [dx,dy,dz]} → {index}. A dimension between two part corners, along an axis or straight without it; offset — where its line is, from the first corner. It follows the parts and goes away with them"),
     ("dimension.set", "{index, offset: [dx,dy,dz]} — move a dimension's line"),
     ("dimension.remove", "{index}"),
+    ("dimension.usual", "{ids?: objects, all by default} → {added}. The usual dimensions of cabinets: width, height, depth, sections, the height of the fronts; those already there are not repeated"),
     ("dimension.clear", "remove every dimension"),
     ("material.add", "{name, thickness, article?, sheet?: [length, width], coef?, trim?: edge trim, kerf?: saw kerf, price?: per m², price_per_sheet?: true — show the price per sheet, weight?: kg per m²}"),
     ("material.set", "{name, ...fields} — change a material"),
@@ -68,12 +69,13 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("fastener.remove", "{id}"),
     ("door.add", "{at: [x, y] a point in the opening in the front view, material, mount?: overlay|half|inset (overlay by default), double?: true, gap?: 2, edge?, hinges?: left|right|none} → {block id}. A door with hinges: a ⌀35 cup in the door, the plate in the side; the number of hinges depends on height"),
     ("drawers.add", "{at, material, heights: [fronts, bottom up; 0 — auto, sharing the rest of the opening], mount?: overlay|half|inset, gap?: 2, depth?: runner length, bottom?: bottom material, edge?} → {block id}. Drawers into an opening: boxes, fronts, runners with drilling in the sides"),
-    ("furniture.add", "{path: a .fr3d file, position?: [x,y,z] min corner of the box, name?} → {id}. A hardware model: its holes go into the panels it touches; move it with object.move/rotate"),
+    ("furniture.add", "{path: a .fr3d file, position?: [x,y,z] min corner of the box, on?: PartRef — screwed to the middle of this part's face, name?} → {id}. A hardware model: its holes go into the panels it touches; move it with object.move/rotate"),
     ("fastener.def", "{name, holes: [{panel: a|b, at, at_t?, at_tb?, dir, diameter, depth, depth_t?}], offset, step, min, max, grid?: 32 — spacing a multiple of it, centred, rows?: [below, above] — spare holes in A, rename_from?} — save a fastener scheme; rename_from: old name — renames a custom scheme and moves the model's references to the new name"),
     ("fastener.def_remove", "{name} — delete an unused custom scheme or restore a modified built-in scheme"),
     ("furniture.place", "{path, hosts: {front: PartRef} | {door, body: PartRef}, layout?} → {id, count, ...}; a PartRef is `ref` from “parts”. {front} — a door or drawer front gets a handle; layout: {orientation?: auto|horizontal|vertical, anchor?: {horizontal?: center|left|right|auto, horizontal_offset?: 50, vertical?: center|top|bottom, vertical_offset?: 50}}: offsets run from the front's edge to the middle of the screws, auto — opposite the hinges. {door, body} — an overlay door gets hinges on a side, top or bottom panel at its edge; layout: {count? | count_rules?: [{max_span, count}], end_offset?: 100, system32?, grid_origin?: 0 from the panel's end}. Refused when the model is not recognised or a hole would land wrong"),
     ("furniture.relink", "{map: [{from, to}]} → {changed} — another file for placed hardware models; refused if the new model lacks their holes"),
     ("panel.set", "{id, name?, material?, frame?: {origin, x, y, z}, ...fields} — a panel of the object tree"),
+    ("panel.turn_texture", "{ids: panels or blocks} → {turned}. Turns the grain of the panels by 90°: in 3D, in the parts list and in cutting"),
     ("panel.remove", "{id}"),
     ("block.set", "{id, name?, frame?} — a block of the object tree"),
     ("block.remove", "{id} — a block with all its contents"),
@@ -256,6 +258,13 @@ fn apply(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String> {
                 d.offset = p.get("offset").cloned().and_then(|v| serde_json::from_value::<[f64; 3]>(v).ok()).filter(|v| v.iter().all(|c| c.is_finite())).ok_or("offset: [dx, dy, dz]")?;
             }
         }
+        "dimension.usual" => {
+            let ids: Vec<u32> = p.get("ids").filter(|v| !v.is_null()).map_or(Ok(Vec::new()), |v| serde_json::from_value(v.clone()).map_err(|e| format!("ids: {e}")))?;
+            let new = super::dimension::usual(&build(pr)?, &ids, &pr.dimensions);
+            let added = new.len();
+            pr.dimensions.extend(new);
+            return Ok(json!({ "added": added }));
+        }
         "dimension.clear" => pr.dimensions.clear(),
         "guide.add" => {
             let g: Guide = serde_json::from_value(p.clone()).map_err(|e| format!("guide: {e}"))?;
@@ -437,11 +446,21 @@ fn apply(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String> {
                 Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("position: {e}"))?,
                 None => [0.0; 3],
             };
+            // The model's bounding box min corner lands at `position`.
+            let mut frame = Frame { origin: std::array::from_fn(|k| position[k] - m.lo[k]), ..Frame::IDENTITY };
+            if let Some(on) = p.get("on").filter(|v| !v.is_null()) {
+                let on: crate::hardware::PartRef = serde_json::from_value(on.clone()).map_err(|e| format!("on: {e}"))?;
+                let parts = build(pr)?;
+                let part = on.resolve(&parts)?;
+                let same = parts.iter().filter(|q| q.owner == part.owner);
+                let (lo, hi) = same.fold((f64::MAX, f64::MIN), |(lo, hi), q| (lo.min(q.origin[0]), hi.max(q.origin[0] + q.size[0])));
+                // A door is an object of its own: outside is away from the middle of the whole model.
+                let (lo, hi) = if hi - lo > 100.0 { (lo, hi) } else { parts.iter().fold((lo, hi), |(lo, hi), q| (lo.min(q.origin[0]), hi.max(q.origin[0] + q.size[0]))) };
+                frame = crate::hardware::put_on(&m, part, (lo + hi) / 2.0)?;
+            }
             let id = pr.next_id();
             let name = p.get("name").and_then(Value::as_str).map_or(m.name.clone(), str::to_string);
-            // The model's bounding box min corner lands at `position`.
-            let origin = std::array::from_fn(|k| position[k] - m.lo[k]);
-            pr.objects.push(Object::Furniture(Furniture { id, name, kind: m.kind, source: path.to_string(), frame: Frame { origin, ..Frame::IDENTITY }, holes: m.holes, lo: m.lo, hi: m.hi }));
+            pr.objects.push(Object::Furniture(Furniture { id, name, kind: m.kind, source: path.to_string(), frame, holes: m.holes, lo: m.lo, hi: m.hi }));
             return Ok(json!({ "id": id }));
         }
         "furniture.place" => return crate::hardware::place_fr3d(pr, p),
@@ -461,6 +480,31 @@ fn apply(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String> {
                 }
                 _ => return Err(format!("no {} {id}", if cmd == "panel.set" { "part" } else { "block" })),
             }
+        }
+        "panel.turn_texture" => {
+            let ids: Vec<u32> = serde_json::from_value(field(p, "ids")?.clone()).map_err(|e| format!("ids: {e}"))?;
+            fn turn(list: &mut [Object], ids: &[u32], inside: bool) -> usize {
+                let one = |o: &mut Object| {
+                    let here = inside || ids.contains(&o.id());
+                    match o {
+                        Object::Block(b) => turn(&mut b.children, ids, here),
+                        Object::Panel(x) if here => {
+                            // Without a direction it looks as if along the longer side.
+                            let (w, h) = crate::contour::bounds(&x.segs).map_or((0.0, 0.0), |(lo, hi)| (hi[0] - lo[0], hi[1] - lo[1]));
+                            let up = x.texture == Texture::Vertical || x.texture == Texture::Default && h > w;
+                            x.texture = if up { Texture::Horizontal } else { Texture::Vertical };
+                            1
+                        }
+                        _ => 0,
+                    }
+                };
+                list.iter_mut().map(one).sum()
+            }
+            let turned = turn(&mut pr.objects, &ids, false);
+            if turned == 0 {
+                return Err("only separate panels can be turned: a cabinet's own parts after “Explode”".into());
+            }
+            return Ok(json!({ "turned": turned }));
         }
         "panel.remove" | "block.remove" => {
             let id = idx(p, "id")? as u32;

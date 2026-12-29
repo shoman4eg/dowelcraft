@@ -326,7 +326,7 @@ fn hit(o: [f32; 3], d: [f32; 3], t: &[[f32; 3]; 3]) -> Option<f32> {
 enum Look<'a> {
     Plain,
     Wire,
-    Textured(&'a [(String, String, [f64; 2])]),
+    Textured(&'a [(String, String, [f64; 2], bool)]),
 }
 
 /// Color of the selected part.
@@ -561,9 +561,9 @@ pub struct Viewport {
     fitted: bool,
     /// View caption in the window corner ("Front", "Top"…).
     pub label: Option<&'static str>,
-    /// Material textures: (full material name, image path, tile mm along grain × across).
-    pub textures: Vec<(String, String, [f64; 2])>,
-    textures_built: Vec<(String, String, [f64; 2])>,
+    /// Material textures: (full material name, image path, tile mm along grain × across, the image is turned by 90°).
+    pub textures: Vec<(String, String, [f64; 2], bool)>,
+    textures_built: Vec<(String, String, [f64; 2], bool)>,
     mode_built: Option<Mode>,
     /// Dragging the selection: accumulated mouse offset (screen pixels) and the offset the scene was built with.
     dragging: Option<Vec2>,
@@ -572,6 +572,10 @@ pub struct Viewport {
     offset_built: [f32; 3],
     /// A size handle is being dragged: which one (by screen axes) and the accumulated mouse offset (pixels).
     resize: Option<([i8; 2], Vec2)>,
+    /// The selection is shown shifted by this, mm: a position field is being dragged.
+    pub shift: [f64; 3],
+    /// Objects that move with the drag or the shift: cabinets, panels, hardware.
+    pub moving: Vec<u32>,
     /// The ruler is on: its measurements; clicks pick part vertices.
     pub ruler: Option<Ruler>,
     /// The dimension tool is on: clicks pick two part corners, then the place of the line.
@@ -644,6 +648,8 @@ impl Default for Viewport {
             clicks: None,
             resize: None,
             framing: None,
+            shift: [0.0; 3],
+            moving: Vec::new(),
             ruler: None,
             dim_tool: None,
             dimensions: Vec::new(),
@@ -810,9 +816,11 @@ impl Gpu {
             address_mode_v: wgpu::AddressMode::Repeat,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 8,
             ..Default::default()
         });
-        let white = upload(device, queue, &tex_layout, &sampler, 1, 1, &[255, 255, 255, 255]);
+        let white = upload(device, queue, &tex_layout, &sampler, image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])));
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("3d"), bind_group_layouts: &[Some(&bind_layout), Some(&tex_layout)], immediate_size: 0 });
         use wgpu::CompareFunction::{Always, Greater, LessEqual};
         let (grid_pipe, grid_uniforms, grid_bind) = grid_pipeline(device);
@@ -844,8 +852,9 @@ impl Gpu {
     fn image(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, path: &str) -> &wgpu::BindGroup {
         if !self.images.iter().any(|(p, _)| p == path) {
             let bg = image::open(path).ok().map(|img| {
-                let rgba = img.to_rgba8();
-                upload(device, queue, &self.tex_layout, &self.sampler, rgba.width(), rgba.height(), rgba.as_raw())
+                // Bigger ones do not fit every GPU and show nothing more.
+                let img = if img.width().max(img.height()) > 2048 { img.thumbnail(2048, 2048) } else { img };
+                upload(device, queue, &self.tex_layout, &self.sampler, img.to_rgba8())
             });
             self.images.push((path.to_string(), bg));
         }
@@ -886,13 +895,15 @@ impl Gpu {
     }
 }
 
-/// RGBA image → GPU texture and its bind group.
-fn upload(device: &wgpu::Device, queue: &wgpu::Queue, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, w: u32, h: u32, rgba: &[u8]) -> wgpu::BindGroup {
+/// RGBA image → GPU texture and its bind group. With smaller copies of it, each half the size: from afar the decor would flicker.
+fn upload(device: &wgpu::Device, queue: &wgpu::Queue, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, mut img: image::RgbaImage) -> wgpu::BindGroup {
+    let (w, h) = img.dimensions();
     let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+    let levels = w.max(h).max(1).ilog2() + 1;
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("material"),
         size,
-        mip_level_count: 1,
+        mip_level_count: levels,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         // No sRGB conversion: scene colors are already sRGB (like part colors), otherwise the decor gets darker
@@ -901,12 +912,18 @@ fn upload(device: &wgpu::Device, queue: &wgpu::Queue, layout: &wgpu::BindGroupLa
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-        rgba,
-        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * w), rows_per_image: Some(h) },
-        size,
-    );
+    for level in 0..levels {
+        let (w, h) = ((w >> level).max(1), (h >> level).max(1));
+        if level > 0 {
+            img = image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle);
+        }
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: level, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            img.as_raw(),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * w), rows_per_image: Some(h) },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+    }
     let view = tex.create_view(&Default::default());
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("material"),
@@ -918,16 +935,24 @@ fn upload(device: &wgpu::Device, queue: &wgpu::Queue, layout: &wgpu::BindGroupLa
 impl Scene {
     /// `look` — how to color: "Textured" — the part's material image (index, tile mm), "Wireframe" — edges in part color.
     #[allow(clippy::too_many_arguments)]
-    fn new(device: &wgpu::Device, parts: &[Part], m: &Mesh, selected: &[usize], furniture: &[FurnView], look: Look, offset: [f32; 3], opening: Option<&Opening>) -> Scene {
+    fn new(device: &wgpu::Device, parts: &[Part], m: &Mesh, selected: &[usize], moving: &[u32], furniture: &[FurnView], look: Look, offset: [f32; 3], opening: Option<&Opening>) -> Scene {
         let (textures, wire) = match look {
             Look::Textured(t) => (Some(t), false),
             Look::Wire => (None, true),
             Look::Plain => (None, false),
         };
+        // Hardware is dragged like parts; legs go with their cabinet.
+        let furniture: Vec<FurnView> = furniture.iter().cloned().map(|mut f| {
+            if moving.contains(&f.id) {
+                f.frame.origin = std::array::from_fn(|k| f.frame.origin[k] + f64::from(offset[k]));
+            }
+            f
+        }).collect();
+        let furniture = &furniture[..];
         // While the selection is being dragged it is drawn shifted by `offset`; open doors turn, drawers slide out.
         let motion = |part: usize| opening.and_then(|o| o.motions.get(part).copied().flatten().map(|m| (m, f64::from(o.f))));
         let moved = |part: usize, p: [f32; 3]| {
-            let p = if selected.contains(&part) { std::array::from_fn(|k| p[k] + offset[k]) } else { p };
+            let p = if moving.contains(&parts[part].owner) || parts[part].id != 0 && moving.contains(&parts[part].id) { std::array::from_fn(|k| p[k] + offset[k]) } else { p };
             match motion(part) {
                 Some((m, f)) => dowel::design::motion::moved(m, f, p.map(f64::from)).map(|v| v as f32),
                 None => p,
@@ -940,7 +965,7 @@ impl Scene {
         let clash = |part: usize| opening.is_some_and(|o| o.f > 0.5 && o.clash.get(part).copied().unwrap_or(false));
         let mut tris = Vec::with_capacity(m.vertices.len() * STRIDE as usize);
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-        let tex_of = |part: usize| textures.and_then(|t| t.iter().position(|(mat, _, _)| *mat == parts[part].panel.material));
+        let tex_of = |part: usize| textures.and_then(|t| t.iter().position(|(mat, ..)| *mat == parts[part].panel.material));
         for v in &m.vertices {
             let part = v.part as usize;
             let tex = tex_of(part);
@@ -953,13 +978,14 @@ impl Scene {
             } else {
                 color(m.kinds[part])
             };
-            // Grain runs along the tile length: for a vertical texture — along contour Y.
+            // On decor images the grain runs from top to bottom: along the image's V. Each part starts elsewhere on the image,
+            // or the fronts of a row would all have the same pattern.
             let uv = match (tex, textures) {
                 (Some(i), Some(t)) => {
                     let tile = t[i].2;
-                    let vertical = parts[part].panel.texture == dowel::panel::Texture::Vertical;
-                    let (a, b) = if vertical { (v.uv[1], v.uv[0]) } else { (v.uv[0], v.uv[1]) };
-                    [a / tile[0] as f32, b / tile[1] as f32]
+                    let shift = |k: f32| (part as f32 * k).fract();
+                    let [across, along] = [v.uv[1] / tile[1] as f32 + shift(0.381_966), v.uv[0] / tile[0] as f32 + shift(0.618_034)];
+                    if t[i].3 { [along, across] } else { [across, along] }
                 }
                 _ => [0.0; 2],
             };
@@ -1331,7 +1357,7 @@ impl Viewport {
     }
 
     fn drag_offset(&self) -> [f64; 3] {
-        let Some(d) = self.dragging else { return [0.0; 3] };
+        let Some(d) = self.dragging else { return self.shift };
         let (_, r, u) = self.camera.basis();
         // Screen direction of axis k per 1 mm (pixels, y down).
         let screen = |k: usize| Vec2::new(r[k], -u[k]) / self.camera.mm_per_px;
@@ -1401,7 +1427,7 @@ impl Viewport {
                 Mode::Wire => Look::Wire,
                 Mode::Solid | Mode::Hidden | Mode::XRay => Look::Plain,
             };
-            self.scene = Some(Scene::new(&rs.device, parts, &self.mesh, selected, &self.furniture, look, offset, self.opening.as_ref()));
+            self.scene = Some(Scene::new(&rs.device, parts, &self.mesh, selected, &self.moving, &self.furniture, look, offset, self.opening.as_ref()));
             self.offset_built = offset;
             self.opening_built = self.opening.clone();
             self.selected = Some(selected.to_vec());
@@ -1673,7 +1699,11 @@ impl Viewport {
             && self.opening.is_none()
             && resp.drag_started_by(egui::PointerButton::Primary)
             && let Some(o) = ui.input(|i| i.pointer.press_origin())
-            && matches!(self.pick(o - rect.center()), Some(Ok(i)) if selected.contains(&i))
+            && match self.pick(o - rect.center()) {
+                Some(Ok(i)) => selected.contains(&i),
+                Some(Err(id)) => self.furniture.iter().any(|f| f.id == id && f.selected),
+                None => false,
+            }
         {
             // The movement of this first frame too (the top of `show` ran before the drag was known).
             self.dragging = Some(resp.drag_delta());
@@ -1730,7 +1760,7 @@ impl Viewport {
         let Some(gpu) = self.gpu.as_mut() else { return (click, Some(resp)) };
         gpu.ensure_target(rs, size);
         if textured {
-            for (_, path, _) in &self.textures {
+            for (_, path, ..) in &self.textures {
                 gpu.image(&rs.device, &rs.queue, path);
             }
         }
@@ -1807,7 +1837,7 @@ impl Viewport {
                     pass.set_vertex_buffer(0, scene.tris.slice(..));
                     pass.set_index_buffer(scene.indices.slice(..), wgpu::IndexFormat::Uint32);
                     for (tex, range) in &scene.batches {
-                        let group = tex.and_then(|i| self.textures.get(i)).map_or(&gpu.white, |(_, path, _)| gpu.image_ref(path));
+                        let group = tex.and_then(|i| self.textures.get(i)).map_or(&gpu.white, |(_, path, ..)| gpu.image_ref(path));
                         pass.set_bind_group(1, group, &[]);
                         pass.draw_indexed(range.clone(), 0, 0..1);
                     }

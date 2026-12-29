@@ -1305,3 +1305,152 @@ fn dimensions_turn_with_their_panels() {
     s.execute("object.mirror", &json!({"ids": [one], "axis": "x", "at": 150})).unwrap();
     assert_eq!(shown(&s).length().round(), 400.0);
 }
+
+/// Width, height, depth, sections and front heights by one command; a second time adds nothing.
+#[test]
+fn usual_dimensions_of_cabinets() {
+    let mut s = Session::new(Project::new("Usual"));
+    s.execute("material.add", &json!({"name": "Board", "thickness": 16})).unwrap();
+    let mut cabinet = |x: f64, height: f64| s.execute("cabinet.add", &json!({"width": 600, "height": height, "depth": 500, "material": "Board", "plinth": 0, "position": [x, 0, 0]})).unwrap()["id"].clone();
+    let (one, two, high) = (cabinet(0.0, 700.0), cabinet(600.0, 700.0), cabinet(1200.0, 2000.0));
+    s.execute("partition.add", &json!({"cabinet": two, "x": 200})).unwrap();
+    s.execute("door.add", &json!({"at": [300, 300], "material": "Board", "double": true})).unwrap();
+    let sizes = |s: &Session| {
+        let parts = build(&s.project).unwrap();
+        let mut v: Vec<(usize, f64)> = s.project.dimensions.iter().map(|d| (d.axis.unwrap(), d.place(&parts).unwrap().length().round())).collect();
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v
+    };
+    s.execute("dimension.usual", &json!({"ids": [one]})).unwrap();
+    let door = build(&s.project).unwrap().iter().find(|p| p.kind == Kind::Door).unwrap().size[1].round();
+    // Two leaves have one height.
+    assert_eq!(sizes(&s), [(0, 600.0), (1, door), (1, 700.0), (2, 500.0)]);
+    s.execute("dimension.usual", &json!({})).unwrap();
+    // The first one had its depth already, the last of the row gets one; equal neighbours have one height.
+    let all = sizes(&s);
+    let of = |axis: usize| all.iter().filter(|d| d.0 == axis).map(|d| d.1).collect::<Vec<_>>();
+    assert_eq!((of(1), of(2)), (vec![door, 700.0, 2000.0], vec![500.0, 500.0]));
+    let widths = of(0);
+    assert_eq!((widths.len(), widths[0] + widths[1] + 3.0 * 16.0, &widths[2..]), (5, 600.0, &[600.0, 600.0, 600.0][..]));
+    assert_eq!(s.execute("dimension.usual", &json!({"ids": [high]})).unwrap()["added"], 0);
+    assert_eq!(sizes(&s), all);
+}
+
+/// Drawer boxes are not partitions, a shelf put in the opening is not a cabinet, loose boards that touch are one.
+#[test]
+fn usual_dimensions_of_other_units() {
+    let new = || {
+        let mut s = Session::new(Project::new("Other"));
+        s.execute("material.add", &json!({"name": "Board", "thickness": 16})).unwrap();
+        s
+    };
+    let sizes = |s: &mut Session| {
+        s.execute("dimension.usual", &json!({})).unwrap();
+        let parts = build(&s.project).unwrap();
+        let mut v: Vec<(usize, f64)> = s.project.dimensions.iter().map(|d| (d.axis.unwrap(), d.place(&parts).unwrap().length().round())).collect();
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v
+    };
+    let mut s = new();
+    s.execute("cabinet.add", &json!({"width": 600, "height": 700, "depth": 500, "material": "Board", "plinth": 0, "drawers": [0, 0, 0]})).unwrap();
+    let got = sizes(&mut s);
+    assert_eq!((got.iter().filter(|d| d.0 == 0).count(), got.iter().filter(|d| d.0 == 1).count()), (1, 4), "{got:?}");
+
+    // One tall drawer: its sides are higher than half of the cabinet.
+    let mut s = new();
+    s.execute("cabinet.add", &json!({"width": 600, "height": 700, "depth": 500, "material": "Board", "plinth": 0, "drawers": [0]})).unwrap();
+    assert_eq!(sizes(&mut s).iter().filter(|d| d.0 == 0).count(), 1);
+
+    // Doors and drawers of the second cabinet are its own, not the first one's.
+    let mut s = new();
+    for x in [0, 600] {
+        s.execute("cabinet.add", &json!({"width": 600, "height": 700, "depth": 500, "material": "Board", "plinth": 0, "position": [x, 0, 0]})).unwrap();
+    }
+    s.execute("partition.add", &json!({"cabinet": 2, "x": 300})).unwrap();
+    s.execute("drawers.add", &json!({"at": [750, 100], "material": "Board", "heights": [0, 0], "mount": "half"})).unwrap();
+    s.execute("door.add", &json!({"at": [1050, 100], "material": "Board", "mount": "half"})).unwrap();
+    let parts = build(&s.project).unwrap();
+    let list = crate::design::dimension::usual(&parts, &[2], &[]);
+    let heights = list.iter().filter(|d| d.axis == Some(1)).count();
+    assert_eq!((heights, list.iter().filter(|d| d.axis == Some(0)).count()), (4, 3), "its height, two drawers and the door; its width and two sections");
+
+    let mut s = new();
+    s.execute("cabinet.add", &json!({"width": 600, "height": 700, "depth": 500, "material": "Board", "plinth": 0})).unwrap();
+    s.execute("panel.fill", &json!({"material": "Board", "plane": "horizontal", "at": [300, 300]})).unwrap();
+    assert_eq!(sizes(&mut s), [(0, 600.0), (1, 700.0), (2, 500.0)]);
+
+    // Two sides, a top and a bottom drawn one by one, and a board aside.
+    let mut s = new();
+    for (plane, size, at) in [("vertical", [500, 700], [0, 0, 0]), ("vertical", [500, 700], [784, 0, 0]), ("horizontal", [768, 500], [16, 0, 0]), ("horizontal", [768, 500], [16, 684, 0]), ("front", [300, 300], [2000, 0, 0])] {
+        s.execute("panel.add", &json!({"material": "Board", "plane": plane, "size": size, "position": at})).unwrap();
+    }
+    assert_eq!(sizes(&mut s), [(0, 800.0), (1, 700.0), (2, 500.0)]);
+}
+
+/// The grain turns for panels and whole blocks; the cut size turns with it.
+#[test]
+fn texture_turns_by_a_right_angle() {
+    let mut s = Session::new(Project::new("Grain"));
+    s.execute("material.add", &json!({"name": "Board", "thickness": 16})).unwrap();
+    let id = s.execute("panel.add", &json!({"material": "Board", "plane": "front", "size": [300, 700], "texture": "Default"})).unwrap()["id"].clone();
+    let block = s.execute("block.create", &json!({"ids": [id]})).unwrap()["id"].clone();
+    let look = |s: &Session| { let p = build(&s.project).unwrap().remove(0).panel; (p.texture, p.cut_size()) };
+    assert_eq!(look(&s), (Texture::Default, (700.0, 300.0)));
+    assert_eq!(s.execute("panel.turn_texture", &json!({"ids": [block]})).unwrap()["turned"], 1);
+    assert_eq!(look(&s), (Texture::Horizontal, (300.0, 700.0)));
+    s.execute("panel.turn_texture", &json!({"ids": [id]})).unwrap();
+    assert_eq!(look(&s), (Texture::Vertical, (700.0, 300.0)));
+    let cabinet = s.execute("cabinet.add", &json!({"width": 600, "height": 700, "depth": 500, "material": "Board"})).unwrap()["id"].clone();
+    assert!(s.execute("panel.turn_texture", &json!({"ids": [cabinet]})).unwrap_err().contains("Explode"));
+}
+
+/// A lock on a door, a socket in a worktop, a plate on a side: turned by their holes, in the middle of the face.
+#[test]
+fn hardware_goes_on_the_selected_part() {
+    use crate::hardware::put_on;
+    let mut s = Session::new(Project::new("On"));
+    s.execute("material.add", &json!({"name": "Board", "thickness": 16})).unwrap();
+    s.execute("cabinet.add", &json!({"width": 600, "height": 700, "depth": 500, "material": "Board", "plinth": 0, "doors": 1})).unwrap();
+    let parts = build(&s.project).unwrap();
+    let part = |name: &str| parts.iter().find(|p| p.panel.name == name).unwrap();
+    let model = |into: [f64; 3], at: [f64; 3]| crate::library::ModelInfo {
+        path: Default::default(),
+        name: String::new(),
+        kind: String::new(),
+        thumbnail: None,
+        holes: vec![crate::panel::WorldHole { pos: at, dir: into, diameter: 3.0, depth: 5.0 }],
+        lo: [-50.0; 3],
+        hi: [50.0; 3],
+        mesh: Vec::new(),
+    };
+    for (name, middle, outside) in [("Door", 300.0, [0.0, 0.0, 1.0]), ("Bottom", 300.0, [0.0, 1.0, 0.0]), ("Left side", 300.0, [-1.0, 0.0, 0.0]), ("Right side", 300.0, [1.0, 0.0, 0.0])] {
+        let p = part(name);
+        for (into, at) in [([0.0, 0.0, -1.0], [10.0, 20.0, 0.0]), ([0.0, -1.0, 0.0], [0.0, -5.0, 3.0]), ([-1.0, 0.0, 0.0], [2.0, 0.0, 0.0])] {
+            let f = put_on(&model(into, at), p, middle).unwrap();
+            let (got, hole) = (f.dir(into), f.apply(at));
+            for k in 0..3 {
+                assert!((got[k] + outside[k]).abs() < 1e-9, "{name} {into:?}: drilled along {got:?}");
+                let face = p.origin[k] + if outside[k] > 0.0 { p.size[k] } else if outside[k] < 0.0 { 0.0 } else { p.size[k] / 2.0 };
+                assert!((hole[k] - face).abs() < 1e-6, "{name} {into:?}: the hole at {hole:?}");
+            }
+        }
+    }
+    // Drawn upright, a lock stays upright on a door.
+    let f = put_on(&model([0.0, 0.0, -1.0], [0.0; 3]), part("Door"), 300.0).unwrap();
+    assert_eq!((f.x, f.y), ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]));
+}
+
+/// In a turned block an object goes where it is moved, not along the block's own axes.
+#[test]
+fn moving_inside_a_turned_block() {
+    let mut s = Session::new(Project::new("Turned block"));
+    s.execute("material.add", &json!({"name": "Board", "thickness": 16})).unwrap();
+    let id = s.execute("panel.add", &json!({"material": "Board", "plane": "front", "size": [300, 200]})).unwrap()["id"].clone();
+    let block = s.execute("block.create", &json!({"ids": [id]})).unwrap()["id"].clone();
+    s.execute("object.rotate", &json!({"ids": [block], "axis": "y", "angle": 90, "center": [0, 0, 0]})).unwrap();
+    let at = |s: &Session| build(&s.project).unwrap()[0].origin;
+    let before = at(&s);
+    s.execute("object.move", &json!({"ids": [id], "d": [100, 20, 5]})).unwrap();
+    let after = at(&s);
+    assert!((0..3).all(|k| (after[k] - before[k] - [100.0, 20.0, 5.0][k]).abs() < 1e-6), "{before:?} → {after:?}");
+}

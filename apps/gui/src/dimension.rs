@@ -121,6 +121,18 @@ impl App {
         self.dim_tool = Some(DimTool::default());
     }
 
+    /// "Cabinet dimensions": the usual ones for the selection, for everything if nothing is selected.
+    pub(crate) fn usual_dimensions(&mut self) {
+        let ids = self.targets();
+        if let Some(r) = self.exec_ret("dimension.usual", json!({ "ids": ids })) {
+            self.settings.hide_dimensions = false;
+            self.status = match r["added"].as_u64() {
+                Some(0) => crate::i18n::t("No new dimensions: they are there already"),
+                n => crate::i18n::t(format!("Dimensions added: {}. Ctrl+Z removes them", n.unwrap_or(0))),
+            };
+        }
+    }
+
     /// The tool's hint and the buttons for all dimensions.
     pub(crate) fn dimension_params(&mut self, ui: &mut egui::Ui) {
         let hint = match self.dim_tool {

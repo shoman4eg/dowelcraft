@@ -53,6 +53,8 @@ pub enum Icon {
     Table,
     Ruler,
     Dimension,
+    DimensionAll,
+    TurnTexture,
     Guides,
     OpenFronts,
     CutSheet,
@@ -385,6 +387,27 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, dim: bool) {
             pen.la(19.0, 12.0, 19.0, 21.0);
             pen.la(5.0, 18.0, 19.0, 18.0);
         }
+        TurnTexture => {
+            // A board with its grain and an arrow around the corner.
+            pen.rect(3.0, 9.0, 12.0, 12.0, b);
+            for x in [6.0, 9.0, 12.0] {
+                pen.l(x, 11.0, x, 19.0);
+            }
+            pen.arc(12.0, 12.0, 8.5, 270.0, 360.0, a);
+            pen.la(20.5, 12.0, 18.0, 9.0);
+            pen.la(20.5, 12.0, 23.0, 9.0);
+        }
+        DimensionAll => {
+            // A cabinet with its width and height.
+            pen.rect(8.0, 3.0, 13.0, 12.0, b);
+            pen.l(14.5, 3.0, 14.5, 15.0);
+            pen.la(8.0, 20.0, 21.0, 20.0);
+            pen.la(8.0, 17.5, 8.0, 22.5);
+            pen.la(21.0, 17.5, 21.0, 22.5);
+            pen.la(3.5, 3.0, 3.5, 15.0);
+            pen.la(1.5, 3.0, 5.5, 3.0);
+            pen.la(1.5, 15.0, 5.5, 15.0);
+        }
         Guides => {
             // A panel with a dashed vertical and horizontal line across it.
             pen.rect(6.0, 6.0, 12.0, 12.0, b);
@@ -501,6 +524,8 @@ pub fn caption(icon: Icon) -> &'static str {
         Analyze => "Analyze",
         Ruler => "Ruler",
         Dimension => "Dimension",
+        DimensionAll => "Cabinet dimensions",
+        TurnTexture => "Texture 90°",
         Guides => "Guides",
         OpenFronts => "Open",
         Script => "Script",
