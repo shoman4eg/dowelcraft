@@ -1122,7 +1122,7 @@ marks up to 2 mm wide are not drilled	метки до 2 мм не сверлят
 a side of the contour is too small for the edge banding: the contour is not milled	сторона контура слишком мала для кромки: контур не фрезеруется
 a side has different edge banding along it: the whole side is counted by the thickest one	на одной стороне разная кромка: вся сторона посчитана по самой толстой
 Machines	Станки
-Check the first part of every kind on the machine: the tools and their numbers are set there.	Проверьте на станке первую деталь каждого вида: инструмент и его номера задаются там.
+Experimental: checked against sample files, not on a machine. Start with one test part; the tools and their numbers are set on the machine.	Функция пробная: сверена с файлами-образцами, на станке не проверена. Начните с одной пробной детали; инструмент и его номера задаются на станке.
 parts {}, programs {} → {}	деталей {}, программ {} → {}
 not in the programs:	не вошло в программы:
 {}: grooves are not written	{}: пазы не записаны

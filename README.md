@@ -115,7 +115,7 @@ The macOS archive also has `Dowel Craft.app`.
   - cutting maps and “Panels for production” (printable HTML, PDF);
   - a BAZIS-Raskroy project (XML, the same as Mebelshchik writes it);
   - an OBJ 3D model for visualisation (Blender, 3ds Max, SketchUp Pro): parts as named objects, hardware meshes, materials with textures in a .mtl, mm;
-  - programs for CNC machines: Homag/Weeke (MPR), Biesse (BPP, CIX), IMA (FMC), HolzHer (HOP), TpaCAD (TCN) and DXF — face and end drilling from both sides, grooves, straight-sided contours, with a list of what is not in them;
+  - programs for CNC machines: Homag/Weeke (MPR), Biesse (BPP, CIX), IMA (FMC), HolzHer (HOP), TpaCAD (TCN) and DXF — face and end drilling from both sides, grooves, straight-sided contours, with a list of what is not in them (experimental: checked against sample files, not on a machine);
   - specification and cost estimate (CSV for Excel): boards in m², edge banding in m, hardware in pcs; with prices (per m² or per sheet, per metre, per piece) — sums, the total cost and the weight of the product (from the weight of 1 m² of each board);
   - assembly and part drawings (A4, HTML or PDF);
   - a model for Bazis-Mebelshchik (`.b3d`).

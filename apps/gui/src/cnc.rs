@@ -45,7 +45,7 @@ impl App {
             ui.checkbox(&mut self.settings.cnc_banded, t("Parts come to the machine already edge-banded")).on_hover_text(t("Off: sizes and holes are counted from the blank without edge banding, on: from the finished part."));
             ui.add_space(6.0);
             ui.weak(t("A program per part face: 12_1 is part 12 with its front face up, 12_2 — with the back one. parts.csv lists the parts: how many, which edge banding, what is not in the programs."));
-            ui.weak(t("Check the first part of every kind on the machine: the tools and their numbers are set there."));
+            ui.weak(t("Experimental: checked against sample files, not on a machine. Start with one test part; the tools and their numbers are set on the machine."));
             if let Some(e) = &dialog.error {
                 ui.colored_label(Color32::from_rgb(230, 90, 80), e);
             }
