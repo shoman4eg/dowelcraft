@@ -889,6 +889,34 @@ click the first corner	щёлкните в первый угол
 Click a corner, then the opposite one; corners of parts attract the mouse. Right click or Esc — cancel.	Щёлкните в угол, затем в противоположный; углы деталей притягивают мышь. Правая кнопка или Esc — отмена.
 Drilling Ø{} × {}	Присадка Ø{} × {}
 Hole {}	Отверстие {}
+Handle placement	Размещение ручки
+Hinge placement	Размещение петли
+Orientation	Ориентация
+Auto	Авто
+Horizontal	Горизонтально
+Vertical	Вертикально
+Horizontal position	Расположение по горизонтали
+Vertical position	Расположение по вертикали
+Center	По центру
+Offset	Отступ
+Hinge count	Количество петель
+Automatic by door height	Автоматически по высоте дверцы
+Count	Количество
+End offset	Отступ от края
+32 mm grid	Сетка 32 мм
+Grid origin	Начало сетки
+Reset to defaults	Сбросить настройки
+With a door and body panel selected — hinge placement settings; with one door or drawer front selected — handle placement settings; otherwise placed to the right of the modules; then move it in “Properties”	Если выбраны дверца и панель корпуса — открываются настройки размещения петли; если выбраны одна дверца или фасад ящика — настройки размещения ручки; иначе модель ставится справа от модулей, затем её можно передвинуть в «Свойствах»
+Placement scheme	Схема размещения
+Current settings	Текущие настройки
+Scheme name	Название схемы
+Save scheme	Сохранить схему
+Delete scheme	Удалить схему
+Enter a scheme name	Укажите название схемы
+Count rules by door size	Количество петель по размеру дверцы
+Up to	До
+hinges	петель
++ Add row	+ Добавить строку
 Fastener schemes	Схемы крепежа
 Catalogue	Справочник
 Search schemes	Поиск схем
@@ -899,16 +927,13 @@ Unsaved changes	Есть несохранённые изменения
 Restore the built-in scheme to its default values?	Восстановить стандартные значения встроенной схемы?
 Delete this scheme from the project catalogue?	Удалить эту схему из справочника проекта?
 Restore default	Восстановить стандартную
-Delete scheme	Удалить схему
 Keep scheme	Оставить схему
 Discard unsaved changes?	Отменить несохранённые изменения?
 Discard changes	Отменить изменения
 Keep editing	Продолжить редактирование
-Save scheme	Сохранить схему
 Save to this project (Ctrl+Z undoes the change)	Сохранить в этот проект (Ctrl+Z отменяет изменение)
 Fastener scheme saved	Схема крепежа сохранена
 The scheme was not saved	Схема не сохранена
-Scheme name	Название схемы
 e.g. Nail 2x30	например, Гвоздь 2x30
 Article	Артикул
 Built-in scheme	Встроенная схема
@@ -920,11 +945,9 @@ Replace this scheme in the model before deleting it	Перед удаление�
 The operation can be undone	Операцию можно отменить
 New scheme — not saved yet	Новая схема — ещё не сохранена
 Placement along the joint	Размещение вдоль стыка
-End offset	Отступ от конца
 Max spacing	Максимальный шаг
 Min points	Минимум точек
 Max points	Максимум точек
-32 mm grid	Сетка 32 мм
 Below	Ниже
 Above	Выше
 Holes at each point	Отверстия в каждой точке
@@ -951,6 +974,10 @@ Remove component	Удалить компонент
 + Add purchased component	+ Добавить покупной компонент
 A composite scheme is priced by its components.	Стоимость составной схемы рассчитывается по компонентам.
 Section X/Y · preview for 16 mm panels · Z holes shown as circles	Разрез X/Y · предпросмотр для панелей 16 мм · отверстия по Z показаны кружками
+At least one hole is required	Нужно хотя бы одно отверстие
+Check the end offset, spacing and point limits	Проверьте отступ от конца, шаг и ограничения числа точек
+Check the grid, spare holes and price	Проверьте сетку, запасные отверстия и цену
+Check hole {}: panel, unit direction, diameter and depth	Проверьте отверстие {}: панель, единичное направление, диаметр и глубину
 {} copy	{} — копия
 Scheme editor…	Редактор схем…
 Create, edit, duplicate and delete fastener schemes	Создание, редактирование, копирование и удаление схем крепежа
@@ -966,26 +993,35 @@ fastener: a composite scheme is made of other schemes, at least 1 pc each	кре
 built-in fastener scheme “{}” cannot be renamed; make a copy of it	встроенную схему крепежа «{}» переименовать нельзя, сделайте копию
 A built-in scheme keeps its name; make a copy to rename it	Встроенная схема сохраняет имя; чтобы назвать иначе, сделайте копию
 The scheme was changed or removed outside the editor; saving writes what you see here	Схему изменили или удалили вне редактора; при сохранении запишется то, что вы видите здесь
-Handle placement	Размещение ручки
-Hinge placement	Размещение петли
-Orientation	Ориентация
-Auto	Авто
-Horizontal	Горизонтально
-Vertical	Вертикально
-Horizontal position	Расположение по горизонтали
-Vertical position	Расположение по вертикали
-Center	По центру
-Offset	Отступ
-Hinge count	Количество петель
-Automatic by door height	Автоматически по высоте дверцы
-Count	Количество
-Grid origin	Начало сетки
-Reset to defaults	Сбросить настройки
-With a door and body panel selected — hinge placement settings; with one door or drawer front selected — handle placement settings; otherwise placed to the right of the modules; then move it in “Properties”	Если выбраны дверца и панель корпуса — открываются настройки размещения петли; если выбраны одна дверца или фасад ящика — настройки размещения ручки; иначе модель ставится справа от модулей, затем её можно передвинуть в «Свойствах»
-Placement scheme	Схема размещения
-Current settings	Текущие настройки
-Enter a scheme name	Укажите название схемы
-Count rules by door size	Количество петель по размеру дверцы
-Up to	До
-hinges	петель
-+ Add row	+ Добавить строку
+Maximize window	Во всё приложение
+Restore window size	Восстановить размер
+You can also drag the bottom-right corner to resize the window	Размер окна также можно изменить, потянув за правый нижний угол
+Autosave	Автосохранение
+Autosave unsaved projects	Автосохранять несохранённые проекты
+Interval	Интервал
+ min	 мин
+Recovery copies are stored separately in the application settings folder and never change project files.	Резервные копии хранятся отдельно в папке настроек приложения и не изменяют файлы проектов.
+Local backups	Локальные резервные копии
+Local backups…	Локальные резервные копии…
+Backups are created before replacing materials, breaking up modules and other bulk operations	Копии создаются перед заменой материалов, разрушением модулей и другими массовыми операциями
+Recover unsaved projects	Восстановить несохранённые проекты
+The program found saved recovery copies of unfinished projects. Opening a copy does not change the original file.	Программа нашла сохранённые копии незавершённых проектов. Открытие копии не изменяет исходный файл.
+Copies are created automatically before replacing materials, breaking up modules and other bulk operations.	Копии создаются автоматически перед заменой материалов, разрушением модулей и другими массовыми операциями.
+No recovery copies are waiting.	Резервных копий для восстановления нет.
+No local backups yet.	Локальных резервных копий пока нет.
+Not saved to a file yet	Ещё не сохранён в файл
+Parts: {} · materials: {} · fasteners: {} · edits: {}	Деталей: {} · материалов: {} · крепежа: {} · изменений: {}
+the project file was not changed	файл проекта не изменялся
+Recover	Восстановить
+Restore	Восстановить
+Save copy…	Сохранить копию…
+Delete copy	Удалить копию
+Delete this backup copy?	Удалить эту резервную копию?
+Recovered “{}” from an autosave copy	Проект «{}» восстановлен из автосохранения
+Saved recovery copy: {}	Резервная копия сохранена: {}
+Backup failed: {}	Не удалось создать резервную копию: {}
+Autosave failed: {}	Не удалось выполнить автосохранение: {}
+just now	только что
+{} min ago	{} мин назад
+{} h ago	{} ч назад
+{} d ago	{} дн. назад
