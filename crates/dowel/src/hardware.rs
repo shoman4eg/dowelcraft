@@ -1,13 +1,24 @@
+//! Automatic placement of hardware models (`furniture.place`): hinges on a door and a carcass panel, a handle on a front.
+//! The model's holes tell what it is (the cup, the mounting plate, the handle screws); the frame is computed from them and
+//! the chosen panels. Anything doubtful is refused with a reason: the holes go to a drilling machine.
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::design::{Block, Furniture, Kind, Object, Part, Project};
 use crate::geom::{Frame, cross};
 use crate::library::ModelInfo;
-use crate::panel::{Panel, WorldHole};
+use crate::panel::{Hole, Panel, WorldHole};
 
 const MIN_CUP_DIAMETER: f64 = 15.0;
 const MIN_CUP_DEPTH: f64 = 5.0;
+/// Closest hinges along the door, mm: a 35 mm cup and some board between cups.
+const MIN_HINGE_STEP: f64 = 40.0;
+/// Board left between a cup and the door's edge or visible face, mm.
+const MIN_WEB: f64 = 2.0;
+const MIN_CUP_FLOOR: f64 = 1.0;
+/// A door this close to the carcass (or a gap this wide) still counts as touching it, mm.
+const MAX_GAP: f64 = 5.0;
 const PLANE_EPS: f64 = 0.05;
 const DIRECTION_EPS: f64 = 1e-6;
 
@@ -29,6 +40,7 @@ impl PartRef {
     }
 }
 
+/// Number of hinges by door height (manufacturer practice: up to 900 — 2, up to 1600 — 3, up to 2000 — 4, above — 5).
 pub fn hinge_count(h: f64) -> usize {
     if h <= 900.0 { 2 } else if h <= 1600.0 { 3 } else if h <= 2000.0 { 4 } else { 5 }
 }
@@ -47,6 +59,7 @@ fn hinge_count_from_rules(rules: &[HingeCountRule], span: f64) -> Result<usize, 
     Ok(rules.iter().find(|rule| span <= rule.max_span).unwrap_or_else(|| rules.last().unwrap()).count)
 }
 
+/// Hinge positions along a door: the first and last `end_offset` from its ends, the others evenly between.
 pub fn hinge_heights(span: f64, count: Option<usize>, end_offset: f64) -> Result<Vec<f64>, String> {
     let n = count.unwrap_or_else(|| hinge_count(span));
     if !span.is_finite() || !end_offset.is_finite() || end_offset < 0.0 {
@@ -58,7 +71,11 @@ pub fn hinge_heights(span: f64, count: Option<usize>, end_offset: f64) -> Result
     if span <= 2.0 * end_offset {
         return Err(format!("hinge layout: span {span} must exceed twice the end offset {}", 2.0 * end_offset));
     }
-    Ok((0..n).map(|k| end_offset + (span - 2.0 * end_offset) * k as f64 / (n - 1) as f64).collect())
+    let step = (span - 2.0 * end_offset) / (n - 1) as f64;
+    if step < MIN_HINGE_STEP {
+        return Err(format!("hinge layout: {n} hinges do not fit: they need at least {MIN_HINGE_STEP} mm between them"));
+    }
+    Ok((0..n).map(|k| end_offset + step * k as f64).collect())
 }
 
 #[derive(Deserialize)]
@@ -111,22 +128,6 @@ pub enum HandleOrientation {
     Vertical,
 }
 
-#[derive(Deserialize, Clone, Copy, Default, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-enum HandleScheme {
-    #[default]
-    Center,
-    Top,
-    Side,
-}
-
-#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-enum HandleSide {
-    Left,
-    Right,
-}
-
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum HorizontalAnchor {
@@ -134,8 +135,7 @@ pub enum HorizontalAnchor {
     Center,
     Left,
     Right,
-    /// Pick the edge opposite the door's hinge side automatically: prefer already-placed hinge cups
-    /// on the front, otherwise fall back to the cabinet body the door belongs to.
+    /// The edge opposite the door's hinges (their cups must be there already); the centre of a drawer front.
     Auto,
 }
 
@@ -193,63 +193,6 @@ impl Default for HingePlacement {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct HandlePreset {
-    pub name: String,
-    pub placement: HandlePlacement,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct HingePreset {
-    pub name: String,
-    pub placement: HingePlacement,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
-#[serde(default)]
-pub struct PlacementSchemes {
-    pub handle_presets: Vec<HandlePreset>,
-    pub hinge_presets: Vec<HingePreset>,
-}
-
-impl PlacementSchemes {
-    pub fn is_empty(&self) -> bool {
-        self.handle_presets.is_empty() && self.hinge_presets.is_empty()
-    }
-
-    pub fn save_handle(&mut self, name: &str, placement: &HandlePlacement) {
-        let name = name.trim();
-        if name.is_empty() {
-            return;
-        }
-        if let Some(preset) = self.handle_presets.iter_mut().find(|preset| preset.name == name) {
-            preset.placement = placement.clone();
-        } else {
-            self.handle_presets.push(HandlePreset { name: name.to_string(), placement: placement.clone() });
-        }
-    }
-
-    pub fn save_hinge(&mut self, name: &str, placement: &HingePlacement) {
-        let name = name.trim();
-        if name.is_empty() {
-            return;
-        }
-        if let Some(preset) = self.hinge_presets.iter_mut().find(|preset| preset.name == name) {
-            preset.placement = placement.clone();
-        } else {
-            self.hinge_presets.push(HingePreset { name: name.to_string(), placement: placement.clone() });
-        }
-    }
-
-    pub fn delete_handle(&mut self, name: &str) {
-        self.handle_presets.retain(|preset| preset.name != name);
-    }
-
-    pub fn delete_hinge(&mut self, name: &str) {
-        self.hinge_presets.retain(|preset| preset.name != name);
-    }
-}
-
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct HandleAnchor {
@@ -271,110 +214,30 @@ struct HandleLayout {
     #[serde(default)]
     orientation: HandleOrientation,
     #[serde(default)]
-    scheme: HandleScheme,
-    top_offset: Option<f64>,
-    side: Option<HandleSide>,
-    side_offset: Option<f64>,
-    vertical_offset: Option<f64>,
-    #[serde(default)]
-    anchor: Option<HandleAnchor>,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PlacementProfile {
-    Handle,
-    Hinge,
+    anchor: HandleAnchor,
 }
 
-impl PlacementProfile {
-    fn label(self) -> &'static str {
-        match self {
-            PlacementProfile::Handle => "handle",
-            PlacementProfile::Hinge => "hinge",
-        }
-    }
-}
+/// Hardware categories told by the model's `FurnType`: key of its words in `bazis.tsv` and the category's name.
+const CATEGORIES: [(&str, &str); 9] = [
+    ("furn.handle", "handle"),
+    ("furn.hinge", "hinge"),
+    ("furn.shelf", "shelf support"),
+    ("furn.runner", "runner"),
+    ("furn.drawer", "drawer"),
+    ("furn.connector", "connector"),
+    ("furn.leg", "leg"),
+    ("furn.lift", "lift mechanism"),
+    ("furn.basket", "basket"),
+];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum HardwareCategory {
-    Handle,
-    Hinge,
-    ShelfSupport,
-    Runner,
-    Drawer,
-    Connector,
-    Leg,
-    Lift,
-    Basket,
-}
-
-impl HardwareCategory {
-    fn label(self) -> &'static str {
-        match self {
-            HardwareCategory::Handle => "handle",
-            HardwareCategory::Hinge => "hinge",
-            HardwareCategory::ShelfSupport => "shelf support",
-            HardwareCategory::Runner => "runner",
-            HardwareCategory::Drawer => "drawer",
-            HardwareCategory::Connector => "connector",
-            HardwareCategory::Leg => "leg",
-            HardwareCategory::Lift => "lift mechanism",
-            HardwareCategory::Basket => "basket",
-        }
+/// Refuse a model that says it is something else; one without a type is judged by its holes.
+fn check_category(model: &ModelInfo, wanted: &str) -> Result<(), String> {
+    let kind = model.kind.trim().to_lowercase();
+    let has = |key: &str| crate::i18n::bazis(key).split(',').map(str::trim).any(|word| !word.is_empty() && kind.contains(word));
+    match CATEGORIES.iter().find(|(key, _)| has(key)) {
+        Some((_, category)) if *category != wanted => Err(format!("furniture.place: the model is a {category} ({}), not a {wanted}", model.kind)),
+        _ => Ok(()),
     }
-}
-
-fn furn_type_has(furn_type: &str, key: &str) -> bool {
-    let value = furn_type.trim().to_lowercase();
-    crate::i18n::bazis(key).split(',').map(str::trim).filter(|s| !s.is_empty()).any(|stem| value.contains(stem))
-}
-
-fn furn_type_category(furn_type: &str) -> Option<HardwareCategory> {
-    if furn_type.trim().is_empty() {
-        return None;
-    }
-    if furn_type_has(furn_type, "furn.handle") {
-        Some(HardwareCategory::Handle)
-    } else if furn_type_has(furn_type, "furn.hinge") {
-        Some(HardwareCategory::Hinge)
-    } else if furn_type_has(furn_type, "furn.shelf") {
-        Some(HardwareCategory::ShelfSupport)
-    } else if furn_type_has(furn_type, "furn.runner") {
-        Some(HardwareCategory::Runner)
-    } else if furn_type_has(furn_type, "furn.drawer") {
-        Some(HardwareCategory::Drawer)
-    } else if furn_type_has(furn_type, "furn.connector") {
-        Some(HardwareCategory::Connector)
-    } else if furn_type_has(furn_type, "furn.leg") {
-        Some(HardwareCategory::Leg)
-    } else if furn_type_has(furn_type, "furn.lift") {
-        Some(HardwareCategory::Lift)
-    } else if furn_type_has(furn_type, "furn.basket") {
-        Some(HardwareCategory::Basket)
-    } else {
-        None
-    }
-}
-
-fn check_profile_metadata(model: &ModelInfo, profile: PlacementProfile) -> Result<(), String> {
-    if let Some(category) = furn_type_category(&model.kind) {
-        let selected = match profile {
-            PlacementProfile::Handle => HardwareCategory::Handle,
-            PlacementProfile::Hinge => HardwareCategory::Hinge,
-        };
-        if category != selected {
-            return Err(format!("furniture.place: FurnType {:?} identifies a {}, but the selected profile is {}", model.kind, category.label(), profile.label()));
-        }
-    }
-    if let Some(mode) = model.datum_mode {
-        let compatible = match profile {
-            PlacementProfile::Handle => mode == 1,
-            PlacementProfile::Hinge => mode != 1,
-        };
-        if !compatible {
-            return Err(format!("furniture.place: {} profile is incompatible with DatumMode {mode} for model {:?}", profile.label(), model.name));
-        }
-    }
-    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -413,18 +276,26 @@ fn same_operation(a: &WorldHole, b: &WorldHole) -> bool {
     norm(std::array::from_fn(|k| a.pos[k] - b.pos[k])) < 1e-6 && same_direction(normalized(a.dir), normalized(b.dir)) && (a.diameter - b.diameter).abs() < 0.01
 }
 
-fn prepare_hinge_holes(model: &ModelInfo) -> Result<Vec<WorldHole>, String> {
+/// Every hole of the model must make sense before any of them is used.
+fn check_holes(model: &ModelInfo) -> Result<(), String> {
     if model.holes.is_empty() {
-        return Err("hinge recognition: the model has no holes".into());
+        return Err("furniture.place: the model has no holes".into());
     }
-    let mut holes = Vec::new();
     for (i, h) in model.holes.iter().enumerate() {
         if !h.pos.iter().chain(&h.dir).all(|v| v.is_finite()) || !h.diameter.is_finite() || !h.depth.is_finite() || h.diameter <= 0.0 || h.depth < 0.0 {
-            return Err(format!("hinge recognition: operation {} has nonfinite or nonpositive geometry", i + 1));
+            return Err(format!("furniture.place: hole {} of the model has a wrong position or size", i + 1));
         }
         if (norm(h.dir) - 1.0).abs() > DIRECTION_EPS {
-            return Err(format!("hinge recognition: operation {} has a non-unit direction", i + 1));
+            return Err(format!("furniture.place: hole {} of the model has a wrong direction", i + 1));
         }
+    }
+    Ok(())
+}
+
+fn prepare_hinge_holes(model: &ModelInfo) -> Result<Vec<WorldHole>, String> {
+    check_holes(model)?;
+    let mut holes: Vec<WorldHole> = Vec::new();
+    for h in &model.holes {
         if h.depth <= 0.1 + 1e-9 {
             continue;
         }
@@ -550,8 +421,16 @@ fn infer_geometry(door: &Part, body: &Part, host_axis: usize) -> Result<Geometry
     }
     let low = body_center < door_center;
     let plate_face = if low { body.origin[host_axis] + body.size[host_axis] } else { body.origin[host_axis] };
-    if plate_face < door.origin[host_axis] - DIRECTION_EPS || plate_face > door.origin[host_axis] + door.size[host_axis] + DIRECTION_EPS {
+    // How far the door reaches over the panel: an overlay door covers part of its thickness.
+    let overlap = if low { plate_face - door.origin[host_axis] } else { door.origin[host_axis] + door.size[host_axis] - plate_face };
+    if overlap < -MAX_GAP {
         return Err("furniture.place: the selected door and body do not touch".into());
+    }
+    if overlap < -DIRECTION_EPS {
+        return Err("furniture.place: the door is inside the carcass (inset): automatic hinges are only for overlay doors".into());
+    }
+    if overlap > body.size[host_axis] + MAX_GAP {
+        return Err("furniture.place: the selected body panel is not at the door's edge".into());
     }
     let layout_axis = 1 - host_axis;
     let layout_overlap = (door.origin[layout_axis] + door.size[layout_axis]).min(body.origin[layout_axis] + body.size[layout_axis]) - door.origin[layout_axis].max(body.origin[layout_axis]);
@@ -631,44 +510,53 @@ fn validate_system32(rec: &Recognition, frame: &Frame, geometry: Geometry, origi
     Ok(())
 }
 
-fn validate_assignments(parts: &[Part], door: usize, body: usize, rec: &Recognition, frame: &Frame, geometry: Geometry) -> Result<(), String> {
-    let panels: Vec<Panel> = parts.iter().map(|p| Panel { holes: Vec::new(), ..p.panel.clone() }).collect();
-    for (i, h) in rec.holes.iter().enumerate() {
-        let world = WorldHole { pos: frame.apply(h.pos), dir: frame.dir(h.dir), ..*h };
+/// Every hole must land in exactly one part, the expected one, entering it through the expected face
+/// (`(axis, coordinate, direction)`); returns the holes in that part's coordinates.
+fn check_hits(parts: &[Part], holes: impl Iterator<Item = WorldHole>, expected: impl Fn(usize) -> (usize, usize, f64, [f64; 3])) -> Result<Vec<(usize, Hole)>, String> {
+    let mut bare: Vec<Panel> = parts.iter().map(|p| Panel { holes: Vec::new(), ..p.panel.clone() }).collect();
+    let mut out = Vec::new();
+    for (i, world) in holes.enumerate() {
         let mut hits = Vec::new();
-        for (j, panel) in panels.iter().enumerate() {
-            let mut candidate = panel.clone();
-            if crate::panel::assign(std::slice::from_mut(&mut candidate), &[world]) == 0 {
-                hits.push((j, candidate.holes[0]));
+        for (j, panel) in bare.iter_mut().enumerate() {
+            if crate::panel::assign(std::slice::from_mut(panel), &[world]) == 0 {
+                hits.extend(panel.holes.drain(..).map(|h| (j, h)));
             }
         }
-        let expected = match rec.roles[i] { Role::Door => door, Role::Body => body };
-        if hits.len() != 1 {
-            return Err(format!("furniture.place: operation {} has {} host candidates instead of one: world position {:?}, direction {:?}, expected indices door={door}, body={body}", i + 1, hits.len(), world.pos, world.dir));
-        }
-        if hits[0].0 != expected {
-            return Err(format!("furniture.place: operation {} is assigned to the wrong host", i + 1));
-        }
-        let assigned = hits[0].1;
-        if assigned.depth <= 0.0 || assigned.depth > parts[expected].panel.thickness + 1e-9 {
-            return Err(format!("furniture.place: operation {} drills deeper than its host", i + 1));
-        }
-        let host_frame = parts[expected].panel.frame.ok_or("furniture.place: the selected host has no position")?;
-        let entry = host_frame.apply(assigned.pos);
-        let direction = host_frame.dir(assigned.dir);
-        let (face_axis, face, wanted_direction) = match rec.roles[i] {
-            Role::Door => (2, parts[door].origin[2], [0.0, 0.0, 1.0]),
-            Role::Body => (geometry.host_axis, geometry.plate_face, geometry.plate_axis),
+        let (part, axis, face, dir) = expected(i);
+        let [(hit, hole)] = hits[..] else {
+            return Err(format!("furniture.place: hole {} falls into {} parts instead of one", i + 1, hits.len()));
         };
-        if (entry[face_axis] - face).abs() > PLANE_EPS || !same_direction(direction, wanted_direction) {
-            return Err(format!("furniture.place: operation {} does not enter the required door back or mounting face", i + 1));
+        if hit != part {
+            return Err(format!("furniture.place: hole {} falls into another part ({})", i + 1, parts[hit].panel.name));
         }
+        let frame = parts[part].panel.frame.ok_or("furniture.place: the selected part has no position")?;
+        if hole.depth <= 0.0 || (frame.apply(hole.pos)[axis] - face).abs() > PLANE_EPS || !same_direction(frame.dir(hole.dir), dir) {
+            return Err(format!("furniture.place: hole {} does not enter the required face", i + 1));
+        }
+        out.push((part, hole));
+    }
+    Ok(out)
+}
+
+/// New holes in a front must not run into the holes it already has.
+fn check_free(front: &Part, new: &[(usize, Hole)], front_i: usize) -> Result<(), String> {
+    let clash = |a: &Hole, b: &Hole| (a.pos[0] - b.pos[0]).hypot(a.pos[1] - b.pos[1]) < (a.diameter + b.diameter) / 2.0;
+    if new.iter().filter(|(part, _)| *part == front_i).any(|(_, h)| front.panel.holes.iter().any(|old| clash(h, old))) {
+        return Err("furniture.place: the new holes run into holes the front already has".into());
     }
     Ok(())
 }
 
-fn same_frame(a: &Frame, b: &Frame) -> bool {
-    a.origin.iter().chain(&a.x).chain(&a.y).chain(&a.z).zip(b.origin.iter().chain(&b.x).chain(&b.y).chain(&b.z)).all(|(x, y)| (x - y).abs() < 1e-9)
+/// The front's visible face must look at the viewer (+Z): with the carcass only on that side the front faces away.
+fn check_faces_viewer(front: &Part, parts: &[Part]) -> Result<(), String> {
+    let (z0, z1) = (front.origin[2], front.origin[2] + front.size[2]);
+    let beside = |p: &Part| p.kind == Kind::Body && (0..2).all(|k| p.origin[k] < front.origin[k] + front.size[k] && p.origin[k] + p.size[k] > front.origin[k]);
+    let ahead = parts.iter().any(|p| beside(p) && (p.origin[2] - z1).abs() <= MAX_GAP);
+    let behind = parts.iter().any(|p| beside(p) && (z0 - p.origin[2] - p.size[2]).abs() <= MAX_GAP);
+    if ahead && !behind {
+        return Err("furniture.place: the front faces away from the viewer; turn the module to face forward, place the hardware and turn it back".into());
+    }
+    Ok(())
 }
 
 struct HandleRecognition {
@@ -680,27 +568,22 @@ struct HandleRecognition {
 }
 
 fn recognize_handle(model: &ModelInfo) -> Result<HandleRecognition, String> {
-    if model.holes.is_empty() {
-        return Err("furniture.place: handle recognition: the model has no holes".into());
-    }
-    for (i, h) in model.holes.iter().enumerate() {
-        if !h.pos.iter().chain(&h.dir).all(|v| v.is_finite()) || !h.diameter.is_finite() || !h.depth.is_finite() || h.diameter <= 0.0 || h.depth < 0.0 {
-            return Err(format!("furniture.place: handle recognition: operation {} has nonfinite or invalid geometry", i + 1));
-        }
-        if (norm(h.dir) - 1.0).abs() > DIRECTION_EPS {
-            return Err(format!("furniture.place: handle recognition: operation {} has a non-unit direction", i + 1));
-        }
-    }
+    check_holes(model)?;
     let dir = [0.0, 0.0, -1.0];
-    let mut candidates: Vec<WorldHole> = model.holes.iter().copied().filter(|h| h.depth > 0.1 && same_direction(normalized(h.dir), dir)).collect();
+    let candidates: Vec<WorldHole> = model.holes.iter().copied().filter(|h| h.depth > 0.1 && same_direction(normalized(h.dir), dir)).collect();
     if candidates.is_empty() {
         return Err("furniture.place: handle recognition: no mounting holes directed along local -Z".into());
     }
     let plane = candidates.iter().map(|h| dot(h.pos, dir)).fold(f64::NEG_INFINITY, f64::max);
-    candidates.retain(|h| (dot(h.pos, dir) - plane).abs() <= PLANE_EPS);
+    let (candidates, deeper): (Vec<WorldHole>, Vec<WorldHole>) = candidates.into_iter().partition(|h| (dot(h.pos, dir) - plane).abs() <= PLANE_EPS);
+    // A wider step of the same bore is fine; a screw starting at another height means the model is not understood.
+    let same_place = |a: &WorldHole, b: &WorldHole| (a.pos[0] - b.pos[0]).hypot(a.pos[1] - b.pos[1]) < 1e-6;
+    if deeper.iter().any(|h| !candidates.iter().any(|c| same_place(c, h))) {
+        return Err("furniture.place: handle recognition: mounting holes start at different heights; the model needs calibration".into());
+    }
     let mut mounting: Vec<WorldHole> = Vec::new();
     for h in candidates {
-        if let Some(existing) = mounting.iter_mut().find(|existing| (existing.pos[0] - h.pos[0]).hypot(existing.pos[1] - h.pos[1]) < 1e-6) {
+        if let Some(existing) = mounting.iter_mut().find(|existing| same_place(existing, &h)) {
             if h.depth > existing.depth + 1e-9 || ((h.depth - existing.depth).abs() <= 1e-9 && h.diameter > existing.diameter + 1e-9) {
                 *existing = h;
             }
@@ -760,57 +643,19 @@ fn check_handle_host(part: &Part) -> Result<Frame, String> {
     Ok(frame)
 }
 
-/// The X edge of `front` opposite its hinge side, for the automatic handle scheme. The hinge side is first taken
-/// from already-placed hinge cups in the front (a large blind recess near a vertical edge); if none are found it is
-/// inferred from the cabinet body the front belongs to (a vertical side panel touching the front's left or right edge).
-/// Returns the world X coordinate to place the handle mounting-pattern center at.
-fn auto_handle_edge(front: &Part, parts: &[Part], offset: f64) -> Result<f64, String> {
-    let hinge_side: HandleSide = match hinge_side_from_cups(front).or_else(|| hinge_side_from_body(front, parts)) {
-        Some(side) => side,
-        None => {
-            return Err("furniture.place: auto handle needs the hinge side: place the hinges first or select a door attached to a cabinet body".into());
-        }
-    };
-    Ok(match hinge_side {
-        // The handle sits on the edge opposite the hinge side.
-        HandleSide::Left => front.origin[0] + front.size[0] - offset,
-        HandleSide::Right => front.origin[0] + offset,
-    })
-}
-
-/// The vertical edge of `front` that already carries hinge cups, if unambiguous: a large blind recess whose world X is
-/// near one of the front's vertical edges.
-fn hinge_side_from_cups(front: &Part) -> Option<HandleSide> {
-    let frame = front.panel.frame?;
-    let mut sides = [0usize; 2];
-    for h in front.panel.holes.iter().filter(|h| h.diameter >= MIN_CUP_DIAMETER - 0.01 && h.depth >= MIN_CUP_DEPTH) {
-        let world = frame.apply(h.pos);
-        let left = world[0] - front.origin[0];
-        let right = front.origin[0] + front.size[0] - world[0];
-        if left < right {
-            sides[0] += 1;
-        } else {
-            sides[1] += 1;
-        }
+/// World X for a handle on the edge opposite the hinges (told by their cups in the door); a drawer front has none: its centre.
+fn auto_handle_x(front: &Part, offset: f64) -> Result<f64, String> {
+    let (x0, x1) = (front.origin[0], front.origin[0] + front.size[0]);
+    if front.kind == Kind::Drawer {
+        return Ok((x0 + x1) / 2.0);
     }
-    match (sides[0], sides[1]) {
-        (n, m) if n > 0 && m == 0 => Some(HandleSide::Left),
-        (n, m) if n == 0 && m > 0 => Some(HandleSide::Right),
-        _ => None,
-    }
-}
-
-/// The vertical edge of `front` whose side panel the cabinet attaches to, when the front belongs to a cabinet. A hinge
-/// edge is a vertical `Kind::Body` panel that touches the front's left or right edge and shares its owner.
-fn hinge_side_from_body(front: &Part, parts: &[Part]) -> Option<HandleSide> {
-    let (lo, hi) = ([front.origin[0] - DIRECTION_EPS, front.origin[1] - DIRECTION_EPS], [front.origin[0] + front.size[0] + DIRECTION_EPS, front.origin[1] + front.size[1] + DIRECTION_EPS]);
-    let vertical = |p: &Part| p.owner == front.owner && p.kind == Kind::Body && p.size[0] < p.size[1];
-    let at_left = parts.iter().any(|p| vertical(p) && (p.origin[0] + p.size[0] - front.origin[0]).abs() < DIRECTION_EPS && p.origin[1] <= lo[1] && hi[1] <= p.origin[1] + p.size[1]);
-    let at_right = parts.iter().any(|p| vertical(p) && (p.origin[0] - (front.origin[0] + front.size[0])).abs() < DIRECTION_EPS && p.origin[1] <= lo[1] && hi[1] <= p.origin[1] + p.size[1]);
-    match (at_left, at_right) {
-        (true, false) => Some(HandleSide::Left),
-        (false, true) => Some(HandleSide::Right),
-        _ => None,
+    let frame = front.panel.frame.ok_or("furniture.place: the selected front has no position")?;
+    let cups = front.panel.holes.iter().filter(|h| h.diameter >= MIN_CUP_DIAMETER - 0.01 && h.depth >= MIN_CUP_DEPTH).map(|h| frame.apply(h.pos)[0]);
+    let (left, right): (Vec<f64>, Vec<f64>) = cups.partition(|x| x - x0 < x1 - x);
+    match (left.is_empty(), right.is_empty()) {
+        (false, true) => Ok(x1 - offset),
+        (true, false) => Ok(x0 + offset),
+        _ => Err("furniture.place: the hinge side is unknown: place the hinges first or choose the left or right edge".into()),
     }
 }
 
@@ -853,40 +698,6 @@ fn validate_handle_holes(front: &Part, rec: &HandleRecognition, frame: &Frame, f
     Ok(())
 }
 
-fn validate_handle_assignments(parts: &[Part], front_i: usize, rec: &HandleRecognition, frame: &Frame, front_face: f64) -> Result<(), String> {
-    let front = &parts[front_i];
-    let panels: Vec<Panel> = parts.iter().map(|p| Panel { holes: Vec::new(), ..p.panel.clone() }).collect();
-    let host_frame = front.panel.frame.ok_or("furniture.place: the selected front has no position")?;
-    for (i, h) in rec.holes.iter().enumerate() {
-        let world = WorldHole { pos: frame.apply(h.pos), dir: frame.dir(h.dir), ..*h };
-        let mut hits = Vec::new();
-        for (j, panel) in panels.iter().enumerate() {
-            let mut candidate = panel.clone();
-            if crate::panel::assign(std::slice::from_mut(&mut candidate), &[world]) == 0 {
-                hits.push((j, candidate.holes[0]));
-            }
-        }
-        if hits.len() != 1 || hits[0].0 != front_i {
-            return Err(format!("furniture.place: handle operation {} has {} host candidates or hits the wrong part", i + 1, hits.len()));
-        }
-        let assigned = hits[0].1;
-        if assigned.depth <= 0.0 {
-            return Err(format!("furniture.place: handle operation {} has no remaining depth", i + 1));
-        }
-        let entry = host_frame.apply(assigned.pos);
-        let direction = host_frame.dir(assigned.dir);
-        if (entry[2] - front_face).abs() > 0.05 || !same_direction(direction, [0.0, 0.0, -1.0]) {
-            return Err("furniture.place: a handle operation does not enter the front face".into());
-        }
-        if front.panel.holes.iter().any(|existing| {
-            norm(std::array::from_fn(|k| existing.pos[k] - assigned.pos[k])) < 1e-6 && same_direction(normalized(existing.dir), normalized(assigned.dir)) && (existing.diameter - assigned.diameter).abs() < 1e-6
-        }) {
-            return Err("furniture.place: the front already has a coincident handle hole".into());
-        }
-    }
-    Ok(())
-}
-
 fn place_handles(pr: &mut Project, path: String, hosts: Value, layout: Option<Value>) -> Result<Value, String> {
     let hosts: HandleHosts = serde_json::from_value(hosts).map_err(|e| format!("furniture.place: {e}"))?;
     let layout: HandleLayout = match layout {
@@ -894,12 +705,13 @@ fn place_handles(pr: &mut Project, path: String, hosts: Value, layout: Option<Va
         None => HandleLayout::default(),
     };
     let model = crate::library::read(std::path::Path::new(&path))?;
-    check_profile_metadata(&model, PlacementProfile::Handle)?;
+    check_category(&model, "handle")?;
     let rec = recognize_handle(&model)?;
     let parts = crate::design::build(pr)?;
     let front_i = hosts.front.find(&parts).ok_or_else(|| format!("furniture.place: front reference {}/{}/{} no longer exists", hosts.front.owner, hosts.front.id, hosts.front.nth))?;
     let front = &parts[front_i];
     check_handle_host(front)?;
+    check_faces_viewer(front, &parts)?;
     let orientation = match layout.orientation {
         HandleOrientation::Auto => {
             if front.size[0] > front.size[1] { HandleOrientation::Horizontal } else if front.size[1] > front.size[0] { HandleOrientation::Vertical } else if front.kind == Kind::Drawer { HandleOrientation::Horizontal } else { HandleOrientation::Vertical }
@@ -908,66 +720,27 @@ fn place_handles(pr: &mut Project, path: String, hosts: Value, layout: Option<Va
     };
     let center_x = front.origin[0] + front.size[0] / 2.0;
     let center_y = front.origin[1] + front.size[1] / 2.0;
-    let (target_x, target_y, offsets, scheme_name) = if let Some(anchor) = layout.anchor {
-        if layout.scheme != HandleScheme::Center || layout.top_offset.is_some() || layout.side.is_some() || layout.side_offset.is_some() || layout.vertical_offset.is_some() {
-            return Err("furniture.place: the anchor handle placement cannot be combined with scheme, top_offset, side, side_offset or vertical_offset".into());
-        }
-        if !anchor.horizontal_offset.is_finite() || anchor.horizontal_offset < 0.0 || !anchor.vertical_offset.is_finite() || anchor.vertical_offset < 0.0 {
-            return Err("furniture.place: handle anchor offsets must be finite and non-negative".into());
-        }
-        let x = match anchor.horizontal {
-            HorizontalAnchor::Center => center_x,
-            HorizontalAnchor::Auto => auto_handle_edge(front, &parts, anchor.horizontal_offset)?,
-            HorizontalAnchor::Left => front.origin[0] + anchor.horizontal_offset,
-            HorizontalAnchor::Right => front.origin[0] + front.size[0] - anchor.horizontal_offset,
-        };
-        let y = match anchor.vertical {
-            VerticalAnchor::Center => center_y,
-            VerticalAnchor::Top => front.origin[1] + front.size[1] - anchor.vertical_offset,
-            VerticalAnchor::Bottom => front.origin[1] + anchor.vertical_offset,
-        };
-        (x, y, json!({"horizontal": anchor.horizontal, "horizontal_offset": anchor.horizontal_offset, "vertical": anchor.vertical, "vertical_offset": anchor.vertical_offset}), "anchor")
-    } else {
-        match layout.scheme {
-            HandleScheme::Center => {
-                if layout.top_offset.is_some() || layout.side.is_some() || layout.side_offset.is_some() || layout.vertical_offset.is_some() {
-                    return Err("furniture.place: the center handle scheme does not use top, side or vertical offsets".into());
-                }
-                (center_x, center_y, json!({}), "center")
-            }
-            HandleScheme::Top => {
-                if layout.side.is_some() || layout.side_offset.is_some() || layout.vertical_offset.is_some() {
-                    return Err("furniture.place: the top handle scheme does not use side or vertical offsets".into());
-                }
-                let offset = layout.top_offset.unwrap_or(50.0);
-                if !offset.is_finite() || offset < 0.0 {
-                    return Err("furniture.place: top_offset must be finite and non-negative".into());
-                }
-                (center_x, front.origin[1] + front.size[1] - offset, json!({"top_offset": offset}), "top")
-            }
-            HandleScheme::Side => {
-                if layout.top_offset.is_some() {
-                    return Err("furniture.place: the side handle scheme does not use top_offset".into());
-                }
-                let side = layout.side.ok_or("furniture.place: the side handle scheme requires side left or right")?;
-                let side_offset = layout.side_offset.unwrap_or(50.0);
-                let vertical_offset = layout.vertical_offset.unwrap_or(0.0);
-                if !side_offset.is_finite() || side_offset < 0.0 || !vertical_offset.is_finite() {
-                    return Err("furniture.place: side_offset must be finite and non-negative and vertical_offset must be finite".into());
-                }
-                let x = if side == HandleSide::Left { front.origin[0] + side_offset } else { front.origin[0] + front.size[0] - side_offset };
-                let side_name = if side == HandleSide::Left { "left" } else { "right" };
-                (x, center_y + vertical_offset, json!({"side": side_name, "side_offset": side_offset, "vertical_offset": vertical_offset}), "side")
-            }
-        }
+    let anchor = layout.anchor;
+    if ![anchor.horizontal_offset, anchor.vertical_offset].iter().all(|v| v.is_finite() && *v >= 0.0) {
+        return Err("furniture.place: handle anchor offsets must be finite and non-negative".into());
+    }
+    let target_x = match anchor.horizontal {
+        HorizontalAnchor::Center => center_x,
+        HorizontalAnchor::Auto => auto_handle_x(front, anchor.horizontal_offset)?,
+        HorizontalAnchor::Left => front.origin[0] + anchor.horizontal_offset,
+        HorizontalAnchor::Right => front.origin[0] + front.size[0] - anchor.horizontal_offset,
+    };
+    let target_y = match anchor.vertical {
+        VerticalAnchor::Center => center_y,
+        VerticalAnchor::Top => front.origin[1] + front.size[1] - anchor.vertical_offset,
+        VerticalAnchor::Bottom => front.origin[1] + anchor.vertical_offset,
     };
     let front_face = front.origin[2] + front.size[2];
     let frame = handle_frame(&rec, orientation, [target_x, target_y, front_face])?;
     validate_handle_holes(front, &rec, &frame, front_face)?;
-    validate_handle_assignments(&parts, front_i, &rec, &frame, front_face)?;
-    if crate::design::furniture(pr).iter().any(|(f, existing)| f.source == path && same_frame(existing, &frame)) {
-        return Err("furniture.place: the same source and frame are already placed".into());
-    }
+    let holes = rec.holes.iter().map(|h| WorldHole { pos: frame.apply(h.pos), dir: frame.dir(h.dir), ..*h });
+    let placed = check_hits(&parts, holes, |_| (front_i, 2, front_face, [0.0, 0.0, -1.0]))?;
+    check_free(front, &placed, front_i)?;
     let id = pr.next_id();
     pr.objects.push(Object::Furniture(Furniture {
         id,
@@ -985,11 +758,10 @@ fn place_handles(pr: &mut Project, path: String, hosts: Value, layout: Option<Va
         "count": 1,
         "kind": "handle",
         "orientation": if orientation == HandleOrientation::Horizontal { "horizontal" } else { "vertical" },
-        "scheme": scheme_name,
         "pattern_span": rec.span,
         "frame": frame,
         "hole_centers": hole_centers,
-        "offsets": offsets
+        "anchor": anchor
     }))
 }
 
@@ -1000,7 +772,7 @@ fn place_hinges(pr: &mut Project, path: String, hosts: Value, layout: Option<Val
         None => HingeLayout::default(),
     };
     let model = crate::library::read(std::path::Path::new(&path))?;
-    check_profile_metadata(&model, PlacementProfile::Hinge)?;
+    check_category(&model, "hinge")?;
     let candidates = recognize_hinges(&model)?;
     let parts = crate::design::build(pr)?;
     let door_i = hosts.door.find(&parts).ok_or_else(|| format!("furniture.place: door reference {}/{}/{} no longer exists", hosts.door.owner, hosts.door.id, hosts.door.nth))?;
@@ -1014,10 +786,15 @@ fn place_hinges(pr: &mut Project, path: String, hosts: Value, layout: Option<Val
     let body_frame = check_host(body, Kind::Body, None, "body")?;
     let host_axis = project_axis(body_frame.z).map(|(axis, _)| axis).ok_or("furniture.place: the body has no project thickness axis")?;
     let geometry = infer_geometry(door, body, host_axis)?;
+    if door.panel.holes.iter().any(|h| h.diameter >= MIN_CUP_DIAMETER - 0.01) {
+        return Err("furniture.place: the door already has hinge cups".into());
+    }
     if layout.grid_origin.is_some() && !layout.system32 {
         return Err("furniture.place: grid_origin requires system32".into());
     }
+    // The 32 mm rows are counted from the end of the panel they are drilled in, wherever the cabinet stands.
     let grid_origin = layout.grid_origin.unwrap_or(0.0);
+    let grid = body.origin[geometry.layout_axis] + grid_origin;
     let end_offset = layout.end_offset.unwrap_or(100.0);
     let span = door.size[geometry.layout_axis];
     if layout.count.is_some() && !layout.count_rules.is_empty() {
@@ -1032,28 +809,36 @@ fn place_hinges(pr: &mut Project, path: String, hosts: Value, layout: Option<Val
             if door.size[0] <= rec.cup.diameter || door.size[1] <= rec.cup.diameter {
                 return Err(format!("furniture.place: the door is smaller than the {:.2} mm cup", rec.cup.diameter));
             }
-            if rec.cup.depth > door.panel.thickness + 1e-9 {
-                return Err("furniture.place: the cup is deeper than the door".into());
+            if rec.cup.depth > door.panel.thickness - MIN_CUP_FLOOR + 1e-9 {
+                return Err(format!("furniture.place: the {} mm deep cup goes through the {} mm door", rec.cup.depth, door.panel.thickness));
             }
-            if end_offset < radius {
+            if end_offset < radius + MIN_WEB {
                 return Err(format!("furniture.place: end_offset must keep the {:.2} mm cup inside the door", rec.cup.diameter));
             }
             let mut offsets = hinge_heights(span, selected_count, end_offset)?;
             if layout.system32 {
-                snap_system32(&mut offsets, door, geometry, &rec, grid_origin)?;
+                snap_system32(&mut offsets, door, geometry, &rec, grid)?;
             }
             let mut frames = Vec::with_capacity(offsets.len());
             for &offset in &offsets {
                 let frame = placement_frame(&rec, door, geometry, offset)?;
                 let cup = frame.apply(rec.cup.pos);
                 for axis in [geometry.host_axis, geometry.layout_axis] {
-                    if cup[axis] < door.origin[axis] + radius || cup[axis] > door.origin[axis] + door.size[axis] - radius {
+                    if cup[axis] < door.origin[axis] + radius + MIN_WEB || cup[axis] > door.origin[axis] + door.size[axis] - radius - MIN_WEB {
                         return Err("furniture.place: the cup does not fit inside the door with the selected body and model".into());
                     }
                 }
-                validate_assignments(&parts, door_i, body_i, &rec, &frame, geometry)?;
+                let holes = rec.holes.iter().map(|h| WorldHole { pos: frame.apply(h.pos), dir: frame.dir(h.dir), ..*h });
+                let placed = check_hits(&parts, holes, |i| match rec.roles[i] {
+                    Role::Door => (door_i, 2, door.origin[2], [0.0, 0.0, 1.0]),
+                    Role::Body => (body_i, geometry.host_axis, geometry.plate_face, geometry.plate_axis),
+                })?;
+                if placed.iter().any(|(part, h)| h.depth > parts[*part].panel.thickness + 1e-9) {
+                    return Err("furniture.place: a hole is deeper than its panel".into());
+                }
+                check_free(door, &placed, door_i)?;
                 if layout.system32 {
-                    validate_system32(&rec, &frame, geometry, grid_origin)?;
+                    validate_system32(&rec, &frame, geometry, grid)?;
                 }
                 frames.push(frame);
             }
@@ -1073,14 +858,6 @@ fn place_hinges(pr: &mut Project, path: String, hosts: Value, layout: Option<Val
         0 => return Err(first_error.unwrap_or_else(|| "furniture.place: no hinge mounting topology could be placed".into())),
         n => return Err(format!("furniture.place: {n} hinge mounting topologies satisfy the selected hosts; the model needs calibration")),
     };
-    for frame in &frames {
-        if crate::design::furniture(pr).iter().any(|(f, existing)| f.source == path && same_frame(existing, frame)) {
-            return Err("furniture.place: the same source and frame are already placed".into());
-        }
-    }
-    if door.panel.holes.iter().any(|h| h.diameter >= MIN_CUP_DIAMETER - 0.01) {
-        return Err("furniture.place: the door already has hinge cups".into());
-    }
     let mut next = pr.next_id();
     let mut children = Vec::with_capacity(frames.len());
     let mut instances = Vec::with_capacity(frames.len());

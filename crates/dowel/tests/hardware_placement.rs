@@ -36,10 +36,10 @@ fn handle_holes() -> Vec<WorldHole> {
 }
 
 fn write_model(holes: &[WorldHole]) -> std::path::PathBuf {
-    write_model_with_metadata(holes, None, None)
+    write_model_of(holes, None)
 }
 
-fn write_model_with_metadata(holes: &[WorldHole], furn_type: Option<&str>, datum_mode: Option<u8>) -> std::path::PathBuf {
+fn write_model_of(holes: &[WorldHole], furn_type: Option<&str>) -> std::path::PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let nodes = holes.iter().map(|h| Node {
         name: String::new(),
@@ -59,9 +59,6 @@ fn write_model_with_metadata(holes: &[WorldHole], furn_type: Option<&str>, datum
     let mut article = vec![leaf("Name", BValue::Str("Test model".into()))];
     if let Some(furn_type) = furn_type {
         article.push(leaf("FurnType", BValue::Str(furn_type.into())));
-    }
-    if let Some(datum_mode) = datum_mode {
-        article.push(leaf("DatumMode", BValue::U8(datum_mode)));
     }
     let header = Node { name: "Header".into(), value: BValue::Obj, children: vec![Node { name: "Article".into(), value: BValue::Obj, children: article }] };
     let file = File { sections: vec![header, Node { name: "Document".into(), value: BValue::Obj, children: vec![Node { name: "Model".into(), value: BValue::Obj, children: nodes.collect() }] }] };
@@ -185,7 +182,7 @@ fn up_and_down_placement_use_width_and_expected_hosts() {
         let out = s.execute("furniture.place", &request(&path, door, body)).unwrap();
         assert_eq!(out["opening"], opening);
         let placed = s.project.clone();
-        assert!(s.execute("furniture.place", &request(&path, door, body)).unwrap_err().contains("already placed"));
+        assert!(s.execute("furniture.place", &request(&path, door, body)).unwrap_err().contains("already has hinge cups"));
         assert_eq!(s.project, placed);
         assert_eq!(out["layout_axis"], "x");
         close(out["layout_span"].as_f64().unwrap(), 596.0);
@@ -339,7 +336,9 @@ fn invalid_models_hosts_and_layouts_are_atomic() {
         assert_eq!(s.project, before);
     }
     assert!(hinge_heights(200.0, None, 100.0).is_err());
-    assert!(hinge_heights(201.0, None, 100.0).is_ok());
+    assert!(hinge_heights(239.0, None, 100.0).is_err(), "35 mm cups would run into each other");
+    assert_eq!(hinge_heights(240.0, None, 100.0).unwrap(), [100.0, 140.0]);
+    assert!(hinge_heights(700.0, Some(1_000_000_000), 100.0).is_err());
 }
 
 #[test]
@@ -352,7 +351,7 @@ fn duplicates_procedural_hinges_and_wrong_hosts_are_rejected() {
     s.execute("furniture.place", &args).unwrap();
     let placed = s.project.clone();
     let duplicate = s.execute("furniture.place", &args).unwrap_err();
-    assert!(duplicate.contains("already placed"), "{duplicate}");
+    assert!(duplicate.contains("already has hinge cups"), "{duplicate}");
     assert_eq!(s.project, placed);
 
     let mut s = Session::new(Project::new("Procedural"));
@@ -406,7 +405,7 @@ fn overlapping_host_candidates_are_rejected() {
     let side = part_ref(&mut s, "Left side");
     let before = s.project.clone();
     let error = s.execute("furniture.place", &request(&path, door, side)).unwrap_err();
-    assert!(error.contains("host candidates"), "{error}");
+    assert!(error.contains("parts instead of one"), "{error}");
     assert_eq!(s.project, before);
 }
 
@@ -430,36 +429,26 @@ fn ambiguous_and_noncontacting_horizontal_hosts_are_atomic() {
 
 #[test]
 fn system32_aligns_both_mounting_plate_holes() {
-    for (host_name, axis, expected_offsets, expected_positions) in [
-        ("Left side", 1, [110.0, 622.0], [96.0, 128.0, 608.0, 640.0]),
-        ("Bottom", 0, [110.0, 494.0], [96.0, 128.0, 480.0, 512.0]),
-        ("Top panel", 0, [110.0, 494.0], [96.0, 128.0, 480.0, 512.0]),
-    ] {
+    // Rows are counted from the end of the drilled panel, wherever the cabinet stands.
+    for (host_name, axis, at) in [("Left side", 1, 0.0), ("Left side", 1, 1410.0), ("Bottom", 0, 0.0), ("Top panel", 0, 7.0)] {
         let path = write_model(&hinge_holes());
         let mut s = project();
+        let mut position = [0.0; 3];
+        position[axis] = at;
+        s.execute("cabinet.set", &json!({"id": 1, "position": position})).unwrap();
         let door = part_ref(&mut s, "Door");
         let body = part_ref(&mut s, host_name);
         let mut args = request(&path, door, body);
         args["layout"] = json!({"system32": true});
         let out = s.execute("furniture.place", &args).unwrap();
         assert_eq!(out["system32"], true);
-        for (actual, expected) in out["offsets"].as_array().unwrap().iter().zip(expected_offsets) {
-            close(actual.as_f64().unwrap(), expected);
-        }
         let parts = build(&s.project).unwrap();
         let body_part = body.resolve(&parts).unwrap();
         let frame = body_part.panel.frame.unwrap();
         assert_eq!(body_part.panel.holes.len(), 4);
-        let mut positions = Vec::new();
         for hole in &body_part.panel.holes {
-            let coordinate = frame.apply(hole.pos)[axis];
-            let n = coordinate / 32.0;
+            let n = (frame.apply(hole.pos)[axis] - body_part.origin[axis]) / 32.0;
             assert!((n - n.round()).abs() < 1e-8, "hole outside system32: {n}");
-            positions.push(coordinate);
-        }
-        positions.sort_by(f64::total_cmp);
-        for (actual, expected) in positions.into_iter().zip(expected_positions) {
-            close(actual, expected);
         }
         assert!(dowel::design::furniture_lost_holes(&s.project).is_empty());
     }
@@ -483,29 +472,28 @@ fn system32_rejects_non_grid_plate_patterns_on_both_axes() {
     }
 }
 
-#[test]
-fn complete_vendor_hinges_place_when_local_library_is_available() {
-    fn find(root: &std::path::Path, marker: &str) -> Option<std::path::PathBuf> {
-        fn walk(dir: &std::path::Path, marker: &str) -> Option<std::path::PathBuf> {
-            for entry in std::fs::read_dir(dir).ok()? {
-                let path = entry.ok()?.path();
-                if path.is_dir() {
-                    if let Some(found) = walk(&path, marker) {
-                        return Some(found);
-                    }
-                } else if path.file_name().is_some_and(|n| n.to_string_lossy().contains(marker)) {
-                    return Some(path);
+/// A model of the local hardware library by a piece of its file name.
+fn find(root: &std::path::Path, marker: &str) -> Option<std::path::PathBuf> {
+    fn walk(dir: &std::path::Path, marker: &str) -> Option<std::path::PathBuf> {
+        for entry in std::fs::read_dir(dir).ok()? {
+            let path = entry.ok()?.path();
+            if path.is_dir() {
+                if let Some(found) = walk(&path, marker) {
+                    return Some(found);
                 }
+            } else if path.file_name().is_some_and(|n| n.to_string_lossy().contains(marker)) {
+                return Some(path);
             }
-            None
         }
-        walk(root, marker)
+        None
     }
-    let Some(root) = std::env::var_os("DOWEL_HARDWARE_DIR") else {
-        eprintln!("skipping vendor hinge test: DOWEL_HARDWARE_DIR is not set");
-        return;
-    };
-    let root = std::path::PathBuf::from(root);
+    walk(root, marker)
+}
+
+#[test]
+#[ignore = "needs a hardware library in DOWEL_HARDWARE_DIR"]
+fn complete_vendor_hinges_place_when_local_library_is_available() {
+    let root = std::path::PathBuf::from(std::env::var_os("DOWEL_HARDWARE_DIR").expect("DOWEL_HARDWARE_DIR"));
     let markers = ["ZM-HCSL09-3DBEO", "H1, H26"];
     let mut checked = 0;
     for marker in markers {
@@ -543,8 +531,6 @@ fn handle_center_uses_actual_screws_filters_service_holes_and_persists() {
     assert_eq!(out["count"], 1);
     assert_eq!(out["kind"], "handle");
     assert_eq!(out["orientation"], "vertical");
-    assert_eq!(out["scheme"], "center");
-    assert_eq!(out["offsets"], json!({}));
     close(out["pattern_span"].as_f64().unwrap(), 128.0);
     assert_eq!(out["hole_centers"].as_array().unwrap().len(), 2);
     let id = out["id"].as_u64().unwrap() as u32;
@@ -582,13 +568,12 @@ fn handle_center_uses_actual_screws_filters_service_holes_and_persists() {
 }
 
 #[test]
-fn handle_orientation_and_schemes_use_front_geometry_and_store_offsets() {
+fn handle_orientation_follows_the_front() {
     let path = write_model(&handle_holes());
     let mut s = project_sized(1000.0, 500.0);
     let front = part_ref(&mut s, "Door");
     let out = s.execute("furniture.place", &handle_request(&path, front)).unwrap();
     assert_eq!(out["orientation"], "horizontal");
-    assert_eq!(out["scheme"], "center");
     let parts = build(&s.project).unwrap();
     let door = front.resolve(&parts).unwrap();
     let (x0, y0) = (door.origin[0], door.origin[1]);
@@ -600,39 +585,6 @@ fn handle_orientation_and_schemes_use_front_geometry_and_store_offsets() {
         close(center[0], x);
         close(center[1], y0 + h / 2.0);
         close(center[2], face);
-    }
-
-    let mut s = project_sized(1000.0, 500.0);
-    let front = part_ref(&mut s, "Door");
-    let args = json!({"path": path, "hosts": {"front": front}, "layout": {"scheme": "top", "top_offset": 40}});
-    let out = s.execute("furniture.place", &args).unwrap();
-    let parts = build(&s.project).unwrap();
-    let door = front.resolve(&parts).unwrap();
-    assert_eq!(out["scheme"], "top");
-    assert_eq!(out["offsets"], json!({"top_offset": 40.0}));
-    for center in out["hole_centers"].as_array().unwrap() {
-        close(center[1].as_f64().unwrap(), door.origin[1] + door.size[1] - 40.0);
-    }
-
-    let mut s = project();
-    let front = part_ref(&mut s, "Door");
-    let args = json!({
-        "path": path,
-        "hosts": {"front": front},
-        "layout": {"orientation": "vertical", "scheme": "side", "side": "right", "side_offset": 45, "vertical_offset": -30}
-    });
-    let out = s.execute("furniture.place", &args).unwrap();
-    let parts = build(&s.project).unwrap();
-    let door = front.resolve(&parts).unwrap();
-    assert_eq!(out["orientation"], "vertical");
-    assert_eq!(out["scheme"], "side");
-    assert_eq!(out["offsets"], json!({"side": "right", "side_offset": 45.0, "vertical_offset": -30.0}));
-    let mut centers: Vec<[f64; 3]> = out["hole_centers"].as_array().unwrap().iter().map(|v| serde_json::from_value(v.clone()).unwrap()).collect();
-    centers.sort_by(|a, b| a[1].total_cmp(&b[1]));
-    let (x, y) = (door.origin[0] + door.size[0] - 45.0, door.origin[1] + door.size[1] / 2.0 - 30.0);
-    for (center, cy) in centers.iter().zip([y - 64.0, y + 64.0]) {
-        close(center[0], x);
-        close(center[1], cy);
     }
 
     let mut s = project();
@@ -690,12 +642,6 @@ fn invalid_handles_and_hosts_are_atomic() {
         handle_request(&noncollinear, front),
         handle_request(&valid, side),
         json!({"path": valid, "hosts": {"front": front}, "layout": {"unknown": true}}),
-        json!({"path": valid, "hosts": {"front": front}, "layout": {"top_offset": 40}}),
-        json!({"path": valid, "hosts": {"front": front}, "layout": {"scheme": "side"}}),
-        json!({"path": valid, "hosts": {"front": front}, "layout": {"scheme": "top", "side": "left"}}),
-        json!({"path": valid, "hosts": {"front": front}, "layout": {"scheme": "top", "top_offset": -1}}),
-        json!({"path": valid, "hosts": {"front": front}, "layout": {"scheme": "top", "top_offset": 0}}),
-        json!({"path": valid, "hosts": {"front": front}, "layout": {"scheme": "side", "side": "left", "side_offset": 0}}),
     ];
     for args in cases {
         assert!(s.execute("furniture.place", &args).is_err(), "{args}");
@@ -714,34 +660,15 @@ fn duplicate_handles_and_coincident_holes_are_rejected() {
     let placed = s.project.clone();
     for duplicate in [handle_request(&path, front), handle_request(&same_geometry_other_file, front)] {
         let error = s.execute("furniture.place", &duplicate).unwrap_err();
-        assert!(error.contains("already placed") || error.contains("coincident"), "{error}");
+        assert!(error.contains("run into"), "{error}");
         assert_eq!(s.project, placed);
     }
 }
 
 #[test]
+#[ignore = "needs a hardware library in DOWEL_HARDWARE_DIR"]
 fn complete_vendor_handles_and_knob_place_when_local_library_is_available() {
-    fn find(root: &std::path::Path, marker: &str) -> Option<std::path::PathBuf> {
-        fn walk(dir: &std::path::Path, marker: &str) -> Option<std::path::PathBuf> {
-            for entry in std::fs::read_dir(dir).ok()? {
-                let path = entry.ok()?.path();
-                if path.is_dir() {
-                    if let Some(found) = walk(&path, marker) {
-                        return Some(found);
-                    }
-                } else if path.file_name().is_some_and(|n| n.to_string_lossy().contains(marker)) {
-                    return Some(path);
-                }
-            }
-            None
-        }
-        walk(root, marker)
-    }
-    let Some(root) = std::env::var_os("DOWEL_HARDWARE_DIR") else {
-        eprintln!("skipping vendor handle test: DOWEL_HARDWARE_DIR is not set");
-        return;
-    };
-    let root = std::path::PathBuf::from(root);
+    let root = std::path::PathBuf::from(std::env::var_os("DOWEL_HARDWARE_DIR").expect("DOWEL_HARDWARE_DIR"));
     let samples = [("ADAGIO RS452AB", 128.0, 2usize), ("128_178", 128.0, 2usize), ("BERGAMO", 0.0, 1usize)];
     let mut checked = 0;
     for (marker, span, holes) in samples {
@@ -782,64 +709,76 @@ fn handle_drawer_front_uses_drawer_kind_and_horizontal_default() {
     assert!(dowel::design::furniture_lost_holes(&s.project).is_empty());
 }
 
+/// A model that says it is something else is refused; without a type (or with an unknown one) its holes decide.
 #[test]
-fn handle_metadata_profile_and_topology_are_checked_atomically() {
-    let typed = write_model_with_metadata(&handle_holes(), Some("Handle"), Some(1));
-    let model = dowel::library::read(&typed).unwrap();
-    assert_eq!(model.kind, "Handle");
-    assert_eq!(model.datum_mode, Some(1));
-    let mut s = project();
-    let front = part_ref(&mut s, "Door");
-    s.execute("furniture.place", &handle_request(&typed, front)).unwrap();
-
-    let partial = write_model_with_metadata(&handle_holes(), Some("Handle"), None);
-    let mut s = project();
-    let front = part_ref(&mut s, "Door");
-    s.execute("furniture.place", &handle_request(&partial, front)).unwrap();
-
-    let unknown = write_model_with_metadata(&handle_holes(), Some("Series X"), Some(1));
-    let mut s = project();
-    let front = part_ref(&mut s, "Door");
-    s.execute("furniture.place", &handle_request(&unknown, front)).unwrap();
-
-    let mut s = project();
-    let before = s.project.clone();
-    let front = part_ref(&mut s, "Door");
-    let wrong_type = write_model_with_metadata(&handle_holes(), Some("Shelf support"), Some(1));
-    let error = s.execute("furniture.place", &handle_request(&wrong_type, front)).unwrap_err();
-    assert!(error.contains("identifies a shelf support") && error.contains("selected profile is handle"), "{error}");
-    assert_eq!(s.project, before);
-    let wrong_mode = write_model_with_metadata(&handle_holes(), Some("Handle"), Some(6));
-    let error = s.execute("furniture.place", &handle_request(&wrong_mode, front)).unwrap_err();
-    assert!(error.contains("DatumMode 6") && error.contains("handle profile"), "{error}");
-    assert_eq!(s.project, before);
+fn model_category_is_checked() {
+    for (holes, hinge, good, wrong) in [(handle_holes(), false, "Handle", "Shelf support"), (hinge_holes(), true, "Hinge overlay", "Handle")] {
+        for (kind, accepted) in [(Some(good), true), (None, true), (Some("Series X"), true), (Some(wrong), false)] {
+            let path = write_model_of(&holes, kind);
+            let mut s = project();
+            let before = s.project.clone();
+            let door = part_ref(&mut s, "Door");
+            let args = if hinge { request(&path, door, part_ref(&mut s, "Left side")) } else { handle_request(&path, door) };
+            let out = s.execute("furniture.place", &args);
+            assert_eq!(out.is_ok(), accepted, "{kind:?}: {out:?}");
+            if !accepted {
+                assert!(out.unwrap_err().contains(&wrong.to_lowercase()));
+                assert_eq!(s.project, before);
+            }
+        }
+    }
 }
 
+/// What would drill in a wrong place is refused with a reason, and the project stays as it was.
 #[test]
-fn hinge_metadata_profile_and_topology_are_checked_atomically() {
-    for mode in [2u8, 4, 6] {
-        let typed = write_model_with_metadata(&hinge_holes(), Some("Hinge overlay"), Some(mode));
-        let model = dowel::library::read(&typed).unwrap();
-        assert_eq!(model.kind, "Hinge overlay");
-        assert_eq!(model.datum_mode, Some(i64::from(mode)));
-        let mut s = project();
-        let door = part_ref(&mut s, "Door");
-        let side = part_ref(&mut s, "Left side");
-        s.execute("furniture.place", &request(&typed, door, side)).unwrap();
-    }
-
+fn dangerous_placements_are_refused() {
+    let hinge = write_model(&hinge_holes());
+    let handle = write_model(&handle_holes());
+    let refused = |s: &mut Session, args: &Value, why: &str| {
+        let before = s.project.clone();
+        let error = s.execute("furniture.place", args).unwrap_err();
+        assert!(error.contains(why), "{why}: {error}");
+        assert_eq!(s.project, before);
+    };
+    let with = |doors: Value, thickness: f64| {
+        let mut s = Session::new(Project::new("Refused"));
+        s.execute("material.add", &json!({"name": "Chipboard 16", "thickness": 16})).unwrap();
+        s.execute("material.add", &json!({"name": "Front", "thickness": thickness})).unwrap();
+        s.execute("cabinet.add", &json!({"width": 600, "height": 720, "depth": 500, "material": "Chipboard 16", "doors": 0})).unwrap();
+        s.execute("door.add", &doors).unwrap();
+        s
+    };
+    // A partition behind the middle of the door is not a place for hinges.
     let mut s = project();
-    let before = s.project.clone();
+    s.execute("panel.add", &json!({"material": "Chipboard 16", "plane": "vertical", "size": [500, 688], "position": [200, 16, 0], "name": "Partition"})).unwrap();
+    let (door, partition) = (part_ref(&mut s, "Door"), part_ref(&mut s, "Partition"));
+    refused(&mut s, &request(&hinge, door, partition), "not at the door's edge");
+    // A 12 mm cup in a 12 mm door would come out on its face.
+    let mut s = with(json!({"at": [300, 360], "material": "Front", "hinges": "none"}), 12.0);
+    let (door, side) = (part_ref(&mut s, "Door"), part_ref(&mut s, "Left side"));
+    refused(&mut s, &request(&hinge, door, side), "goes through");
+    // An inset door needs other hinges.
+    let mut s = with(json!({"at": [300, 360], "material": "Front", "hinges": "none", "mount": "inset"}), 16.0);
+    let (door, side) = (part_ref(&mut s, "Door"), part_ref(&mut s, "Left side"));
+    refused(&mut s, &request(&hinge, door, side), "inset");
+    // Too many hinges for the door.
+    let mut s = project();
+    let (door, side) = (part_ref(&mut s, "Door"), part_ref(&mut s, "Left side"));
+    let mut many = request(&hinge, door, side);
+    many["layout"] = json!({"count": 1_000_000_000});
+    refused(&mut s, &many, "do not fit");
+    // A handle over the hinge cups.
+    s.execute("furniture.place", &request(&hinge, door, side)).unwrap();
+    let mut over = handle_request(&handle, door);
+    over["layout"] = json!({"orientation": "horizontal", "anchor": {"horizontal": "left", "horizontal_offset": 84, "vertical": "bottom", "vertical_offset": 100}});
+    refused(&mut s, &over, "run into");
+    // A module turned to face away: +Z of its front is the inner side.
+    let mut s = with(json!({"at": [300, 360], "material": "Front", "hinges": "none"}), 16.0);
+    let id = s.execute("cabinet.explode", &json!({"id": 1})).unwrap()["id"].clone();
     let door = part_ref(&mut s, "Door");
-    let side = part_ref(&mut s, "Left side");
-    let wrong_type = write_model_with_metadata(&hinge_holes(), Some("Handle"), Some(2));
-    let error = s.execute("furniture.place", &request(&wrong_type, door, side)).unwrap_err();
-    assert!(error.contains("identifies a handle") && error.contains("selected profile is hinge"), "{error}");
-    assert_eq!(s.project, before);
-    let wrong_mode = write_model_with_metadata(&hinge_holes(), Some("Hinge overlay"), Some(1));
-    let error = s.execute("furniture.place", &request(&wrong_mode, door, side)).unwrap_err();
-    assert!(error.contains("DatumMode 1") && error.contains("hinge profile"), "{error}");
-    assert_eq!(s.project, before);
+    s.execute("object.rotate", &json!({"ids": [id, door.owner], "axis": "y", "angle": 180, "center": [300, 0, 250]})).unwrap();
+    let door = part_ref(&mut s, "Door");
+    refused(&mut s, &handle_request(&handle, door), "faces away");
 }
 
 #[test]
@@ -919,7 +858,6 @@ fn handle_anchor_places_pattern_from_selected_edges_or_center() {
         "layout": {"orientation": "horizontal", "anchor": {"horizontal": "center", "vertical": "center"}}
     });
     let out = s.execute("furniture.place", &args).unwrap();
-    assert_eq!(out["scheme"], "anchor");
     let parts = build(&s.project).unwrap();
     let door = front.resolve(&parts).unwrap();
     let mut centers: Vec<[f64; 3]> = out["hole_centers"].as_array().unwrap().iter().map(|v| serde_json::from_value(v.clone()).unwrap()).collect();
@@ -941,7 +879,7 @@ fn handle_anchor_places_pattern_from_selected_edges_or_center() {
     centers.sort_by(|a, b| a[0].total_cmp(&b[0]));
     close((centers[0][0] + centers[1][0]) / 2.0, door.origin[0] + 80.0);
     close(centers[0][1], door.origin[1] + 30.0);
-    assert_eq!(out["offsets"], json!({"horizontal": "left", "horizontal_offset": 80.0, "vertical": "bottom", "vertical_offset": 30.0}));
+    assert_eq!(out["anchor"], json!({"horizontal": "left", "horizontal_offset": 80.0, "vertical": "bottom", "vertical_offset": 30.0}));
 
     let mut s = project_sized(1000.0, 500.0);
     let front = part_ref(&mut s, "Door");
@@ -961,7 +899,8 @@ fn handle_anchor_places_pattern_from_selected_edges_or_center() {
     let before = s.project.clone();
     let front = part_ref(&mut s, "Door");
     for layout in [
-        json!({"scheme": "top", "anchor": {"horizontal": "left"}}),
+        json!({"scheme": "top"}),
+        json!({"anchor": {"horisontal": "left"}}),
         json!({"anchor": {"horizontal": "left", "horizontal_offset": -1.0}}),
     ] {
         let args = json!({"path": path, "hosts": {"front": front}, "layout": layout});
@@ -1015,7 +954,6 @@ fn handle_auto_places_on_edge_opposite_hinges() {
         "layout": {"orientation": "vertical", "anchor": {"horizontal": "auto", "horizontal_offset": 45.0, "vertical": "center"}}
     });
     let out = s.execute("furniture.place", &args).unwrap();
-    assert_eq!(out["scheme"], "anchor");
     let parts = build(&s.project).unwrap();
     let door = front.resolve(&parts).unwrap();
     let mut centers: Vec<[f64; 3]> = out["hole_centers"].as_array().unwrap().iter().map(|v| serde_json::from_value(v.clone()).unwrap()).collect();
@@ -1026,33 +964,8 @@ fn handle_auto_places_on_edge_opposite_hinges() {
 }
 
 #[test]
-fn handle_auto_uses_hinged_door_cups() {
-    // A door already hinged to the right (cups on the right edge) puts the auto handle on the left edge.
+fn handle_auto_without_hinges_is_refused() {
     let path = write_model(&handle_holes());
-    let mut s = Session::new(Project::new("Auto body"));
-    s.execute("material.add", &json!({"name": "Chipboard 16", "thickness": 16})).unwrap();
-    s.execute("cabinet.add", &json!({"width": 600, "height": 720, "depth": 500, "material": "Chipboard 16", "doors": 0})).unwrap();
-    s.execute("door.add", &json!({"at": [300, 360], "material": "Chipboard 16", "hinges": "right"})).unwrap();
-    let front = part_ref(&mut s, "Door");
-    let args = json!({
-        "path": path,
-        "hosts": {"front": front},
-        "layout": {"orientation": "vertical", "anchor": {"horizontal": "auto", "horizontal_offset": 40.0, "vertical": "center"}}
-    });
-    let out = s.execute("furniture.place", &args).unwrap();
-    let parts = build(&s.project).unwrap();
-    let door = front.resolve(&parts).unwrap();
-    let mut centers: Vec<[f64; 3]> = out["hole_centers"].as_array().unwrap().iter().map(|v| serde_json::from_value(v.clone()).unwrap()).collect();
-    centers.sort_by(|a, b| a[1].total_cmp(&b[1]));
-    for center in &centers {
-        close(center[0], door.origin[0] + 40.0);
-    }
-}
-
-#[test]
-fn handle_auto_without_hinges_or_body_is_atomic() {
-    let path = write_model(&handle_holes());
-    // A door with no hinge cups and no body panels of its own owner: auto cannot resolve a hinge side.
     let mut s = Session::new(Project::new("Auto none"));
     s.execute("material.add", &json!({"name": "Chipboard 16", "thickness": 16})).unwrap();
     s.execute("cabinet.add", &json!({"width": 600, "height": 720, "depth": 500, "material": "Chipboard 16", "doors": 0})).unwrap();
@@ -1065,6 +978,6 @@ fn handle_auto_without_hinges_or_body_is_atomic() {
         "layout": {"orientation": "vertical", "anchor": {"horizontal": "auto", "horizontal_offset": 40.0, "vertical": "center"}}
     });
     let error = s.execute("furniture.place", &args).unwrap_err();
-    assert!(error.contains("auto handle needs the hinge side"), "{error}");
+    assert!(error.contains("hinge side is unknown"), "{error}");
     assert_eq!(s.project, before);
 }

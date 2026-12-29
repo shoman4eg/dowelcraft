@@ -206,7 +206,7 @@ mod tests {
     /// Search results are drawn by row height: a long name must not make its row taller.
     #[test]
     fn matches_have_equal_height() {
-        let model = |name: &str| ModelInfo { path: format!("/lib/{name}.fr3d").into(), name: name.into(), kind: String::new(), datum_mode: None, thumbnail: None, holes: Vec::new(), lo: [0.0; 3], hi: [100.0; 3], mesh: Vec::new() };
+        let model = |name: &str| ModelInfo { path: format!("/lib/{name}.fr3d").into(), name: name.into(), kind: String::new(), thumbnail: None, holes: Vec::new(), lo: [0.0; 3], hi: [100.0; 3], mesh: Vec::new() };
         let models = [model("hinge"), model(&"hinge with a very long name ".repeat(10)), model("runner")];
         let ctx = egui::Context::default();
         let mut view = View::default();

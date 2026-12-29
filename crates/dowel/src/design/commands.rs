@@ -67,12 +67,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("furniture.add", "{path: a .fr3d file, position?: [x,y,z] min corner of the box, name?} → {id}. A hardware model: its holes go into the panels it touches; move it with object.move/rotate"),
     ("fastener.def", "{name, holes: [{panel: a|b, at, at_t?, at_tb?, dir, diameter, depth, depth_t?}], offset, step, min, max, grid?: 32 — spacing a multiple of it, centred, rows?: [below, above] — spare holes in A, rename_from?} — save a fastener scheme; rename_from: old name — renames a custom scheme and moves the model's references to the new name"),
     ("fastener.def_remove", "{name} — delete an unused custom scheme or restore a modified built-in scheme"),
-    ("furniture.place", "{path, hosts: {front: PartRef} | {door, body: PartRef}, layout?: ...} → {id, count, ...}. With one door or drawer front ({front}) places one FR3D handle: actual mounting holes along local -Z, automatic orientation by front proportions, or orientation?: auto|horizontal|vertical; scheme?: center|top|side with top_offset? (50), side?: left|right, side_offset? (50), vertical_offset? (0), or anchor?: {horizontal?: center|left|right|auto, horizontal_offset? (50), vertical?: center|top|bottom, vertical_offset? (50)} (anchor cannot be combined with scheme; horizontal auto puts the handle on the edge opposite the door's hinge side, taken from already-placed hinge cups or, failing that, from the cabinet body); offsets are measured from the relevant front edge to the mounting-pattern center. With a door and body panel ({door, body}) places complete FR3D hinges on a vertical side (left/right) or horizontal top/bottom panel (up/down); layout?: {count?, count_rules?: [{max_span, count}], end_offset?, system32?, grid_origin?}. count_rules selects the hinge count by door span and cannot be combined with count; hinge end_offset defaults to 100 mm and system32 aligns mounting-plate holes to the 32 mm grid. When FurnType is recognized it must match the selected profile; when DatumMode is present handles require mode 1 and hinges require a multi-face mode other than 1; missing metadata falls back to geometry. Handle recognition merges concentric mounting bores; hinge recognition detects the cup geometrically, merges duplicate operations, ignores markers/opposite/service holes and stores only the selected door and mounting-plate operations"),
-    ("placement.save", "{kind: handle|hinge, name, placement} — save a named placement scheme in the project"),
-    ("placement.remove", "{kind: handle|hinge, name} — remove a named placement scheme from the project"),
-    ("placement.rename", "{kind: handle|hinge, from, to} — rename a project placement scheme"),
-    ("placement.merge", "{handle_presets?: [...], hinge_presets?: [...], replace?: bool} → {added, updated, skipped} — merge placement schemes into the project"),
-    ("furniture.relink", "{map: [{from, to}]} → {changed} — change source model paths of placed hardware"),
+    ("furniture.place", "{path, hosts: {front: PartRef} | {door, body: PartRef}, layout?} → {id, count, ...}; a PartRef is `ref` from “parts”. {front} — a door or drawer front gets a handle; layout: {orientation?: auto|horizontal|vertical, anchor?: {horizontal?: center|left|right|auto, horizontal_offset?: 50, vertical?: center|top|bottom, vertical_offset?: 50}}: offsets run from the front's edge to the middle of the screws, auto — opposite the hinges. {door, body} — an overlay door gets hinges on a side, top or bottom panel at its edge; layout: {count? | count_rules?: [{max_span, count}], end_offset?: 100, system32?, grid_origin?: 0 from the panel's end}. Refused when the model is not recognised or a hole would land wrong"),
+    ("furniture.relink", "{map: [{from, to}]} → {changed} — another file for placed hardware models; refused if the new model lacks their holes"),
     ("panel.set", "{id, name?, material?, frame?: {origin, x, y, z}, ...fields} — a panel of the object tree"),
     ("panel.remove", "{id}"),
     ("block.set", "{id, name?, frame?} — a block of the object tree"),
@@ -418,8 +414,7 @@ fn apply(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String> {
         }
         "furniture.place" => return crate::hardware::place_fr3d(pr, p),
         "fastener.add" | "fastener.remove" | "fastener.set" | "fastener.auto" | "fastener.def" | "fastener.def_remove" => return fastener_cmd(pr, cmd, p),
-        "placement.save" | "placement.remove" | "placement.rename" | "placement.merge" => return placement_cmd(pr, cmd, p),
-        "furniture.relink" => return furniture_relink_cmd(pr, p),
+        "furniture.relink" => return furniture_relink(pr, p),
         "panel.contour" | "panel.corner" | "panel.cutout" | "panel.resize" | "panel.box" => return shape::command(pr, cmd, p),
         "object.move" | "object.rotate" | "object.mirror" | "object.copy" | "object.remove" | "object.reparent" | "block.create" | "block.explode" => return actions::command(pr, cmd, p),
         "cabinet.explode" | "corner.explode" | "countertop.explode" => return explode(pr, idx(p, "id")? as u32),
@@ -493,151 +488,44 @@ fn explode(pr: &mut Project, id: u32) -> Result<Value, String> {
     Ok(json!({ "id": id }))
 }
 
-/// Fasteners: `fastener.add` (between two panels), `fastener.auto` (on all panel joints),
-/// `fastener.remove`, `fastener.def` (add or replace a fastener in the library).
-fn relink_objects(list: &mut [Object], map: &[(String, String)]) -> usize {
-    let mut changed = 0;
-    for object in list {
-        match object {
-            Object::Furniture(furniture) => {
-                if let Some((_, to)) = map.iter().find(|(from, _)| *from == furniture.source) {
-                    furniture.source = to.clone();
-                    changed += 1;
-                }
-            }
-            Object::Block(block) => changed += relink_objects(&mut block.children, map),
-            Object::Panel(_) => {}
-        }
-    }
-    changed
-}
-
-fn furniture_relink_cmd(pr: &mut Project, p: &Value) -> Result<Value, String> {
+/// Other files for placed models (moved, collected beside the project). The holes are kept in the project, so a model
+/// with other holes would show one thing and drill another: refused.
+fn furniture_relink(pr: &mut Project, p: &Value) -> Result<Value, String> {
     #[derive(Deserialize)]
     struct Link {
         from: String,
         to: String,
     }
-    let links: Vec<Link> = serde_json::from_value(p.get("map").cloned().ok_or("furniture.relink: the map parameter is missing")?).map_err(|e| format!("furniture.relink: {e}"))?;
-    let map: Vec<(String, String)> = links.into_iter().map(|link| (link.from, link.to)).collect();
-    let changed = relink_objects(&mut pr.objects, &map);
+    fn walk(list: &mut [Object], from: &str, to: &str, model: &crate::library::ModelInfo) -> Result<usize, String> {
+        let mut changed = 0;
+        for object in list {
+            match object {
+                Object::Furniture(f) if f.source == from => {
+                    let near = |a: &[f64; 3], b: &[f64; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 0.01);
+                    let kept = |h: &crate::panel::WorldHole| model.holes.iter().any(|m| near(&h.pos, &m.pos) && near(&h.dir, &m.dir) && (h.diameter - m.diameter).abs() < 0.01 && (h.depth - m.depth).abs() < 0.01);
+                    if !f.holes.iter().all(kept) {
+                        return Err(format!("“{}” has other holes than “{}”: delete the old model and place the new one", model.name, f.name));
+                    }
+                    f.source = to.to_string();
+                    changed += 1;
+                }
+                Object::Block(b) => changed += walk(&mut b.children, from, to, model)?,
+                _ => {}
+            }
+        }
+        Ok(changed)
+    }
+    let links: Vec<Link> = serde_json::from_value(p.get("map").cloned().unwrap_or_default()).map_err(|e| format!("furniture.relink: {e}"))?;
+    let mut changed = 0;
+    for link in links {
+        let model = crate::library::read(std::path::Path::new(&link.to))?;
+        changed += walk(&mut pr.objects, &link.from, &link.to, &model)?;
+    }
     Ok(json!({ "changed": changed }))
 }
 
-fn placement_cmd(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String> {
-    use crate::hardware::{HandlePreset, HingePreset};
-    match cmd {
-        "placement.save" => {
-            let kind = s(p, "kind")?;
-            let name = s(p, "name")?.trim();
-            if name.is_empty() {
-                return Err("placement: a scheme name is required".into());
-            }
-            let placement = p.get("placement").ok_or("placement: the placement parameter is missing")?;
-            match kind {
-                "handle" => {
-                    let value: crate::hardware::HandlePlacement = serde_json::from_value(placement.clone()).map_err(|e| format!("placement: {e}"))?;
-                    pr.placement_schemes.save_handle(name, &value);
-                }
-                "hinge" => {
-                    let value: crate::hardware::HingePlacement = serde_json::from_value(placement.clone()).map_err(|e| format!("placement: {e}"))?;
-                    pr.placement_schemes.save_hinge(name, &value);
-                }
-                _ => return Err("placement: kind must be handle or hinge".into()),
-            }
-            Ok(json!({ "name": name }))
-        }
-        "placement.remove" => {
-            let kind = s(p, "kind")?;
-            let name = s(p, "name")?;
-            match kind {
-                "handle" => pr.placement_schemes.delete_handle(name),
-                "hinge" => pr.placement_schemes.delete_hinge(name),
-                _ => return Err("placement: kind must be handle or hinge".into()),
-            }
-            Ok(json!({ "name": name }))
-        }
-        "placement.rename" => {
-            let kind = s(p, "kind")?;
-            let from = s(p, "from")?;
-            let to = s(p, "to")?.trim();
-            if to.is_empty() {
-                return Err("placement: a scheme name is required".into());
-            }
-            let presets: &mut Vec<HandlePreset> = match kind {
-                "handle" => &mut pr.placement_schemes.handle_presets,
-                "hinge" => return {
-                    let presets = &mut pr.placement_schemes.hinge_presets;
-                    if presets.iter().any(|preset| preset.name == to && preset.name != from) {
-                        return Err(format!("placement scheme “{to}” already exists"));
-                    }
-                    let Some(preset) = presets.iter_mut().find(|preset| preset.name == from) else {
-                        return Err(format!("no project placement scheme “{from}”"));
-                    };
-                    preset.name = to.to_string();
-                    Ok(json!({ "name": to }))
-                },
-                _ => return Err("placement: kind must be handle or hinge".into()),
-            };
-            if presets.iter().any(|preset| preset.name == to && preset.name != from) {
-                return Err(format!("placement scheme “{to}” already exists"));
-            }
-            let Some(preset) = presets.iter_mut().find(|preset| preset.name == from) else {
-                return Err(format!("no project placement scheme “{from}”"));
-            };
-            preset.name = to.to_string();
-            Ok(json!({ "name": to }))
-        }
-        _ => {
-            let replace = p.get("replace").and_then(Value::as_bool).unwrap_or(false);
-            let handles: Vec<HandlePreset> = match p.get("handle_presets") {
-                Some(value) => serde_json::from_value(value.clone()).map_err(|e| format!("placement: handle_presets: {e}"))?,
-                None => Vec::new(),
-            };
-            let hinges: Vec<HingePreset> = match p.get("hinge_presets") {
-                Some(value) => serde_json::from_value(value.clone()).map_err(|e| format!("placement: hinge_presets: {e}"))?,
-                None => Vec::new(),
-            };
-            let (mut added, mut updated, mut skipped) = (0usize, 0usize, 0usize);
-            for preset in handles {
-                let name = preset.name.trim();
-                if name.is_empty() {
-                    return Err("placement: a scheme name is required".into());
-                }
-                if pr.placement_schemes.handle_presets.iter().any(|existing| existing.name == name) {
-                    if replace {
-                        pr.placement_schemes.save_handle(name, &preset.placement);
-                        updated += 1;
-                    } else {
-                        skipped += 1;
-                    }
-                } else {
-                    pr.placement_schemes.save_handle(name, &preset.placement);
-                    added += 1;
-                }
-            }
-            for preset in hinges {
-                let name = preset.name.trim();
-                if name.is_empty() {
-                    return Err("placement: a scheme name is required".into());
-                }
-                if pr.placement_schemes.hinge_presets.iter().any(|existing| existing.name == name) {
-                    if replace {
-                        pr.placement_schemes.save_hinge(name, &preset.placement);
-                        updated += 1;
-                    } else {
-                        skipped += 1;
-                    }
-                } else {
-                    pr.placement_schemes.save_hinge(name, &preset.placement);
-                    added += 1;
-                }
-            }
-            Ok(json!({ "added": added, "updated": updated, "skipped": skipped }))
-        }
-    }
-}
-
+/// Fasteners: `fastener.add` (between two panels), `fastener.auto` (on all panel joints),
+/// `fastener.remove`, `fastener.def` (add or replace a fastener in the library).
 fn fastener_cmd(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String> {
     match cmd {
         "fastener.def" => {

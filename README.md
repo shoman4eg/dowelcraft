@@ -97,6 +97,7 @@ The macOS archive also has `Dowel Craft.app`.
 - **Fastener scheme editor:** your own drilling schemes — face and edge holes with a section of the joint, offsets, spacing, article, price, composite fasteners.
 - **Hinges and drawer runners** come with doors and drawers, with their own drilling.
 - **Bazis hardware models** (`.fr3d`: baskets, hinges, handles, sockets) — a folder library with previews; their holes are drilled into the panels they touch.
+- **Automatic hinges and handles:** select a door and a side panel (or a front) and press “Place” — a `.fr3d` hinge or handle is put where it belongs and drilled into both parts; doubtful cases are refused with a reason.
 - **Drilling scheme** on the part drawings, with hole coordinates.
 
 ### Viewing
@@ -131,7 +132,7 @@ The macOS archive also has `Dowel Craft.app`.
 - Autosave keeps recovery copies of unsaved projects separately from project files; after a crash they can be recovered, saved as a copy or removed. The interval and the on/off switch are in Edit → Settings. Before replacing materials, exploding modules and other bulk operations, local backups are created; File → Local backups… restores them.
 - English and Russian: the window (Edit → Settings → Language; English by default), and the command line and MCP server with `--lang ru` or `DOWEL_LANG=ru` (messages, part names, cutting maps, drawings, CSV).
 - Every hotkey is configurable. A panel pulled out into a window comes back with “View → Put the panels back”.
-- Named handle and hinge placement schemes are stored both inside `.dcraft` and in the global `settings.json`; existing conflicts are compared explicitly, and schemes can be exported/imported as JSON. Used `.fr3d` models can be collected beside the project, and File → Project dependencies… shows found or missing external models and allows replacing them.
+- “Project dependencies” collects the used `.fr3d` models beside the project, so its folder can be moved to another computer, and shows missing ones.
 - An AI assistant can edit the project right in the open window (Linux and macOS).
 
 ## Screenshots

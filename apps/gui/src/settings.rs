@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-pub use dowel::hardware::{HandlePlacement, HandlePreset, HingeCountRule, HingePlacement, HingePreset};
+use dowel::hardware::{HandleAnchor, HandleOrientation, HingeCountRule};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -23,7 +23,9 @@ pub struct Settings {
     /// Size of the whole window's text and controls: 1 is normal, 1.25 is a quarter larger.
     pub scale: f32,
     /// Last confirmed placement options for handles and hinges (kept between projects and launches).
+    #[serde(deserialize_with = "lenient")]
     pub place: PlaceSettings,
+    #[serde(deserialize_with = "lenient")]
     pub autosave: AutosaveSettings,
 }
 
@@ -51,15 +53,109 @@ impl AutosaveSettings {
     }
 }
 
+/// Where a handle goes: the `layout` of `furniture.place`.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct HandlePlacement {
+    pub orientation: HandleOrientation,
+    pub anchor: HandleAnchor,
+}
+
+/// How many hinges and where along the door.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct HingePlacement {
+    pub auto_count: bool,
+    pub count: usize,
+    pub end_offset: f64,
+    pub system32: bool,
+    pub grid_origin: f64,
+    pub count_rules: Vec<HingeCountRule>,
+}
+
+impl Default for HingePlacement {
+    fn default() -> Self {
+        let rule = |max_span, count| HingeCountRule { max_span, count };
+        HingePlacement { auto_count: true, count: 2, end_offset: 100.0, system32: false, grid_origin: 0.0, count_rules: vec![rule(900.0, 2), rule(1600.0, 3), rule(2000.0, 4), rule(100000.0, 5)] }
+    }
+}
+
+impl HingePlacement {
+    /// The `layout` of `furniture.place`.
+    pub fn layout(&self) -> serde_json::Value {
+        let mut layout = serde_json::json!({ "end_offset": self.end_offset, "system32": self.system32 });
+        if !self.auto_count {
+            layout["count"] = self.count.into();
+        } else if !self.count_rules.is_empty() {
+            layout["count_rules"] = serde_json::json!(self.count_rules);
+        }
+        if self.system32 {
+            layout["grid_origin"] = self.grid_origin.into();
+        }
+        layout
+    }
+}
+
+/// A named placement scheme.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Preset<T> {
+    pub name: String,
+    pub placement: T,
+}
+
+/// Hardware placement: the last used settings and named schemes.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct PlaceSettings {
     pub handle: HandlePlacement,
     pub hinge: HingePlacement,
-    pub handle_presets: Vec<HandlePreset>,
-    pub hinge_presets: Vec<HingePreset>,
-    pub active_handle_preset: Option<String>,
-    pub active_hinge_preset: Option<String>,
+    pub handle_presets: Vec<Preset<HandlePlacement>>,
+    pub hinge_presets: Vec<Preset<HingePlacement>>,
+}
+
+/// Schemes in a file, to pass on to someone.
+#[derive(Serialize, Deserialize)]
+pub struct SchemeFile {
+    format: String,
+    #[serde(default)]
+    pub handle_presets: Vec<Preset<HandlePlacement>>,
+    #[serde(default)]
+    pub hinge_presets: Vec<Preset<HingePlacement>>,
+}
+
+impl SchemeFile {
+    const FORMAT: &str = "dowel-craft-placement-schemes/1";
+
+    pub fn from_settings(s: &PlaceSettings) -> Self {
+        SchemeFile { format: Self::FORMAT.into(), handle_presets: s.handle_presets.clone(), hinge_presets: s.hinge_presets.clone() }
+    }
+
+    pub fn parse(text: &str) -> Result<Self, String> {
+        serde_json::from_str(text).ok().filter(|f: &Self| f.format == Self::FORMAT).ok_or_else(|| "not a file with placement schemes".into())
+    }
+
+    /// Add the schemes; the user's own ones are never replaced. Returns how many were added.
+    pub fn add_to(self, s: &mut PlaceSettings) -> usize {
+        fn add<T: PartialEq>(list: &mut Vec<Preset<T>>, new: Vec<Preset<T>>) -> usize {
+            let before = list.len();
+            for mut p in new {
+                if list.iter().any(|old| old.name == p.name && old.placement == p.placement) {
+                    continue;
+                }
+                let name = p.name.clone();
+                let mut n = 2;
+                while list.iter().any(|old| old.name == p.name) {
+                    p.name = format!("{name} ({n})");
+                    n += 1;
+                }
+                list.push(p);
+            }
+            list.len() - before
+        }
+        let added = add(&mut s.handle_presets, self.handle_presets) + add(&mut s.hinge_presets, self.hinge_presets);
+        s.sanitize();
+        added
+    }
 }
 
 fn valid_count_rules(rules: &[HingeCountRule]) -> bool {
@@ -71,12 +167,11 @@ fn valid_count_rules(rules: &[HingeCountRule]) -> bool {
     })
 }
 
-fn sanitize_handle(h: &mut HandlePlacement, defaults: &HandlePlacement) {
-    if !h.horizontal_offset.is_finite() || h.horizontal_offset < 0.0 {
-        h.horizontal_offset = defaults.horizontal_offset;
-    }
-    if !h.vertical_offset.is_finite() || h.vertical_offset < 0.0 {
-        h.vertical_offset = defaults.vertical_offset;
+fn sanitize_handle(h: &mut HandlePlacement) {
+    for v in [&mut h.anchor.horizontal_offset, &mut h.anchor.vertical_offset] {
+        if !v.is_finite() || *v < 0.0 {
+            *v = 50.0;
+        }
     }
 }
 
@@ -96,64 +191,17 @@ fn sanitize_hinge(h: &mut HingePlacement, defaults: &HingePlacement) {
 }
 
 impl PlaceSettings {
-    /// Replace corrupt or nonsensical persisted numbers with the defaults; a dialog cannot apply them.
+    /// Replace nonsensical numbers with the defaults.
     pub fn sanitize(&mut self) {
-        let defaults = PlaceSettings::default();
-        sanitize_handle(&mut self.handle, &defaults.handle);
-        sanitize_hinge(&mut self.hinge, &defaults.hinge);
-        for preset in &mut self.handle_presets {
-            sanitize_handle(&mut preset.placement, &defaults.handle);
-        }
-        for preset in &mut self.hinge_presets {
-            sanitize_hinge(&mut preset.placement, &defaults.hinge);
-        }
-        if self.active_handle_preset.as_ref().is_some_and(|name| !self.handle_presets.iter().any(|preset| &preset.name == name)) {
-            self.active_handle_preset = None;
-        }
-        if self.active_hinge_preset.as_ref().is_some_and(|name| !self.hinge_presets.iter().any(|preset| &preset.name == name)) {
-            self.active_hinge_preset = None;
-        }
+        let defaults = HingePlacement::default();
+        self.handle_presets.iter_mut().map(|p| &mut p.placement).chain([&mut self.handle]).for_each(sanitize_handle);
+        self.hinge_presets.iter_mut().map(|p| &mut p.placement).chain([&mut self.hinge]).for_each(|h| sanitize_hinge(h, &defaults));
     }
+}
 
-    pub fn save_handle_preset(&mut self, name: &str, placement: &HandlePlacement) {
-        let name = name.trim();
-        if name.is_empty() {
-            return;
-        }
-        if let Some(preset) = self.handle_presets.iter_mut().find(|preset| preset.name == name) {
-            preset.placement = placement.clone();
-        } else {
-            self.handle_presets.push(HandlePreset { name: name.to_string(), placement: placement.clone() });
-        }
-        self.active_handle_preset = Some(name.to_string());
-    }
-
-    pub fn save_hinge_preset(&mut self, name: &str, placement: &HingePlacement) {
-        let name = name.trim();
-        if name.is_empty() {
-            return;
-        }
-        if let Some(preset) = self.hinge_presets.iter_mut().find(|preset| preset.name == name) {
-            preset.placement = placement.clone();
-        } else {
-            self.hinge_presets.push(HingePreset { name: name.to_string(), placement: placement.clone() });
-        }
-        self.active_hinge_preset = Some(name.to_string());
-    }
-
-    pub fn delete_handle_preset(&mut self, name: &str) {
-        self.handle_presets.retain(|preset| preset.name != name);
-        if self.active_handle_preset.as_deref() == Some(name) {
-            self.active_handle_preset = None;
-        }
-    }
-
-    pub fn delete_hinge_preset(&mut self, name: &str) {
-        self.hinge_presets.retain(|preset| preset.name != name);
-        if self.active_hinge_preset.as_deref() == Some(name) {
-            self.active_hinge_preset = None;
-        }
-    }
+/// A part of the settings this version cannot read falls back to its defaults without taking the rest along.
+fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -234,104 +282,41 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
-    use dowel::hardware::{HandleOrientation, HorizontalAnchor, VerticalAnchor};
+    use dowel::hardware::{HorizontalAnchor, VerticalAnchor};
 
     use super::*;
 
-    #[test]
-    fn place_defaults_keep_previous_strategy() {
-        let p = PlaceSettings::default();
-        assert_eq!(p.handle.orientation, HandleOrientation::Auto);
-        assert_eq!(p.handle.horizontal, HorizontalAnchor::Center);
-        assert_eq!(p.handle.horizontal_offset, 50.0);
-        assert_eq!(p.handle.vertical, VerticalAnchor::Center);
-        assert_eq!(p.handle.vertical_offset, 50.0);
-        assert!(p.hinge.auto_count);
-        assert_eq!(p.hinge.count, 2);
-        assert_eq!(p.hinge.end_offset, 100.0);
-        assert!(!p.hinge.system32);
-        assert_eq!(p.hinge.grid_origin, 0.0);
-        assert_eq!(
-            p.hinge.count_rules,
-            vec![
-                HingeCountRule { max_span: 900.0, count: 2 },
-                HingeCountRule { max_span: 1600.0, count: 3 },
-                HingeCountRule { max_span: 2000.0, count: 4 },
-                HingeCountRule { max_span: 100000.0, count: 5 },
-            ]
-        );
-        assert!(p.handle_presets.is_empty() && p.hinge_presets.is_empty());
-        assert!(p.active_handle_preset.is_none() && p.active_hinge_preset.is_none());
+    fn handle(offset: f64) -> HandlePlacement {
+        HandlePlacement { orientation: HandleOrientation::Vertical, anchor: HandleAnchor { horizontal: HorizontalAnchor::Right, horizontal_offset: offset, vertical: VerticalAnchor::Top, vertical_offset: 30.0 } }
     }
 
     #[test]
-    fn old_settings_gain_place_defaults_and_custom_values_roundtrip() {
+    fn place_settings_load_and_survive_bad_values() {
         let old: Settings = serde_json::from_str(r#"{"language":"ru","scale":1.25}"#).unwrap();
-        assert_eq!(old.place, PlaceSettings::default());
-        assert_eq!(old.autosave, AutosaveSettings::default());
+        assert_eq!((&old.place, old.autosave), (&PlaceSettings::default(), AutosaveSettings::default()));
+        let newer: Settings = serde_json::from_str(r#"{"language":"ru","place":{"handle":{"orientation":"diagonal"}}}"#).unwrap();
+        assert_eq!((newer.language.as_str(), newer.place), ("ru", PlaceSettings::default()));
 
-        let mut s = Settings::default();
-        s.place.handle = HandlePlacement {
-            orientation: HandleOrientation::Vertical,
-            horizontal: HorizontalAnchor::Right,
-            horizontal_offset: 42.0,
-            vertical: VerticalAnchor::Top,
-            vertical_offset: 30.0,
-        };
-        s.place.hinge = HingePlacement { auto_count: false, count: 3, end_offset: 120.0, system32: true, grid_origin: 16.0, ..Default::default() };
-        s.autosave = AutosaveSettings { enabled: false, interval_minutes: 15 };
-        let json = serde_json::to_string(&s).unwrap();
-        let back: Settings = serde_json::from_str(&json).unwrap();
+        let mut s = Settings { place: PlaceSettings { handle: handle(42.0), hinge: HingePlacement { auto_count: false, count: 3, ..Default::default() }, handle_presets: vec![Preset { name: "Mine".into(), placement: handle(80.0) }], ..Default::default() }, ..Default::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back.place, s.place);
-        assert_eq!(back.autosave, s.autosave);
+
+        s.place.handle.anchor.horizontal_offset = f64::NAN;
+        s.place.hinge = HingePlacement { count: 0, end_offset: f64::INFINITY, grid_origin: f64::NAN, count_rules: vec![HingeCountRule { max_span: 0.0, count: 1 }], ..Default::default() };
+        s.place.sanitize();
+        assert_eq!((s.place.handle.anchor.horizontal_offset, s.place.hinge), (50.0, HingePlacement::default()));
     }
 
+    /// Imported schemes never replace the user's own.
     #[test]
-    fn place_settings_sanitize_bad_values() {
-        let mut broken = PlaceSettings {
-            handle: HandlePlacement { horizontal_offset: -1.0, vertical_offset: f64::NAN, ..Default::default() },
-            hinge: HingePlacement { count: 0, end_offset: f64::INFINITY, grid_origin: f64::NAN, count_rules: vec![HingeCountRule { max_span: 0.0, count: 1 }], ..Default::default() },
-            ..Default::default()
-        };
-        broken.sanitize();
-        assert_eq!(broken, PlaceSettings::default());
-
-        let mut custom = PlaceSettings {
-            handle: HandlePlacement { orientation: HandleOrientation::Vertical, horizontal: HorizontalAnchor::Left, horizontal_offset: 40.0, vertical: VerticalAnchor::Bottom, vertical_offset: 25.0 },
-            hinge: HingePlacement { auto_count: false, count: 4, end_offset: 120.0, system32: true, grid_origin: 16.0, ..Default::default() },
-            handle_presets: vec![HandlePreset { name: "Right bottom".into(), placement: HandlePlacement { horizontal: HorizontalAnchor::Right, horizontal_offset: 80.0, vertical: VerticalAnchor::Bottom, vertical_offset: 90.0, ..Default::default() } }],
-            hinge_presets: vec![HingePreset { name: "Three".into(), placement: HingePlacement { auto_count: false, count: 3, ..Default::default() } }],
-            active_handle_preset: Some("Right bottom".into()),
-            active_hinge_preset: Some("Missing".into()),
-        };
-        let mut expected = custom.clone();
-        expected.active_hinge_preset = None;
-        custom.sanitize();
-        assert_eq!(custom, expected);
-    }
-
-    #[test]
-    fn named_place_presets_save_update_and_delete() {
-        let mut place = PlaceSettings::default();
-        let first = HandlePlacement { horizontal: HorizontalAnchor::Right, horizontal_offset: 80.0, vertical: VerticalAnchor::Bottom, vertical_offset: 90.0, ..Default::default() };
-        place.save_handle_preset("  Right bottom  ", &first);
-        assert_eq!(place.active_handle_preset.as_deref(), Some("Right bottom"));
-        assert_eq!(place.handle_presets, vec![HandlePreset { name: "Right bottom".into(), placement: first.clone() }]);
-
-        let updated = HandlePlacement { orientation: HandleOrientation::Vertical, ..first };
-        place.save_handle_preset("Right bottom", &updated);
-        assert_eq!(place.handle_presets.len(), 1);
-        assert_eq!(place.handle_presets[0].placement, updated);
-
-        let hinge = HingePlacement { auto_count: false, count: 3, end_offset: 120.0, system32: true, ..Default::default() };
-        place.save_hinge_preset("Three on 32", &hinge);
-        assert_eq!(place.active_hinge_preset.as_deref(), Some("Three on 32"));
-        assert_eq!(place.hinge_presets[0].placement, hinge);
-
-        place.delete_handle_preset("Right bottom");
-        assert!(place.handle_presets.is_empty());
-        assert!(place.active_handle_preset.is_none());
-        assert_eq!(place.active_hinge_preset.as_deref(), Some("Three on 32"));
+    fn schemes_travel_by_file() {
+        let theirs = PlaceSettings { handle_presets: vec![Preset { name: "Standard".into(), placement: handle(10.0) }, Preset { name: "Same".into(), placement: handle(5.0) }], ..Default::default() };
+        let text = serde_json::to_string(&SchemeFile::from_settings(&theirs)).unwrap();
+        let mut mine = PlaceSettings { handle_presets: vec![Preset { name: "Standard".into(), placement: handle(99.0) }, Preset { name: "Same".into(), placement: handle(5.0) }], ..Default::default() };
+        assert_eq!(SchemeFile::parse(&text).unwrap().add_to(&mut mine), 1);
+        let names: Vec<_> = mine.handle_presets.iter().map(|p| (p.name.as_str(), p.placement.anchor.horizontal_offset)).collect();
+        assert_eq!(names, [("Standard", 99.0), ("Same", 5.0), ("Standard (2)", 10.0)]);
+        assert!(SchemeFile::parse("{}").is_err() && SchemeFile::parse(r#"{"format":"other"}"#).is_err());
     }
 
     #[test]

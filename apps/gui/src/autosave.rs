@@ -579,7 +579,6 @@ impl App {
         self.card = 0;
         self.error = None;
         self.after_switch();
-        self.sync_placement_schemes_from_project();
     }
 }
 

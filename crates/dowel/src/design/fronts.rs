@@ -144,7 +144,8 @@ pub fn door(pr: &mut Project, p: &Value) -> Result<Value, String> {
             // Mounting plate goes on the upright's inner face.
             let face = if left_side { stand.origin[0] + stand.size[0] } else { stand.origin[0] };
             let stand_front = stand.origin[2] + stand.size[2];
-            for dy in crate::hardware::hinge_heights(h, None, 100.0)? {
+            // A low door: closer to its ends, so that the cups do not run into each other.
+            for dy in crate::hardware::hinge_heights(h, None, if h < 240.0 { h / 4.0 } else { 100.0 })? {
                 let y = y0 + dy;
                 let mut f = hinge(edge_x, inward, y, z, face, stand_front);
                 f.id = next;

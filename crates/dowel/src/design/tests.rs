@@ -1132,56 +1132,36 @@ fn builtin_fastener_schemes() {
     assert_eq!(s.project, before);
 }
 
+/// Placed models take another file only if it has the holes they were placed with.
 #[test]
-fn placement_schemes_are_project_data_with_commands_undo_and_merge() {
-    let mut s = Session::new(Project::new("Placement schemes"));
-    let handle = json!({"orientation": "vertical", "horizontal": "right", "horizontal_offset": 42.0, "vertical": "bottom", "vertical_offset": 25.0});
-    s.execute("placement.save", &json!({"kind": "handle", "name": " Right bottom ", "placement": handle})).unwrap();
-    assert_eq!(s.project.placement_schemes.handle_presets.len(), 1);
-    assert_eq!(s.project.placement_schemes.handle_presets[0].name, "Right bottom");
-    let hinge = json!({"auto_count": false, "count": 3, "end_offset": 90.0, "system32": false, "grid_origin": 0.0, "count_rules": []});
-    s.execute("placement.save", &json!({"kind": "hinge", "name": "Three", "placement": hinge})).unwrap();
-    let merged = s.execute("placement.merge", &json!({
-        "handle_presets": [
-            {"name": "Right bottom", "placement": {"orientation": "horizontal"}},
-            {"name": "New", "placement": {"orientation": "auto"}}
-        ],
-        "replace": false
-    })).unwrap();
-    assert_eq!(merged, json!({"added": 1, "updated": 0, "skipped": 1}));
-    assert_eq!(s.project.placement_schemes.handle_presets[0].placement.orientation, crate::hardware::HandleOrientation::Vertical);
-    let merged = s.execute("placement.merge", &json!({
-        "handle_presets": [{"name": "Right bottom", "placement": {"orientation": "horizontal"}}],
-        "replace": true
-    })).unwrap();
-    assert_eq!(merged, json!({"added": 0, "updated": 1, "skipped": 0}));
-    assert_eq!(s.project.placement_schemes.handle_presets[0].placement.orientation, crate::hardware::HandleOrientation::Horizontal);
-    s.execute("placement.rename", &json!({"kind": "handle", "from": "New", "to": "Copied"})).unwrap();
-    assert!(s.project.placement_schemes.handle_presets.iter().any(|preset| preset.name == "Copied"));
-    let loaded = Project::load(&s.project.save()).unwrap();
-    assert_eq!(loaded.placement_schemes, s.project.placement_schemes);
-    let before = s.project.clone();
-    assert!(s.execute("placement.rename", &json!({"kind": "handle", "from": "Missing", "to": "X"})).is_err());
-    assert_eq!(s.project, before);
-    s.execute("placement.remove", &json!({"kind": "hinge", "name": "Three"})).unwrap();
-    assert!(s.project.placement_schemes.hinge_presets.is_empty());
-    s.execute("undo", &json!({})).unwrap();
-    assert_eq!(s.project.placement_schemes.hinge_presets.len(), 1);
-}
-
-#[test]
-fn furniture_relink_updates_nested_hardware_and_is_undoable() {
-    let furniture = |id, source: &str| crate::design::Furniture { id, name: "Handle".into(), kind: "Handle".into(), source: source.into(), frame: Frame::IDENTITY, holes: Vec::new(), lo: [0.0; 3], hi: [0.0; 3] };
+fn furniture_relink_checks_the_holes() {
+    let dir = std::env::temp_dir().join(format!("dowel-relink-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Two models: a drilled panel and an empty one.
+    let model = |name: &str, holes: bool| {
+        let mut m = Session::new(Project::new(name));
+        m.execute("material.add", &json!({"name": "Board", "thickness": 16})).unwrap();
+        m.execute("cabinet.add", &json!({"width": 600, "height": 720, "depth": 500, "material": "Board", "fastener": if holes { json!("Confirmat 7x50") } else { json!(null) }})).unwrap();
+        let path = dir.join(format!("{name}.fr3d"));
+        crate::write(&path, crate::export::b3d(&m.project).unwrap()).unwrap();
+        path.display().to_string()
+    };
+    let (drilled, empty) = (model("drilled", true), model("empty", false));
+    let holes = crate::library::read(std::path::Path::new(&drilled)).unwrap().holes;
+    assert!(!holes.is_empty());
+    let furniture = |id| crate::design::Furniture { id, name: "Handle".into(), kind: "Handle".into(), source: "old/H.fr3d".into(), frame: Frame::IDENTITY, holes: holes.clone(), lo: [0.0; 3], hi: [0.0; 3] };
     let mut s = Session::new(Project::new("Relink"));
-    s.project.objects.push(Object::Block(Block { id: 10, name: "Group".into(), frame: Frame::IDENTITY, children: vec![Object::Furniture(furniture(11, "old/H.fr3d"))] }));
-    s.project.objects.push(Object::Furniture(furniture(12, "old/H.fr3d")));
+    s.project.objects.push(Object::Block(Block { id: 10, name: "Group".into(), frame: Frame::IDENTITY, children: vec![Object::Furniture(furniture(11))] }));
+    s.project.objects.push(Object::Furniture(furniture(12)));
     let before = s.project.clone();
-    let out = s.execute("furniture.relink", &json!({"map": [{"from": "old/H.fr3d", "to": "hardware/H.fr3d"}]})).unwrap();
-    assert_eq!(out, json!({"changed": 2}));
-    let sources: Vec<String> = furniture_sources(&s.project);
-    assert_eq!(sources, vec!["hardware/H.fr3d", "hardware/H.fr3d"]);
+    assert!(s.execute("furniture.relink", &json!({"map": [{"from": "old/H.fr3d", "to": empty}]})).unwrap_err().contains("other holes"));
+    assert!(s.execute("furniture.relink", &json!({"map": [{"from": "old/H.fr3d", "to": "missing.fr3d"}]})).is_err());
+    assert_eq!(s.project, before);
+    assert_eq!(s.execute("furniture.relink", &json!({"map": [{"from": "old/H.fr3d", "to": drilled}]})).unwrap(), json!({"changed": 2}));
+    assert_eq!(furniture_sources(&s.project), vec![drilled.clone(), drilled]);
     s.execute("undo", &json!({})).unwrap();
     assert_eq!(s.project, before);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 fn furniture_sources(project: &Project) -> Vec<String> {

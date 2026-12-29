@@ -463,17 +463,13 @@ impl App {
             ui.separator();
             ui.heading(crate::i18n::t("Placement schemes"));
             ui.horizontal_wrapped(|ui| {
-                if ui.button(crate::i18n::t("Export all shared schemes…")).clicked() {
-                    self.export_shared_placement_schemes();
+                if ui.button(crate::i18n::t("Export schemes…")).clicked() {
+                    self.export_schemes();
                 }
-                if ui.button(crate::i18n::t("Import schemes into shared settings…")).clicked() {
-                    self.import_shared_placement_schemes();
-                }
-                if ui.button(crate::i18n::t("Show scheme conflicts")).clicked() {
-                    self.open_scheme_conflicts();
+                if ui.button(crate::i18n::t("Import schemes…")).on_hover_text(crate::i18n::t("A scheme whose name is taken is added under a new one")).clicked() {
+                    self.import_schemes();
                 }
             });
-            ui.weak(crate::i18n::t("Shared schemes are kept in settings.json and are also saved in each project that uses them."));
             ui.separator();
             let g = &mut self.settings.grid;
             ui.heading(crate::i18n::t("Grid"));

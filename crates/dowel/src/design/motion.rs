@@ -38,7 +38,8 @@ pub fn motions(parts: &[Part], hinges: &[[f64; 3]]) -> Vec<Option<Motion>> {
                 let (on_left, on_right) = (at_edge(x0 + 20.0), at_edge(x1 - 20.0));
                 let at_horizontal = |y: f64| hinges.iter().filter(|h| (h[1] - y).abs() < 40.0 && h[0] >= x0 - EPS && h[0] <= x1 + EPS).count();
                 let (on_bottom, on_top) = (at_horizontal(p.origin[1] + 20.0), at_horizontal(hi(p, 1) - 20.0));
-                if on_left == 0 && on_right == 0 && on_bottom != on_top {
+                // A hinge in a corner counts for both edges: the edge with more of them wins, a side one on a tie.
+                if on_bottom.max(on_top) > on_left.max(on_right) && on_bottom != on_top {
                     let bottom = on_bottom > on_top;
                     out[i] = Some(Motion::SwingX { y: if bottom { p.origin[1] } else { hi(p, 1) }, z: hi(p, 2), side: if bottom { 1.0 } else { -1.0 } });
                 } else {

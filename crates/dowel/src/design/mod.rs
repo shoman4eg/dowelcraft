@@ -422,9 +422,6 @@ pub struct Project {
     /// Custom fastener library; empty — the default library ([`crate::fasteners::library`]).
     #[serde(default)]
     pub fastener_defs: Vec<crate::fasteners::Def>,
-    /// Named handle and hinge placement schemes saved with the project.
-    #[serde(default, skip_serializing_if = "crate::hardware::PlacementSchemes::is_empty")]
-    pub placement_schemes: crate::hardware::PlacementSchemes,
     /// Guide lines: parts snap to them when dragged or resized.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guides: Vec<Guide>,
@@ -485,7 +482,6 @@ impl Project {
             objects: Vec::new(),
             fasteners: Vec::new(),
             fastener_defs: Vec::new(),
-            placement_schemes: Default::default(),
             guides: Vec::new(),
         }
     }
@@ -512,29 +508,45 @@ impl Project {
             + self.defs().iter().filter(|d| d.items.iter().any(|(item, _)| is(item))).count()
     }
 
-    pub fn resolve_hardware_sources(&mut self, project_file: &std::path::Path) {
-        fn walk(list: &mut [Object], dir: &std::path::Path) {
+    /// Paths of the hardware models, in blocks too.
+    fn hardware_sources(&mut self) -> Vec<&mut String> {
+        fn walk<'a>(list: &'a mut [Object], out: &mut Vec<&'a mut String>) {
             for object in list {
                 match object {
-                    Object::Furniture(furniture) => {
-                        if furniture.source.is_empty() || std::path::Path::new(&furniture.source).is_absolute() {
-                            continue;
-                        }
-                        let candidate = dir.join(&furniture.source);
-                        if candidate.is_file() {
-                            let resolved = std::path::absolute(&candidate).unwrap_or(candidate);
-                            furniture.source = resolved.display().to_string();
-                        }
-                    }
-                    Object::Block(block) => walk(&mut block.children, dir),
+                    Object::Furniture(f) => out.push(&mut f.source),
+                    Object::Block(b) => walk(&mut b.children, out),
                     Object::Panel(_) => {}
                 }
             }
         }
-        let file = std::path::absolute(project_file).unwrap_or_else(|_| project_file.to_path_buf());
-        if let Some(dir) = file.parent() {
-            walk(&mut self.objects, dir);
+        let mut out = Vec::new();
+        walk(&mut self.objects, &mut out);
+        out
+    }
+
+    /// Models kept beside the project file are written relative to it (`save_for`); in memory an existing one has its full path.
+    pub fn resolve_hardware_sources(&mut self, project_file: &std::path::Path) {
+        let Some(dir) = std::path::absolute(project_file).ok().and_then(|p| p.parent().map(std::path::Path::to_path_buf)) else { return };
+        for source in self.hardware_sources() {
+            let file = dir.join(&*source);
+            if std::path::Path::new(source).is_relative() && !source.is_empty() && file.is_file() {
+                *source = file.display().to_string();
+            }
         }
+    }
+
+    /// The text of the project file `project_file`: models inside its folder are written relative to it, so the folder can be
+    /// moved; the others keep their full paths.
+    pub fn save_for(&self, project_file: &std::path::Path) -> String {
+        let mut copy = self.clone();
+        if let Some(dir) = std::path::absolute(project_file).ok().and_then(|p| p.parent().map(std::path::Path::to_path_buf)) {
+            for source in copy.hardware_sources() {
+                if let Ok(inside) = std::path::Path::new(&*source).strip_prefix(&dir) {
+                    *source = inside.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+                }
+            }
+        }
+        copy.save()
     }
 
     pub fn load(json: &str) -> Result<Self, String> {

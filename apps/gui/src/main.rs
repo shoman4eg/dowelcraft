@@ -17,7 +17,6 @@ mod keys;
 mod library;
 mod live;
 mod place;
-mod placement_schemes;
 mod portability;
 mod settings;
 mod structure;
@@ -521,7 +520,6 @@ struct App {
     recovery_dialog: Option<autosave::SnapshotDialog>,
     backups_dialog: Option<autosave::SnapshotDialog>,
     dependencies_dialog: Option<portability::DependencyDialog>,
-    scheme_conflicts: Option<Vec<String>>,
     /// The active project has unsaved changes.
     dirty: bool,
     /// Ask "Save changes?" before closing a tab.
@@ -565,6 +563,8 @@ struct App {
     fastener_outside: bool,
     /// The fastener-scheme editor is open while Some.
     fastener_editor: Option<fastener_editor::FastenerEditor>,
+    /// A text field had the focus last frame: egui drops it on Escape before the windows are drawn.
+    typing: bool,
     /// Contour diagram click action and its size (radius, chamfer leg, cutout radius), mm.
     contour_tool: (ContourTool, f64),
     /// New groove: width, depth, offset from the edge (mm), on the front face.
@@ -635,7 +635,6 @@ impl Default for App {
             recovery_dialog,
             backups_dialog: None,
             dependencies_dialog: None,
-            scheme_conflicts: None,
             session: Some(Session::new(Project::new(&crate::i18n::t("New project")))),
             job: Job::from_project(Project::new(&crate::i18n::t("New project"))),
             path: None,
@@ -673,6 +672,7 @@ impl Default for App {
             fastener_kind: dowel::fasteners::library().first().map(|d| d.name.clone()).unwrap_or_default(),
             fastener_outside: false,
             fastener_editor: None,
+            typing: false,
             library: Library::new(settings.library_dirs.clone()),
             script: None,
             problems: None,
@@ -731,7 +731,6 @@ impl App {
                 self.path = Some(path);
                 self.error = None;
                 self.card = 0;
-                self.sync_placement_schemes_from_project();
                 self.refresh();
             }
             Err(e) => self.error = Some(e),
@@ -803,6 +802,11 @@ impl App {
         }
     }
 
+    /// Escape for a window or tool: not one typed into a field or an open list.
+    fn escape(&self, ctx: &egui::Context) -> bool {
+        ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !self.typing && !egui::Popup::is_any_open(ctx)
+    }
+
     /// Make a tab visible (active in its group).
     fn show_pane(&mut self, pane: Pane) {
         if matches!(pane, Pane::Model | Pane::Parts | Pane::Cut) {
@@ -872,8 +876,7 @@ impl App {
     /// Write our project to a file; it becomes the tab's file.
     fn save_to(&mut self, p: PathBuf) -> Result<(), String> {
         let s = self.session.as_ref().ok_or("The Bazis model is open read-only")?;
-        let project = crate::portability::project_for_save(&s.project, &p);
-        dowel::write(&p, project.save()).map_err(|e| format!("{}: {e}", p.display()))?;
+        dowel::write(&p, s.project.save_for(&p)).map_err(|e| format!("{}: {e}", p.display()))?;
         self.status = format!("Saved: {}", p.display());
         self.dirty = false;
         self.autosave.remove_document(self.doc_id);
@@ -992,7 +995,7 @@ impl eframe::App for App {
             }
         }
         // Esc leaves the tool, and with no tool active, clears the selection.
-        if !ctx.text_edit_focused() && self.fastener_editor.is_none() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if self.fastener_editor.is_none() && self.escape(&ctx) {
             if self.fill.is_some() || self.modify.is_some() || self.fastening || self.ruler.is_some() || self.guiding.is_some() || self.drawing.is_some() {
                 (self.fill, self.modify, self.fastening, self.ruler, self.guiding, self.guide_drag, self.drawing) = (None, None, false, None, None, None, None);
             } else {
@@ -1106,7 +1109,7 @@ impl eframe::App for App {
         self.recovery_window(&ctx);
         self.backups_window(&ctx);
         self.dependencies_window(&ctx);
-        self.scheme_conflicts_window(&ctx);
+        self.typing = ctx.text_edit_focused();
         self.take_screenshot(&ctx);
     }
 }
@@ -1542,6 +1545,7 @@ impl App {
         self.selection.iter().filter_map(|s| s.find(parts)).collect()
     }
 
+    /// A door and a carcass panel selected together: hinges go between them.
     fn hinge_selection(&self) -> Option<(dowel::hardware::PartRef, dowel::hardware::PartRef)> {
         let parts = self.parts.as_ref().ok()?;
         if self.selection.len() != 2 || self.furniture_sel.is_some() {
@@ -1561,6 +1565,7 @@ impl App {
         Some((door?, body?))
     }
 
+    /// One door or drawer front selected: a handle goes on it.
     fn front_selection(&self) -> Option<dowel::hardware::PartRef> {
         let parts = self.parts.as_ref().ok()?;
         if self.selection.len() != 1 || self.furniture_sel.is_some() {
@@ -1605,8 +1610,7 @@ impl App {
         if let Some(m) = self.meshes.get(source) {
             return m.clone();
         }
-        let resolved = crate::portability::resolve_source(source, self.path.as_deref(), &self.library.dirs).unwrap_or_else(|| std::path::PathBuf::from(source));
-        let mesh = match dowel::library::read(&resolved) {
+        let mesh = match dowel::library::read(std::path::Path::new(source)) {
             Ok(m) => m.mesh,
             Err(e) => {
                 eprintln!("[hardware] {e}");
