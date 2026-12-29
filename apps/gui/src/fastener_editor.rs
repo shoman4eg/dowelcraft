@@ -76,6 +76,11 @@ impl FastenerEditor {
         self.error = Some(t("The scheme was changed or removed outside the editor; saving writes what you see here"));
     }
 
+    /// The tab is being closed: "Discard unsaved changes?".
+    pub(crate) fn ask_close(&mut self) {
+        self.pending = Some(Action::Close);
+    }
+
     /// A copy under a new name, not saved yet.
     fn duplicate(&mut self) {
         let mut copy = self.draft.clone();

@@ -111,6 +111,15 @@ impl App {
 
     /// Close, asking first if there are unsaved changes.
     pub(crate) fn request_close(&mut self, i: usize) {
+        // Unsaved edits in the tab's scheme editor: it asks about them itself, the tab stays.
+        if self.scheme_dirty(i) {
+            self.switch_doc(i);
+            if let Some(e) = &mut self.fastener_editor {
+                e.ask_close();
+            }
+            self.quitting = false;
+            return;
+        }
         let (dirty, title) = if i == self.active { (self.dirty, self.doc_title()) } else { (self.docs[i].dirty, self.docs[i].title()) };
         if dirty {
             self.close_ask = Some(CloseAsk { index: i, title });
@@ -152,7 +161,7 @@ impl App {
         if !self.quitting || self.close_ask.is_some() {
             return;
         }
-        let next = (0..self.docs.len()).find(|&i| if i == self.active { self.dirty } else { self.docs[i].dirty });
+        let next = (0..self.docs.len()).find(|&i| self.scheme_dirty(i) || if i == self.active { self.dirty } else { self.docs[i].dirty });
         match next {
             Some(i) => {
                 self.switch_doc(i);
@@ -167,7 +176,12 @@ impl App {
     }
 
     fn any_dirty(&self) -> bool {
-        self.dirty || self.docs.iter().enumerate().any(|(i, d)| i != self.active && d.dirty)
+        self.dirty || self.docs.iter().enumerate().any(|(i, d)| i != self.active && d.dirty || self.scheme_dirty(i))
+    }
+
+    fn scheme_dirty(&self, i: usize) -> bool {
+        let editor = if i == self.active { &self.fastener_editor } else { &self.docs[i].fastener_editor };
+        editor.as_ref().is_some_and(|e| e.dirty())
     }
 
     /// The "Save changes?" window before closing a tab.

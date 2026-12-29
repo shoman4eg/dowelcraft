@@ -756,15 +756,16 @@ impl App {
 
     /// Same, returning the command's response (e.g. `{id}` of the new object); `None` on error.
     fn exec_ret(&mut self, cmd: &str, p: Value) -> Option<Value> {
-        if autosave::is_bulk_operation(cmd, &p) {
-            self.backup_before_operation();
-        }
         let Some(s) = &mut self.session else {
             eprintln!("[command] {cmd}: no own project (a Bazis file is open read-only)");
             return None;
         };
+        let before = autosave::is_bulk_operation(cmd, &p).then(|| s.project.clone());
         match s.execute(cmd, &p) {
             Ok(r) => {
+                if let Some(before) = before {
+                    self.keep_backup(&before);
+                }
                 eprintln!("[command] {cmd} {p} → {}", if r.is_null() { "ok".into() } else { r.to_string() });
                 if !matches!(cmd, "parts" | "check" | "project.get") {
                     self.dirty = true;
@@ -1775,10 +1776,19 @@ impl App {
         } else {
             let Some(s) = &mut self.session else { return };
             let r = rt.finish(s);
+            self.script_changed(&r);
             ScriptWin { name, rt: None, done: Some(r) }
         };
         self.script = Some(win);
         self.refresh();
+    }
+
+    /// A script's changes are unsaved edits like any other.
+    fn script_changed(&mut self, r: &script::Run) {
+        if r.error.is_none() && r.changes > 0 {
+            self.dirty = true;
+            self.edits = self.edits.saturating_add(1);
+        }
     }
 
     /// Script window: its forms, messages, "Apply" / "Cancel".
@@ -1827,7 +1837,11 @@ impl App {
             }
         }
         if apply && let (Some(rt), Some(s)) = (win.rt.take(), &mut self.session) {
-            win.done = Some(rt.finish(s));
+            let r = rt.finish(s);
+            self.script_changed(&r);
+            if let Some(win) = &mut self.script {
+                win.done = Some(r);
+            }
             self.refresh();
             return;
         }

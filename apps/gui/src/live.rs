@@ -125,9 +125,6 @@ impl App {
         if cmd == "window.info" {
             return Ok(json!({ "name": self.doc_title(), "path": self.path, "dirty": self.dirty, "editable": self.session.is_some() }));
         }
-        if cmd == "project.replace" {
-            self.backup_before_operation();
-        }
         let Some(s) = &mut self.session else {
             return Err(t("the window shows a Bazis model, read-only — press “Make editable”"));
         };
@@ -139,7 +136,9 @@ impl App {
                 if params.get("base") != Some(&serde_json::to_value(&s.project).map_err(|e| e.to_string())?) {
                     return Err(t("the project in the window changed while the script ran (an edit or another tab) — run the script again"));
                 }
+                let before = s.project.clone();
                 s.apply_project(Project::load(text)?)?;
+                self.keep_backup(&before);
                 self.dirty = true;
                 self.edits = self.edits.saturating_add(1);
                 self.error = None;
