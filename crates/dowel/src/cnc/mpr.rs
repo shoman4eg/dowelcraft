@@ -12,7 +12,7 @@ const POCKET: f64 = 20.0;
 fn write(s: &mut String, p: &Program, _name: &str) -> fmt::Result {
     let [l, b, h] = p.size;
     write!(s, "[H\nVERSION=\"4.0 Alpha\"\nINCH=\"0\"\nOP=\"0\"\nFM=\"1\"\nFW=\"700\"\nVIEW=\"NOMIRROR\"\n_BSX={l:.6}\n_BSY={b:.6}\n_BSZ={h:.6}\n \n")?;
-    // Contours are numbered: the milling refers to them. An outline is declared before the work, a groove right before its milling.
+    // Contours are numbered: the milling refers to them. Outlines are declared before the work, a groove right before its milling.
     let mut contours = 0;
     let mut declare = |s: &mut String, op: &Op| -> Result<(usize, usize, f64), fmt::Error> {
         let Some((points, depth)) = op.path(h) else { return Ok((0, 0, 0.0)) };
@@ -24,16 +24,16 @@ fn write(s: &mut String, p: &Program, _name: &str) -> fmt::Result {
         }
         Ok((contours, points.len() - 1, depth))
     };
-    // A part has one outline at most.
-    let mut shape = (0, 0, 0.0);
-    if let Some(op) = p.ops.iter().find(|o| matches!(o, Op::Outline(_))) {
-        shape = declare(s, op)?;
+    let mut shapes = Vec::new();
+    for op in p.ops.iter().filter(|o| matches!(o, Op::Outline { .. })) {
+        shapes.push(declare(s, op)?);
     }
+    let mut shapes = shapes.into_iter();
     write!(s, "<100 \\WerkStck\\\nLA=\"{}\"\nBR=\"{}\"\nDI=\"{}\"\nFNX=\"0\"\nFNY=\"0\"\nAX=\"0\"\nAY=\"0\"\n", n(l), n(b), n(h))?;
     // One drill after another; pockets go after the face holes.
     let key = |o: &Op| match *o {
         Op::Face { dia, depth, .. } => (u8::from(dia >= POCKET), dia, depth),
-        Op::Outline(_) => (2, 0.0, 0.0),
+        Op::Outline { .. } => (2, 0.0, 0.0),
         Op::Edge { end, dia, depth, .. } => (3 + end as u8, dia, depth),
         Op::Groove { .. } => (7, 0.0, 0.0),
     };
@@ -62,11 +62,18 @@ fn write(s: &mut String, p: &Program, _name: &str) -> fmt::Result {
                 };
                 write!(s, "<103 \\BohrHoriz\\\nXA=\"{}\"\nYA=\"{}\"\nZA=\"{}\"\nDU=\"{}\"\nTI=\"{}\"\nBM=\"{mode}\"\nAN=\"1\"\nAB=\"0\"\n", n(x), n(y), n(*z), n(*dia), n(*depth))?;
             }
-            // The cutter runs outside an outline and along the middle of a groove; ZA is what is left under it.
-            Op::Groove { .. } | Op::Outline(_) => {
-                let outline = matches!(op, Op::Outline(_));
-                let (contour, last, depth) = if outline { shape } else { declare(s, op)? };
-                let (lead, side, feed, offset, bottom) = if outline { ("TAN", "WRKR", "0", "", "@0".to_string()) } else { ("SEN", "NoWRK", "STANDARD", "0", n(h - depth)) };
+            // The cutter runs on the right of an outline and along the middle of a groove; ZA is what is left under it.
+            Op::Groove { .. } | Op::Outline { .. } => {
+                let declared = if let Op::Outline { .. } = op { shapes.next() } else { None };
+                let (contour, last, depth) = match declared {
+                    Some(shape) => shape,
+                    None => declare(s, op)?,
+                };
+                let (lead, side, feed, offset, bottom) = match op {
+                    // Inside a cutout there may be no room for a side approach: straight down.
+                    Op::Outline { inside, .. } => (if *inside { "SEN" } else { "TAN" }, "WRKR", "0", "", "@0".to_string()),
+                    _ => ("SEN", "NoWRK", "STANDARD", "0", n(h - depth)),
+                };
                 write!(s, "<105 \\Konturfraesen\\\nEA=\"{contour}:0\"\nMDA=\"{lead}\"\nRK=\"{side}\"\nEE=\"{contour}:{last}\"\nMDE=\"{lead}_AB\"\nEM=\"0\"\nRI=\"1\"\nTNO=\"\"\nS_=\"STANDARD\"\nF_=\"{feed}\"\nAB=\"{offset}\"\nZA=\"{bottom}\"\nSTUFEN=\"0\"\nZSTART=\"0\"\nANZZST=\"1\"\n")?;
             }
         }

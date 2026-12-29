@@ -232,7 +232,7 @@ impl Server {
                     path.display(),
                     job.panels.len(),
                     if self.session.is_some() { "" } else { " (a Bazis model, read-only)" }
-                );
+                ) + &job.warning().map(|w| format!("\n{w}")).unwrap_or_default();
                 self.job = job;
                 self.path = Some(path);
                 Ok(text(msg))
@@ -241,7 +241,7 @@ impl Server {
                 let path = PathBuf::from(str_arg("path")?);
                 let job = Job::open(&path)?;
                 let p = job.import();
-                let msg = t(format!("Imported parts: {}, materials: {}. Save it with project_save and a .dcraft path.", p.panels().len(), p.materials.len()));
+                let msg = t(format!("Imported parts: {}, materials: {}. Save it with project_save and a .dcraft path.", p.panels().len(), p.materials.len())) + &job.warning().map(|w| format!("\n{w}")).unwrap_or_default();
                 self.session = Some(Session::new(p));
                 self.path = None;
                 self.refresh();

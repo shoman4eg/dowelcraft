@@ -104,6 +104,9 @@ fn run(args: &[String]) -> Result<(), String> {
         "design" => return design_cmd(path, &args[2..]),
         "import" => {
             let job = Job::open(Path::new(path))?;
+            if let Some(w) = job.warning() {
+                eprintln!("{w}");
+            }
             let p = job.import();
             let out = opt(args, "-o").map(PathBuf::from).unwrap_or_else(|| Path::new(path).with_extension("dcraft"));
             dowel::write(&out, p.save()).map_err(|e| format!("{}: {e}", out.display()))?;
@@ -177,6 +180,10 @@ fn run(args: &[String]) -> Result<(), String> {
     let job = Job::open(Path::new(path))?;
     if !job.skipped.is_empty() {
         eprintln!("{}", t(format!("boards skipped, contour not understood: {} ({})", job.skipped.len(), job.skipped.join(", "))));
+    }
+    // The CNC list tells it itself.
+    if let Some(w) = job.warning().filter(|_| cmd != "cnc") {
+        eprintln!("{w}");
     }
     let sheet = sheet_arg(args)?;
     let sheet_for = |m: &str| sheet.unwrap_or_else(|| job.sheet(m, DEFAULT_SHEET));

@@ -425,6 +425,13 @@ pub struct Project {
     /// Guide lines: parts snap to them when dragged or resized.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guides: Vec<Guide>,
+    /// Cutout objects of the imported Bazis model that were not read: exports remind of them.
+    #[serde(default, skip_serializing_if = "none_unread")]
+    pub unread_cutouts: usize,
+}
+
+fn none_unread(n: &usize) -> bool {
+    *n == 0
 }
 
 /// A guide line across the whole model at `at` mm along `axis` (0 — X, a vertical line in the front view; 1 — Y,
@@ -483,6 +490,7 @@ impl Project {
             fasteners: Vec::new(),
             fastener_defs: Vec::new(),
             guides: Vec::new(),
+            unread_cutouts: 0,
         }
     }
 

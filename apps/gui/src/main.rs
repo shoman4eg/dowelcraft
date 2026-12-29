@@ -733,7 +733,7 @@ impl App {
                 self.start = false;
                 self.show_pane(Pane::Model);
                 self.path = Some(path);
-                self.error = None;
+                self.error = self.job.warning();
                 self.card = 0;
                 self.refresh();
             }

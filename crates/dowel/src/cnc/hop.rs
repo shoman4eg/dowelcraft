@@ -30,10 +30,10 @@ fn write(s: &mut String, p: &Program, name: &str) -> fmt::Result {
                 };
                 writeln!(s, "HorzB ({},{},{},{},{},0,0,{angle},0,0,0,0)", n(x), n(y), n(*z), n(*dia), n(-depth))
             }
-            Op::Groove { .. } | Op::Outline(_) => {
+            Op::Groove { .. } | Op::Outline { .. } => {
                 let Some((points, depth)) = op.path(h) else { continue };
-                // The cutter runs outside an outline and along the middle of a groove.
-                let side = if matches!(op, Op::Outline(_)) { 2 } else { 0 };
+                // The cutter runs on the right of an outline and along the middle of a groove.
+                let side = if matches!(op, Op::Outline { .. }) { 2 } else { 0 };
                 for (k, [x, y]) in points.iter().enumerate() {
                     let (x, y, z) = (n(*x), n(*y), n(-depth));
                     if k == 0 { writeln!(s, "SP ({x},{y},{z},{side},0,_ANF,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)") } else { writeln!(s, "G01 ({x},{y},{z},0,0,0)") }?;

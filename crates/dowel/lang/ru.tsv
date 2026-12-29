@@ -1128,8 +1128,8 @@ not in the programs:	не вошло в программы:
 {}: grooves are not written	{}: пазы не записаны
 {}: the contour is not milled	{}: фрезеровка контура не записана
 the contour is not closed and is not milled	контур не замкнут, фрезеровки нет
-cutouts are not milled	внутренние вырезы не фрезеруются
-the contour has arcs and is not milled	в контуре есть дуги, он не фрезеруется
+a cutout or an inner corner is too tight for a cutter ⌀{} mm: not milled	вырез или внутренний угол слишком тесный для фрезы ⌀{} мм: не фрезеруется
+inner corners of radius {} mm are rounded by the cutter	внутренние углы радиусом {} мм скруглит сама фреза
 holes at an angle or inside a cutout are not drilled	наклонные отверстия и отверстия в торцах вырезов не сверлятся
 a groove that is not open to one face is not milled	паз, не открытый на одну из сторон, не фрезеруется
 choose at least one CNC format	выберите хотя бы один станок
@@ -1147,6 +1147,7 @@ a cup is as deep as the part is thick: not drilled, or it would come out on the 
 a hole in an end comes out of the part: check it	отверстие в торец выходит за деталь: проверьте
 edge banding of the shaped sides is not in the list	кромка фигурных сторон в список не попала
 {}: the groove's width ({} mm) is set by the tool	{}: ширина паза ({} мм) зависит от инструмента
+Bazis “multi-purpose cutouts” are not read, the parts come without them: {}. Add these cutouts and grooves by hand	«Многофункциональные вырезы» Базиса не читаются, детали без них: {}. Добавьте эти вырезы и пазы вручную
 parts without a program, their contour is not understood: {}	детали без программы, контур не разобран: {}
 unknown CNC format “{}”, there are: {}	неизвестный формат ЧПУ «{}», есть: {}
 Saved programs: {} → {}	Сохранено программ: {} → {}

@@ -90,7 +90,7 @@ fn write(s: &mut String, p: &Program, name: &str) -> fmt::Result {
                 d.closed(&layer, &[corner(a, -1.0), corner(b, -1.0), corner(b, 1.0), corner(a, 1.0)])?;
             }
             // The contour is already drawn.
-            Op::Outline(_) => {}
+            Op::Outline { .. } => {}
         }
     }
     let text = d.layer("NAME", 210);

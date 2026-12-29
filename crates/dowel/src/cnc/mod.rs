@@ -27,6 +27,8 @@ mod tcn;
 const EPS: f64 = 0.01;
 /// Marks for screws up to this diameter are made by hand, not on the machine.
 const MARK: f64 = 2.0;
+/// The cutter contours are made for (declared in BPP, set on the machine in the others).
+const CUTTER: f64 = 10.0;
 /// Blind by nature from this diameter: hinge cups and cam locks.
 const CUP: f64 = 15.0;
 
@@ -102,8 +104,9 @@ pub enum Op {
     Edge { end: End, at: f64, z: f64, dia: f64, depth: f64 },
     /// By the middle of the groove.
     Groove { a: [f64; 2], b: [f64; 2], width: f64, depth: f64 },
-    /// The outline of a shaped part, counterclockwise, cut through; the first point is in the middle of its longest side.
-    Outline(Vec<[f64; 2]>),
+    /// The outline of a shaped part or (`inside`) of its cutout, cut through; from the middle of the longest side back to it.
+    /// The outline runs counterclockwise, a cutout clockwise: the cutter is always on the right.
+    Outline { path: Vec<[f64; 2]>, inside: bool },
 }
 
 impl Op {
@@ -111,7 +114,7 @@ impl Op {
     fn path(&self, thickness: f64) -> Option<(Vec<[f64; 2]>, f64)> {
         match self {
             Op::Groove { a, b, depth, .. } => Some((vec![*a, *b], *depth)),
-            Op::Outline(points) => Some((points.clone(), thickness)),
+            Op::Outline { path, .. } => Some((path.clone(), thickness)),
             _ => None,
         }
     }
@@ -133,6 +136,7 @@ pub struct Program {
 #[derive(Clone, Debug)]
 pub struct PartPrograms {
     pub pos: String,
+    pub designation: String,
     pub name: String,
     pub material: String,
     pub count: usize,
@@ -187,11 +191,6 @@ fn missing(e: &Edge, banded: bool) -> f64 {
     }
 }
 
-/// The same for a contour segment.
-fn missing_at(p: &Panel, segment: usize, banded: bool) -> f64 {
-    p.edges.iter().filter(|e| e.segment == segment).map(|e| missing(e, banded)).reduce(f64::max).unwrap_or(0.0)
-}
-
 impl Lay<'_> {
     fn new(p: &Panel, up: bool, banded: bool) -> Lay<'_> {
         let trim = SIDES.map(|s| p.side_max(s, |e| missing(e, banded)));
@@ -238,13 +237,7 @@ impl Lay<'_> {
     /// The contour as laid; laying a face down mirrors it, so arcs change direction.
     fn segs(&self) -> Result<Vec<Seg>, String> {
         let mirrored = self.swap ^ self.flip[0] ^ self.flip[1];
-        // A side of the blank is sawn in one line, whatever banding its pieces have.
-        let by = |i: usize| match self.p.rect_side(i) {
-            Some(side) => SIDES.iter().position(|s| *s == side).map_or(0.0, |k| self.trim[k]),
-            None => missing_at(self.p, i, self.banded),
-        };
-        let by: Vec<f64> = (0..self.p.segs.len()).map(by).collect();
-        let segs = contour::inset(&self.p.segs, &by)?;
+        let segs = self.p.contour_without(|e| missing(e, self.banded))?;
         Ok(segs
             .into_iter()
             .map(|s| match s {
@@ -256,32 +249,109 @@ impl Lay<'_> {
     }
 }
 
-/// Outline of a part that is not a plain rectangle; an error says what cannot be milled.
-fn outline(segs: &[Seg], size: [f64; 3]) -> Result<Option<Vec<[f64; 2]>>, &'static str> {
-    let Ok(loops) = contour::loops(segs) else { return Err("the contour is not closed and is not milled") };
-    if loops.len() > 1 {
-        return Err("cutouts are not milled");
+/// What is milled along the contour: cutouts first, then the outline if the part is not a plain rectangle. The material is on
+/// the left of a path, the cutter on the right. Arcs become chords 0.01 mm deep: every format knows straight lines.
+fn milling(segs: &[Seg], size: [f64; 3], notes: &mut BTreeSet<String>) -> Vec<Op> {
+    let Ok(loops) = contour::loops(segs) else {
+        notes.insert(t("the contour is not closed and is not milled"));
+        return Vec::new();
+    };
+    let area = |pts: &[[f64; 2]]| (0..pts.len()).map(|i| (pts[i], pts[(i + 1) % pts.len()])).map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum::<f64>();
+    let chords = |segs: &[Seg]| segs.iter().flat_map(|s| contour::tessellate(s, EPS)).collect::<Vec<_>>();
+    let mut loops: Vec<(f64, Vec<Seg>)> = loops
+        .iter()
+        .map(|lp| lp.iter().map(|&(i, back)| if back { contour::reversed(&segs[i]) } else { segs[i] }).collect::<Vec<_>>())
+        .map(|lp| (area(&chords(&lp)), lp))
+        .collect();
+    // The outline is the largest and goes last: the part is still held while its cutouts are made.
+    loops.sort_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
+    let last = loops.len().saturating_sub(1);
+    let mut out = Vec::new();
+    for (k, (area, mut lp)) in loops.into_iter().enumerate() {
+        let inside = k < last;
+        if (area < 0.0) != inside {
+            lp.reverse();
+            lp = lp.iter().map(contour::reversed).collect();
+        }
+        match path(&lp, inside, size, notes) {
+            Ok(path) => out.extend(path.map(|path| Op::Outline { path, inside })),
+            Err(TooTight) => {
+                notes.insert(t(format!("a cutout or an inner corner is too tight for a cutter ⌀{CUTTER} mm: not milled")));
+            }
+        }
     }
-    let Some(outer) = loops.first() else { return Ok(None) };
+    out
+}
+
+/// The cutter cannot follow a contour.
+struct TooTight;
+
+/// The cutter goes along the whole path on its right touching no other side.
+fn fits(pts: &[[f64; 2]]) -> bool {
+    let (r, k) = (CUTTER / 2.0, pts.len());
+    let away = |c: [f64; 2], j: usize| {
+        let (a, b) = (pts[j], pts[(j + 1) % k]);
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let u = (((c[0] - a[0]) * d[0] + (c[1] - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1])).clamp(0.0, 1.0);
+        (c[0] - a[0] - d[0] * u).hypot(c[1] - a[1] - d[1] * u) >= r - 0.05
+    };
+    (0..k).all(|i| {
+        let (a, b) = (pts[i], pts[(i + 1) % k]);
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let len = d[0].hypot(d[1]);
+        let steps = (len.ceil() as usize).max(1);
+        let centers: Vec<[f64; 2]> = (0..=steps).map(|s| s as f64 / steps as f64).map(|u| [a[0] + d[0] * u + d[1] / len * r, a[1] + d[1] * u - d[0] / len * r]).collect();
+        let next = [(i + 1) % k, (i + k - 1) % k];
+        // In a corner the neighbour is in the way, but not along the whole side.
+        centers.iter().any(|c| next.iter().all(|&j| away(*c, j))) && centers.iter().all(|c| (0..k).filter(|j| *j != i && !next.contains(j)).all(|j| away(*c, j)))
+    })
+}
+
+/// Tool path along a closed contour, from the middle of its longest side; none for a rectangle as large as the part.
+fn path(lp: &[Seg], inside: bool, size: [f64; 3], notes: &mut BTreeSet<String>) -> Result<Option<Vec<[f64; 2]>>, TooTight> {
+    let tight = |r: f64| r < CUTTER / 2.0 - EPS;
     let mut pts: Vec<[f64; 2]> = Vec::new();
-    for &(i, back) in outer {
-        let Seg::Line { a, b } = segs[i] else { return Err("the contour has arcs and is not milled") };
-        pts.push(if back { b } else { a });
+    for (i, s) in lp.iter().enumerate() {
+        match *s {
+            // The cutter goes inside this arc. A rounding smaller than the cutter becomes a corner: the cutter rounds it itself.
+            Seg::Arc { a, b, c, ccw: false } if tight((a[0] - c[0]).hypot(a[1] - c[1])) => {
+                let r = (a[0] - c[0]).hypot(a[1] - c[1]);
+                let (from, to) = (&lp[(i + lp.len() - 1) % lp.len()], &lp[(i + 1) % lp.len()]);
+                let corner = if let (Seg::Line { .. }, Seg::Line { .. }) = (from, to) { contour::cross(from, to) } else { None };
+                let near = |p: &[f64; 2]| [a, b].iter().all(|q| (p[0] - q[0]).hypot(p[1] - q[1]) < 1.5 * r);
+                let corner = corner.filter(near).ok_or(TooTight)?;
+                notes.insert(t(format!("inner corners of radius {} mm are rounded by the cutter", n(r))));
+                pts.push(corner);
+            }
+            _ => pts.extend(contour::tessellate(s, EPS)),
+        }
     }
-    pts.dedup_by(|a, b| (a[0] - b[0]).abs() < EPS && (a[1] - b[1]).abs() < EPS);
-    // Points in the middle of a straight side are not corners.
-    let area2 = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-    let k = pts.len();
-    let mut pts: Vec<[f64; 2]> = (0..k).filter(|&i| area2(pts[(i + k - 1) % k], pts[i], pts[(i + 1) % k]).abs() > EPS).map(|i| pts[i]).collect();
-    let on_box = |p: &[f64; 2]| (0..2).all(|k| p[k].abs() < EPS || (p[k] - size[k]).abs() < EPS);
-    if pts.len() < 3 || pts.len() == 4 && pts.iter().all(on_box) {
-        return Ok(None);
-    }
-    let k = pts.len();
-    if (0..k).map(|i| pts[i][0] * pts[(i + 1) % k][1] - pts[(i + 1) % k][0] * pts[i][1]).sum::<f64>() < 0.0 {
+    // A circle has no direction of its own, its chords always run counterclockwise.
+    if inside && matches!(lp, [Seg::Circle { .. }]) {
         pts.reverse();
     }
-    let len = |i: usize| (pts[(i + 1) % k][0] - pts[i][0]).hypot(pts[(i + 1) % k][1] - pts[i][1]);
+    // A round cutout as wide as the cutter leaves it no path.
+    if inside && matches!(lp, [Seg::Circle { r, .. }] if *r <= CUTTER / 2.0 + 0.05) {
+        return Err(TooTight);
+    }
+    let dist = |a: [f64; 2], b: [f64; 2]| (b[0] - a[0]).hypot(b[1] - a[1]);
+    pts.dedup_by(|a, b| dist(*a, *b) < EPS);
+    // Points in the middle of a straight side are not corners.
+    let k = pts.len();
+    let height = |i: usize| {
+        let (a, b, c) = (pts[(i + k - 1) % k], pts[i], pts[(i + 1) % k]);
+        ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() / dist(a, c).max(1e-9)
+    };
+    let pts: Vec<[f64; 2]> = (0..k).filter(|&i| height(i) > 1e-3).map(|i| pts[i]).collect();
+    let on_box = |p: &[f64; 2]| (0..2).all(|k| p[k].abs() < EPS || (p[k] - size[k]).abs() < EPS);
+    if !inside && pts.len() == 4 && pts.iter().all(on_box) {
+        return Ok(None);
+    }
+    if pts.len() < 3 || !fits(&pts) {
+        return Err(TooTight);
+    }
+    let k = pts.len();
+    let len = |i: usize| dist(pts[i], pts[(i + 1) % k]);
     let longest = (0..k).fold(0, |best, i| if len(i) > len(best) + EPS { i } else { best });
     let (a, b) = (pts[longest], pts[(longest + 1) % k]);
     let start = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
@@ -310,7 +380,7 @@ fn part(p: &Panel, banded: bool) -> (Vec<Program>, Vec<String>) {
     }
     let holes: Vec<&Hole> = p.holes.iter().filter(|h| !mark(h) && !deep_cup(h)).collect();
     let uneven = |side: RectSide| {
-        let mut parts = (0..p.segs.len()).filter(|&i| p.rect_side(i) == Some(side)).map(|i| missing_at(p, i, banded));
+        let mut parts = (0..p.segs.len()).filter(|&i| p.rect_side(i) == Some(side)).map(|i| p.segment_max(i, |e| missing(e, banded)));
         parts.next().is_some_and(|first| parts.any(|v| (v - first).abs() > EPS))
     };
     if SIDES.into_iter().any(uneven) {
@@ -407,15 +477,7 @@ fn part(p: &Panel, banded: bool) -> (Vec<Program>, Vec<String>) {
             notes.insert(t(e));
             Vec::new()
         });
-        let mut shape = None;
-        if up == main {
-            match outline(&segs, size) {
-                Ok(points) => shape = points.map(Op::Outline),
-                Err(e) => {
-                    notes.insert(t(e));
-                }
-            }
-        }
+        let shape = if up == main { milling(&segs, size, &mut notes) } else { Vec::new() };
         let ops = face.into_iter().chain(shape).chain(edge).chain(milled).collect();
         programs.push(Program { face: if up { 1 } else { 2 }, size, ops, segs });
     }
@@ -435,12 +497,14 @@ pub fn programs(job: &Job, banded: bool) -> Vec<PartPrograms> {
             notes.push(t("edge banding of the shaped sides is not in the list"));
         }
         let own = !p.pos.trim().is_empty();
-        let same = |q: &&mut PartPrograms| q.name == p.name && q.material == p.material && q.edges == edges && q.notes == notes && q.programs == programs && (!own || q.pos == p.pos.trim());
+        // One number and designation is one part, whatever its copies are called (“Left shelf 1”, “Left shelf 2”).
+        let named = |q: &PartPrograms| if own { q.pos == p.pos.trim() && q.designation == p.designation } else { q.name == p.name };
+        let same = |q: &&mut PartPrograms| named(q) && q.material == p.material && q.edges == edges && q.notes == notes && q.programs == programs;
         if let Some(q) = out.iter_mut().find(same) {
             q.count += 1;
             continue;
         }
-        out.push(PartPrograms { pos: job.number(i), name: p.name.clone(), material: p.material.clone(), count: 1, edges, holes: p.holes.iter().filter(|h| !mark(h)).count(), programs, notes });
+        out.push(PartPrograms { pos: job.number(i), designation: p.designation.clone(), name: p.name.clone(), material: p.material.clone(), count: 1, edges, holes: p.holes.iter().filter(|h| !mark(h)).count(), programs, notes });
     }
     out
 }
@@ -464,7 +528,7 @@ fn format_notes(f: &Format, p: &PartPrograms) -> Vec<String> {
     if f.grooves == Grooves::LineAlong && grooves().any(|(_, along)| !along) {
         out.push(t(format!("{name}: only grooves along the part's length are written")));
     }
-    if !f.outline && ops().any(|o| matches!(o, Op::Outline(_))) {
+    if !f.outline && ops().any(|o| matches!(o, Op::Outline { .. })) {
         out.push(t(format!("{name}: the contour is not milled")));
     }
     out
@@ -514,6 +578,7 @@ pub fn save(job: &Job, formats: &[&Format], banded: bool, dir: &Path) -> Result<
     if !job.skipped.is_empty() {
         notes.push(t(format!("parts without a program, their contour is not understood: {}", job.skipped.join(", "))));
     }
+    notes.extend(job.warning());
     if job.holes_lost > 0 {
         notes.push(t(format!("fastener holes without a board (not exported): {}", job.holes_lost)));
     }
@@ -684,7 +749,7 @@ mod tests {
         // A cut corner: the outline starts in the middle of the longest side and runs counterclockwise.
         let line = |a, b| Seg::Line { a, b };
         let j = job(|p| p.segs = vec![line([0.0, 0.0], [500.0, 0.0]), line([500.0, 0.0], [500.0, 200.0]), line([500.0, 200.0], [400.0, 300.0]), line([400.0, 300.0], [0.0, 300.0]), line([0.0, 300.0], [0.0, 0.0])]);
-        let Op::Outline(pts) = &programs(&j, false)[0].programs[0].ops[0] else { panic!("an outline") };
+        let Op::Outline { path: pts, inside: false } = &programs(&j, false)[0].programs[0].ops[0] else { panic!("an outline") };
         assert_eq!(pts[..3], [[250.0, 0.0], [500.0, 0.0], [500.0, 200.0]]);
         assert_eq!(pts.last(), pts.first());
 
@@ -704,8 +769,86 @@ mod tests {
             p.grooves = vec![Groove { name: "g".into(), path: [[0.0, 20.0], [500.0, 20.0]], across: [-2.0, 2.0], z: [4.0, 8.0] }];
         });
         let p = &programs(&j, false)[0];
-        assert!(p.programs[0].ops.is_empty());
-        assert_eq!(p.notes.len(), 3, "{:?}", p.notes);
+        assert!(matches!(p.programs[0].ops[..], [Op::Outline { inside: true, .. }]));
+        assert_eq!(p.notes.len(), 2, "{:?}", p.notes);
+    }
+
+    /// Cutouts are milled clockwise from the inside, before the outline; roundings smaller than the cutter become corners.
+    #[test]
+    fn cutouts_and_arcs() {
+        let line = |a, b| Seg::Line { a, b };
+        let run = |more: Vec<Seg>| {
+            let p = programs(&job(|p| p.segs.extend(more.clone())), false).remove(0);
+            let paths = p.programs[0].ops.iter().map(|o| if let Op::Outline { path, inside } = o { (path.clone(), *inside) } else { panic!("{o:?}") }).collect::<Vec<_>>();
+            (paths, p.notes)
+        };
+        let (paths, notes) = run(vec![Seg::Circle { c: [250.0, 150.0], r: 30.0 }]);
+        let [(circle, true)] = &paths[..] else { panic!("{paths:?}") };
+        assert!(notes.is_empty() && circle.len() > 50 && circle.iter().all(|p| ((p[0] - 250.0).hypot(p[1] - 150.0) - 30.0).abs() < 0.02));
+        let turn = |p: &[[f64; 2]]| p.windows(2).map(|w| w[0][0] * w[1][1] - w[1][0] * w[0][1]).sum::<f64>();
+        assert!(turn(circle) < 0.0 && circle.first() == circle.last());
+
+        // 100×50 with corners R4 and R8, counterclockwise as drawn.
+        let rounded = |r: f64| {
+            let (x0, y0, x1, y1) = (100.0, 100.0, 200.0, 150.0);
+            let arc = |a, b, c| Seg::Arc { a, b, c, ccw: true };
+            vec![
+                line([x0 + r, y0], [x1 - r, y0]),
+                arc([x1 - r, y0], [x1, y0 + r], [x1 - r, y0 + r]),
+                line([x1, y0 + r], [x1, y1 - r]),
+                arc([x1, y1 - r], [x1 - r, y1], [x1 - r, y1 - r]),
+                line([x1 - r, y1], [x0 + r, y1]),
+                arc([x0 + r, y1], [x0, y1 - r], [x0 + r, y1 - r]),
+                line([x0, y1 - r], [x0, y0 + r]),
+                arc([x0, y0 + r], [x0 + r, y0], [x0 + r, y0 + r]),
+            ]
+        };
+        let (paths, notes) = run(rounded(4.0));
+        let mut corners = paths[0].0[1..5].to_vec();
+        corners.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!((paths[0].0.len(), corners), (6, vec![[100.0, 100.0], [100.0, 150.0], [200.0, 100.0], [200.0, 150.0]]));
+        assert!(notes[0].contains("radius 4 mm"));
+        let (paths, notes) = run(rounded(8.0));
+        assert!(paths[0].0.len() > 20 && notes.is_empty());
+
+        // The cutter does not get into ⌀8; the outline with a rounded corner is milled after the cutout.
+        let (paths, notes) = run(vec![Seg::Circle { c: [250.0, 150.0], r: 4.0 }]);
+        assert!(paths.is_empty() && notes[0].contains("too tight"));
+        let turned = |w: f64, l: f64| {
+            let q = [[-l, -w], [l, -w], [l, w], [-l, w]].map(|[x, y]: [f64; 2]| [250.0 + (x - y) / 8f64.sqrt(), 150.0 + (x + y) / 8f64.sqrt()]);
+            (0..4).map(|i| line(q[i], q[(i + 1) % 4])).collect::<Vec<_>>()
+        };
+        let (paths, notes) = run(turned(8.0, 100.0));
+        assert!(paths.is_empty() && notes[0].contains("too tight"));
+        assert_eq!(run(turned(12.0, 100.0)).0.len(), 1);
+        // A slot 4 mm wide from the edge cannot be made, one 20 mm wide can.
+        let slot = |w: f64| {
+            let q = [[0.0, 0.0], [500.0, 0.0], [500.0, 300.0], [200.0 + w, 300.0], [200.0 + w, 250.0], [200.0, 250.0], [200.0, 300.0], [0.0, 300.0]];
+            let j = job(|p| p.segs = (0..8).map(|i| line(q[i], q[(i + 1) % 8])).collect());
+            programs(&j, false)[0].programs[0].ops.len()
+        };
+        assert_eq!((slot(4.0), slot(20.0)), (0, 1));
+        let j = job(|p| {
+            p.segs = vec![line([0.0, 0.0], [500.0, 0.0]), line([500.0, 0.0], [500.0, 260.0]), Seg::Arc { a: [500.0, 260.0], b: [460.0, 300.0], c: [460.0, 260.0], ccw: true }, line([460.0, 300.0], [0.0, 300.0]), line([0.0, 300.0], [0.0, 0.0]), Seg::Circle { c: [250.0, 150.0], r: 30.0 }];
+        });
+        let ops = &programs(&j, false)[0].programs[0].ops;
+        assert!(matches!(ops[..], [Op::Outline { inside: true, .. }, Op::Outline { inside: false, .. }]));
+        // woodWOP refers to both by number, a cutout is entered straight down.
+        let mut text = String::new();
+        (mpr::FORMAT.write)(&mut text, &programs(&j, false)[0].programs[0], "1").unwrap();
+        let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s}"));
+        assert!(at("]1\n") < at("]2\n") && at("]2\n") < at("EA=\"1:0\"\nMDA=\"SEN\"") && at("EA=\"1:0\"") < at("EA=\"2:0\"\nMDA=\"TAN\""));
+    }
+
+    /// Copies under one number are one program whatever their names are.
+    #[test]
+    fn copies_share_a_program() {
+        let mut j = job(|_| {});
+        j.project = None;
+        let p = j.panels[0].clone();
+        let named = |pos: &str, name: &str| Panel { pos: pos.into(), name: name.into(), ..p.clone() };
+        j.panels = vec![named("6", "Shelf 1"), named("6", "Shelf 2"), named("7", "Shelf 1")];
+        assert_eq!(programs(&j, false).iter().map(|p| (p.pos.as_str(), p.count)).collect::<Vec<_>>(), [("6", 2), ("7", 1)]);
     }
 
     /// Half of a side is banded: still a rectangle, nothing to mill, and told about.

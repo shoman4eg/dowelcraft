@@ -32,9 +32,9 @@ fn write(s: &mut String, p: &Program, _name: &str) -> fmt::Result {
             match op {
                 Op::Face { x, y, dia, depth, through } => hole(*x, *y, *depth, *dia, *through),
                 Op::Edge { at, z, dia, depth, .. } => hole(*at, *z, *depth, *dia, false),
-                Op::Groove { .. } | Op::Outline(_) => {
+                Op::Groove { .. } | Op::Outline { .. } => {
                     let Some((points, depth)) = op.path(h) else { continue };
-                    let side = if matches!(op, Op::Outline(_)) { 2 } else { 0 };
+                    let side = if matches!(op, Op::Outline { .. }) { 2 } else { 0 };
                     for (k, [x, y]) in points.iter().enumerate() {
                         let (x, y) = (n(*x), n(*y));
                         if k == 0 { writeln!(s, "W#89{{ ::WTs WS={ws}  #8015=0 #1={x} #2={y} #3={} #8101=0 #8096=0 #201=1 #205= #40={side} #8136=0 #8135=0 #9521=0 }}W", n(-depth)) } else { writeln!(s, "W#2201{{ ::WTl  #8015=0 #1={x} #2={y} }}W") }?;

@@ -36,6 +36,26 @@ fn wardrobe() -> std::path::PathBuf {
     std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "b3d")).find(|p| is_wardrobe(p)).unwrap_or(dir)
 }
 
+/// A double worktop 16+16: Bazis cuts its second layer as part "1a" of the same size (cutting map beside the model).
+#[test]
+fn glued_board_is_a_part() {
+    let Ok(data) = std::fs::read(first_b3d("example/new")) else {
+        eprintln!("no example/new — test skipped");
+        return;
+    };
+    let ex = dowel::panel::panels(&dowel::b3d::parse(&data).unwrap());
+    assert_eq!((ex.panels.len(), ex.holes_lost), (29, 0));
+    let layer = ex.panels.iter().find(|p| p.pos == "1a").unwrap();
+    let top = ex.panels.iter().find(|p| p.designation == "02.001").unwrap();
+    assert_eq!((layer.designation.as_str(), layer.thickness, layer.holes.len()), ("02.001a", 16.0, 8));
+    let size = |p: &dowel::panel::Panel| (p.cut_size().0.round(), p.cut_size().1.round());
+    assert_eq!((size(layer), size(top)), ((1196.0, 796.0), (1196.0, 796.0)));
+    assert_eq!((layer.material.as_str(), layer.segs.len(), layer.edges.len()), (top.material.as_str(), top.segs.len(), 0));
+    // It lies on the top, 2 mm inside its banded sides.
+    let (a, b) = (layer.bounds().unwrap(), top.bounds().unwrap());
+    assert!((a.0[1] - b.1[1]).abs() < 1e-6 && (a.0[0] - b.0[0] - 2.0).abs() < 1e-6 && (b.1[2] - a.1[2] - 2.0).abs() < 1e-6);
+}
+
 /// A "model + Bazis estimate" pair: slab and edge banding consumption matches the estimate.
 #[test]
 fn materials_match_bazis_estimate() {

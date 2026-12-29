@@ -121,7 +121,7 @@ pub fn inset(segs: &[Seg], by: &[f64]) -> Result<Vec<Seg>, String> {
 }
 
 /// Where the end of `s` meets the start of `t`, both taken as whole lines and circles: the common point nearest to them.
-fn cross(s: &Seg, t: &Seg) -> Option<[f64; 2]> {
+pub(crate) fn cross(s: &Seg, t: &Seg) -> Option<[f64; 2]> {
     let (e, f) = (ends(s).1, ends(t).0);
     let on_line = |a: [f64; 2], b: [f64; 2], c: [f64; 2], r: f64| {
         let (d, w) = ([b[0] - a[0], b[1] - a[1]], [a[0] - c[0], a[1] - c[1]]);
@@ -174,6 +174,16 @@ pub fn ends(s: &Seg) -> ([f64; 2], [f64; 2]) {
     match *s {
         Seg::Line { a, b } | Seg::Arc { a, b, .. } => (a, b),
         Seg::Circle { c, r } => ([c[0] + r, c[1]], [c[0] + r, c[1]]),
+    }
+}
+
+/// The segment moved by `d`.
+pub fn moved(s: &Seg, d: [f64; 2]) -> Seg {
+    let m = |p: [f64; 2]| [p[0] + d[0], p[1] + d[1]];
+    match *s {
+        Seg::Line { a, b } => Seg::Line { a: m(a), b: m(b) },
+        Seg::Arc { a, b, c, ccw } => Seg::Arc { a: m(a), b: m(b), c: m(c), ccw },
+        Seg::Circle { c, r } => Seg::Circle { c: m(c), r },
     }
 }
 

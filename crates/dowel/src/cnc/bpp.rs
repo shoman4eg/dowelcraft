@@ -39,7 +39,7 @@ fn write(s: &mut String, p: &Program, _name: &str) -> fmt::Result {
                 writeln!(s, "CUT_X, \"TDCODE{tool}\", \"\" : 0, \"1\", {}, {}, 0, {}, {}, 0, 0, \"\", YES, 0, NO, NO, 0, 0, 0, 0, 0, 1, \"\"", n(from), n(b - a[1]), n(*depth), n(to - from))
             }
             Op::Groove { .. } => Ok(()),
-            Op::Outline(pts) => {
+            Op::Outline { path: pts, .. } => {
                 writeln!(s, "ROUT, \"TDCODE1\", \"\" : \"P1\", 0, \"1\", 0, 0, \"\", YES, 10, rpNO, 0, 0, 5, 5, 50, 0, 45, YES, 0, 0, 0, 0, 0, azrNO, 1, NO, NO, 0, 0, NO, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1")?;
                 for (k, [x, y]) in pts.iter().enumerate() {
                     if k == 0 { writeln!(s, "  START_POINT, \"\", \"\" : {}, {}, 0", n(*x), n(b - y)) } else { writeln!(s, "  LINE_EP, \"\", \"\" : {}, {}, 0, 0, scOFF, 0, 0, 0", n(*x), n(b - y)) }?;
