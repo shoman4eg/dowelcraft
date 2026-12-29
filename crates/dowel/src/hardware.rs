@@ -230,12 +230,17 @@ const CATEGORIES: [(&str, &str); 9] = [
     ("furn.basket", "basket"),
 ];
 
+/// What a model is by its type (`FurnType`): "hinge", "handle"…; `None` — no type or an unknown one.
+pub fn category(kind: &str) -> Option<&'static str> {
+    let kind = kind.trim().to_lowercase();
+    let has = |key: &str| crate::i18n::bazis(key).split(',').map(str::trim).any(|word| !word.is_empty() && kind.contains(word));
+    CATEGORIES.iter().find(|(key, _)| has(key)).map(|(_, category)| *category)
+}
+
 /// Refuse a model that says it is something else; one without a type is judged by its holes.
 fn check_category(model: &ModelInfo, wanted: &str) -> Result<(), String> {
-    let kind = model.kind.trim().to_lowercase();
-    let has = |key: &str| crate::i18n::bazis(key).split(',').map(str::trim).any(|word| !word.is_empty() && kind.contains(word));
-    match CATEGORIES.iter().find(|(key, _)| has(key)) {
-        Some((_, category)) if *category != wanted => Err(format!("furniture.place: the model is a {category} ({}), not a {wanted}", model.kind)),
+    match category(&model.kind) {
+        Some(category) if category != wanted => Err(format!("furniture.place: the model is a {category} ({}), not a {wanted}", model.kind)),
         _ => Ok(()),
     }
 }

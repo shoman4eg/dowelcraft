@@ -1545,6 +1545,22 @@ impl App {
         self.selection.iter().filter_map(|s| s.find(parts)).collect()
     }
 
+    /// How "Place" puts a model of this type (`FurnType`) on the selected parts; `None` — just into the project. A model
+    /// without a known type is taken for what the selection suits.
+    fn place_hosts(&self, kind: &str) -> Result<Option<(place::PlaceKind, Value)>, &'static str> {
+        use place::PlaceKind::{Handle, Hinge};
+        let hinge = self.hinge_selection().map(|(door, body)| (Hinge, json!({ "door": door, "body": body })));
+        let handle = self.front_selection().map(|front| (Handle, json!({ "front": front })));
+        match dowel::hardware::category(kind) {
+            Some("hinge") if hinge.is_none() && handle.is_some() => Err("For a hinge select the door and, with Ctrl, the side panel (top, bottom) it hangs on"),
+            Some("handle") if handle.is_none() && hinge.is_some() => Err("For a handle select one front only"),
+            Some("hinge") => Ok(hinge),
+            Some("handle") => Ok(handle),
+            Some(_) => Ok(None),
+            None => Ok(hinge.or(handle)),
+        }
+    }
+
     /// A door and a carcass panel selected together: hinges go between them.
     fn hinge_selection(&self) -> Option<(dowel::hardware::PartRef, dowel::hardware::PartRef)> {
         let parts = self.parts.as_ref().ok()?;
@@ -1915,12 +1931,11 @@ impl App {
         let roots: Vec<PathBuf> = self.library.dirs.iter().map(PathBuf::from).collect();
         let place = library::show(ui, &roots, &self.library.models, &mut self.library.view, editable, &self.library.search, self.library.generation);
         if let Some(p) = place {
-            if let Some((door, body)) = self.hinge_selection() {
-                self.open_place_dialog(p, place::PlaceKind::Hinge, json!({"door": door, "body": body}));
-            } else if let Some(front) = self.front_selection() {
-                self.open_place_dialog(p, place::PlaceKind::Handle, json!({"front": front}));
-            } else {
-                self.exec("furniture.add", json!({ "path": p, "position": [right, 0, 0] }));
+            let kind = self.library.models.iter().find(|m| m.path == p).map(|m| m.kind.clone()).unwrap_or_default();
+            match self.place_hosts(&kind) {
+                Ok(Some((kind, hosts))) => self.open_place_dialog(p, kind, hosts),
+                Ok(None) => self.exec("furniture.add", json!({ "path": p, "position": [right, 0, 0] })),
+                Err(e) => self.error = Some(e.into()),
             }
         }
     }
@@ -2524,7 +2539,24 @@ fn save_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String
 
 #[cfg(test)]
 mod tests {
-    use super::free_name;
+    use super::*;
+
+    /// "Place" goes by what the model is and says what is missing in the selection.
+    #[test]
+    fn place_goes_by_the_model() {
+        let mut app = App { session: Some(Session::new(Project::new("Place"))), ..App::default() };
+        app.exec("material.add", json!({ "name": "Board", "thickness": 16 }));
+        app.exec("cabinet.add", json!({ "width": 600, "height": 720, "depth": 500, "material": "Board", "doors": 1 }));
+        let kind = |app: &App, k: &str| app.place_hosts(k).map(|h| h.map(|(kind, _)| kind == place::PlaceKind::Hinge));
+        assert_eq!(kind(&app, "Hinge"), Ok(None), "nothing selected: just into the project");
+        let (side, door) = (Sel { owner: 1, id: 0, nth: 0 }, Sel { owner: 1, id: 0, nth: 4 });
+        app.selection = vec![door];
+        assert!(kind(&app, "Hinge").is_err(), "the side panel is missing");
+        assert_eq!((kind(&app, "Handle"), kind(&app, ""), kind(&app, "Basket")), (Ok(Some(false)), Ok(Some(false)), Ok(None)));
+        app.selection = vec![door, side];
+        assert!(kind(&app, "Handle").is_err());
+        assert_eq!((kind(&app, "Hinge"), kind(&app, "")), (Ok(Some(true)), Ok(Some(true))));
+    }
 
     #[test]
     fn free_name_skips_taken() {

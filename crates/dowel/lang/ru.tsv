@@ -1108,3 +1108,5 @@ end_offset must keep the {} mm cup inside the door	при таком отсту�
 the cup does not fit inside the door with the selected body and model	чашка не помещается на двери с этой корпусной деталью
 a hole is deeper than its panel	отверстие глубже, чем толщина детали
 {} hinge mounting topologies satisfy the selected hosts; the model needs calibration	модель петли подходит несколькими способами ({}), выбрать сама программа не может
+For a hinge select the door and, with Ctrl, the side panel (top, bottom) it hangs on	Для петли выделите дверь и, с Ctrl, боковину (крышу, дно), на которой она висит
+For a handle select one front only	Для ручки выделите только один фасад
