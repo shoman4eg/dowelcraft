@@ -495,8 +495,17 @@ impl Project {
     pub fn def(&self, name: &str) -> Result<crate::fasteners::Def, String> {
         self.defs()
             .into_iter()
-            .find(|d| d.name == name || d.name.split('\r').next() == Some(name))
+            .find(|d| d.is(name))
             .ok_or_else(|| format!("no fastener “{name}” in the catalogue"))
+    }
+
+    /// Where a fastener scheme is used: placed fasteners, cabinets and corner modules, composite schemes.
+    pub fn fastener_uses(&self, name: &str) -> usize {
+        let is = |k: &str| crate::fasteners::short_name(k) == crate::fasteners::short_name(name);
+        self.fasteners.iter().filter(|f| is(&f.kind)).count()
+            + self.cabinets.iter().filter(|c| c.fastener.as_deref().is_some_and(is)).count()
+            + self.corners.iter().filter(|c| c.fastener.as_deref().is_some_and(is)).count()
+            + self.defs().iter().filter(|d| d.items.iter().any(|(item, _)| is(item))).count()
     }
 
     pub fn load(json: &str) -> Result<Self, String> {

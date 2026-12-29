@@ -485,58 +485,29 @@ fn explode(pr: &mut Project, id: u32) -> Result<Value, String> {
 fn fastener_cmd(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String> {
     match cmd {
         "fastener.def" => {
-            let rename_from = p.get("rename_from").and_then(Value::as_str).map(str::to_string);
-            let d: crate::fasteners::Def = serde_json::from_value(p.clone()).map_err(|e| format!("fastener: {e}"))?;
-            let name = d.name.trim();
-            if name.is_empty() {
-                return Err("fastener: a non-empty name is required".into());
-            }
-            if d.holes.is_empty() || !(d.step.is_finite() && d.step > 0.0 && d.offset.is_finite() && d.offset >= 0.0 && d.min >= 1 && d.max >= d.min) {
-                return Err("fastener: holes, step > 0, offset ≥ 0, 1 ≤ min ≤ max are required".into());
-            }
-            if !(d.grid >= 0.0 && d.grid.is_finite()) || d.rows.iter().any(|&r| r > 10) || !(d.price.is_finite() && d.price >= 0.0) {
-                return Err("fastener: grid ≥ 0, a finite price ≥ 0 and at most 10 spare holes each way are required".into());
-            }
-            for h in &d.holes {
-                let finite = h.at.iter().chain(&h.at_t).chain(&h.at_tb).chain(&h.dir).all(|v| v.is_finite());
-                let direction = h.dir.iter().map(|v| v * v).sum::<f64>();
-                if !matches!(h.panel, 'a' | 'b') || !finite || !h.diameter.is_finite() || h.diameter <= 0.0 || !h.depth.is_finite() || h.depth < 0.0 || !h.depth_t.is_finite() || (direction - 1.0).abs() > 1e-6 {
-                    return Err("fastener: every hole needs panel a or b, finite coordinates, a unit direction, diameter > 0 and depth ≥ 0".into());
-                }
-            }
+            let mut d: crate::fasteners::Def = serde_json::from_value(p.clone()).map_err(|e| format!("fastener: {e}"))?;
+            d.name = d.name.split('\r').map(str::trim).collect::<Vec<_>>().join("\r");
+            d.check()?;
+            let name = d.short_name().to_string();
             let mut defs = pr.defs();
-            if let Some(from) = rename_from.filter(|from| from != name) {
-                if defs.iter().any(|x| x.name.split('\r').next() == Some(name)) {
+            // Renaming: the old entry goes, and the model and composite schemes switch to the new name.
+            if let Some(from) = p.get("rename_from").and_then(Value::as_str).map(crate::fasteners::short_name).filter(|from| *from != name) {
+                if defs.iter().any(|x| x.is(&name)) {
                     return Err(format!("fastener scheme “{name}” already exists"));
                 }
-                if !defs.iter().any(|x| x.name == from || x.name.split('\r').next() == Some(from.as_str())) {
+                let n = defs.len();
+                defs.retain(|x| !x.is(from));
+                if defs.len() == n {
                     return Err(format!("no fastener scheme “{from}” to rename"));
                 }
-                defs.retain(|x| x.name != from && x.name.split('\r').next() != Some(from.as_str()));
-                for f in &mut pr.fasteners {
-                    if f.kind == from {
-                        f.kind = name.to_string();
-                    }
-                }
-                for c in &mut pr.cabinets {
-                    if c.fastener.as_deref() == Some(from.as_str()) {
-                        c.fastener = Some(name.to_string());
-                    }
-                }
-                for c in &mut pr.corners {
-                    if c.fastener.as_deref() == Some(from.as_str()) {
-                        c.fastener = Some(name.to_string());
-                    }
-                }
-                for def in &mut defs {
-                    for (item, _) in &mut def.items {
-                        if *item == from {
-                            *item = name.to_string();
-                        }
-                    }
-                }
+                let rename = |k: &mut String| if crate::fasteners::short_name(k) == from { *k = name.clone() };
+                pr.fasteners.iter_mut().for_each(|f| rename(&mut f.kind));
+                pr.cabinets.iter_mut().filter_map(|c| c.fastener.as_mut()).for_each(rename);
+                pr.corners.iter_mut().filter_map(|c| c.fastener.as_mut()).for_each(rename);
+                defs.iter_mut().flat_map(|x| &mut x.items).for_each(|(item, _)| rename(item));
             }
-            match defs.iter_mut().find(|x| x.name == name || x.name.split('\r').next() == Some(name)) {
+            // An existing entry is replaced where it is, so the catalogue keeps its order.
+            match defs.iter_mut().find(|x| x.is(&name)) {
                 Some(x) => *x = d,
                 None => defs.push(d),
             }
@@ -544,19 +515,16 @@ fn fastener_cmd(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String>
             Ok(Value::Null)
         }
         "fastener.def_remove" => {
-            let name = s(p, "name")?.to_string();
-            let Some(index) = pr.fastener_defs.iter().position(|x| x.name == name || x.name.split('\r').next() == Some(name.as_str())) else {
+            let name = s(p, "name")?;
+            let Some(index) = pr.fastener_defs.iter().position(|x| x.is(name)) else {
                 return Err(format!("no custom fastener scheme “{name}”"));
             };
-            if let Some(default) = crate::fasteners::library().into_iter().find(|x| x.name.split('\r').next() == Some(name.as_str())) {
+            // A built-in scheme is not removed but restored to its defaults.
+            if let Some(default) = crate::fasteners::library().into_iter().find(|x| x.is(name)) {
                 pr.fastener_defs[index] = default;
                 return Ok(json!({ "restored": name }));
             }
-            let used = pr.fasteners.iter().any(|f| f.kind == name)
-                || pr.cabinets.iter().any(|c| c.fastener.as_deref() == Some(name.as_str()))
-                || pr.corners.iter().any(|c| c.fastener.as_deref() == Some(name.as_str()))
-                || pr.defs().iter().any(|d| d.items.iter().any(|(item, _)| *item == name));
-            if used {
+            if pr.fastener_uses(name) > 0 {
                 return Err(format!("fastener scheme “{name}” is in use; replace it in the model and composite schemes first"));
             }
             pr.fastener_defs.remove(index);

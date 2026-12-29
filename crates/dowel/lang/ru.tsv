@@ -793,7 +793,6 @@ Spare holes	Запасные отверстия
 below 	снизу 
 above 	сверху 
 Extra holes 32 mm apart under and over each shelf support, so the shelf can be moved	Дополнительные отверстия через 32 мм ниже и выше каждого полкодержателя — полку можно переставить
-fastener: grid ≥ 0 and at most 10 spare holes each way are required	крепёж: нужны сетка ≥ 0 и не больше 10 запасных отверстий в каждую сторону
 Price	Цена
 Sum	Сумма
 Weight, kg	Вес, кг
@@ -954,18 +953,14 @@ Remove component	Удалить компонент
 + Add purchased component	+ Добавить покупной компонент
 A composite scheme is priced by its components.	Стоимость составной схемы рассчитывается по компонентам.
 Section X/Y · preview for 16 mm panels · Z holes shown as circles	Разрез X/Y · предпросмотр для панелей 16 мм · отверстия по Z показаны кружками
-Enter a scheme name	Введите название схемы
-At least one hole is required	Нужно хотя бы одно отверстие
-Check the end offset, spacing and point limits	Проверьте отступ от конца, шаг и ограничения числа точек
-Check the grid, spare holes and price	Проверьте сетку, запасные отверстия и цену
-Check hole {}: panel, unit direction, diameter and depth	Проверьте отверстие {}: панель, единичное направление, диаметр и глубину
 {} copy	{} — копия
 Scheme editor…	Редактор схем…
 Create, edit, duplicate and delete fastener schemes	Создание, редактирование, копирование и удаление схем крепежа
 fastener: a non-empty name is required	крепёж: нужно непустое название
 fastener: grid ≥ 0, a finite price ≥ 0 and at most 10 spare holes each way are required	крепёж: нужны сетка ≥ 0, конечная цена ≥ 0 и не больше 10 запасных отверстий в каждую сторону
-fastener: every hole needs panel a or b, finite coordinates, a unit direction, diameter > 0 and depth ≥ 0	крепёж: для каждого отверстия нужны панель a или b, конечные координаты, единичное направление, диаметр > 0 и глубина ≥ 0
 A scheme with this name already exists	Схема с таким названием уже существует
-Maximize window	Во всё приложение
-Restore window size	Восстановить размер
-You can also drag the bottom-right corner to resize the window	Размер окна также можно изменить, потянув за правый нижний угол
+fastener hole {}: panel a or b, a unit direction, diameter > 0 and depth ≥ 0 are required	крепёж, отверстие {}: нужны панель a или b, единичное направление, диаметр > 0 и глубина ≥ 0
+fastener scheme “{}” already exists	схема крепежа «{}» уже есть
+no fastener scheme “{}” to rename	нет схемы крепежа «{}» для переименования
+no custom fastener scheme “{}”	нет своей схемы крепежа «{}»
+fastener scheme “{}” is in use; replace it in the model and composite schemes first	схема крепежа «{}» используется; сначала замените её в модели и составных схемах

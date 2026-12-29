@@ -1048,6 +1048,10 @@ fn fastener_scheme_editor_commands_are_atomic() {
     let before = s.project.clone();
     assert!(s.execute("fastener.def_remove", &json!({"name": "Nail 2x30 zinc"})).unwrap_err().contains("in use"));
     assert_eq!(s.project, before);
+    // A reference written with the article counts as well.
+    s.project.cabinets[0].fastener = Some("Nail 2x30 zinc\rA-1".into());
+    assert!(s.execute("fastener.def_remove", &json!({"name": "Nail 2x30 zinc"})).unwrap_err().contains("in use"));
+    s.project = before.clone();
     let mut conflict = renamed.clone();
     conflict["name"] = json!("Confirmat 7x50");
     assert!(s.execute("fastener.def", &conflict).is_err());
