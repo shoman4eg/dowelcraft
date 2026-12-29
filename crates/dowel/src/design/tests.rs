@@ -1178,3 +1178,130 @@ fn furniture_sources(project: &Project) -> Vec<String> {
     walk(&project.objects, &mut out);
     out
 }
+
+/// Dimensions hold on to part corners through moves, resizing, exploding and undo, and go away with their part.
+#[test]
+fn dimensions_follow_the_parts() {
+    let mut s = Session::new(Project::new("Dimensions"));
+    s.execute("material.add", &json!({"name": "Board", "thickness": 16})).unwrap();
+    let mut cabinet = |x: f64| {
+        let id = s.execute("cabinet.add", &json!({"width": 600, "height": 700, "depth": 500, "material": "Board", "plinth": 0, "position": [x, 0, 0]})).unwrap()["id"].clone();
+        s.execute("shelf.add", &json!({"cabinet": id, "height": 300})).unwrap();
+        id
+    };
+    cabinet(0.0);
+    let two = cabinet(600.0);
+    let shown = |s: &Session| {
+        let parts = build(&s.project).unwrap();
+        s.project.dimensions.iter().map(|d| d.place(&parts).unwrap()).collect::<Vec<_>>()
+    };
+    let lengths = |s: &Session| shown(s).iter().map(|p| p.length().round()).collect::<Vec<_>>();
+    let parts = build(&s.project).unwrap();
+    // Outer top corners of the sides at the front.
+    let top = |owner: &Value, name: &str, right: bool| {
+        let p = parts.iter().find(|p| json!(p.owner) == *owner && p.panel.name == name).unwrap();
+        [p.origin[0] + if right { p.size[0] } else { 0.0 }, p.origin[1] + p.size[1], p.origin[2] + p.size[2]]
+    };
+    let (left, right) = (top(&two, "Left side", false), top(&two, "Right side", true));
+    // The left corner is shared with the neighbour's right side: both ends go to one cabinet.
+    s.execute("dimension.add", &json!({"a": left, "b": right, "axis": "x", "offset": [0, 100, 0]})).unwrap();
+    let floor = [left[0], left[1] - 700.0, left[2]];
+    assert!(s.execute("dimension.add", &json!({"a": left, "b": [1.0, 2.0, 3.0]})).unwrap_err().contains("no part corner"));
+    assert!(s.execute("dimension.add", &json!({"a": left, "b": right, "axis": "y"})).is_err());
+    s.execute("dimension.add", &json!({"a": floor, "b": right})).unwrap();
+    assert_eq!(lengths(&s), [600.0, 922.0]);
+    assert_eq!(shown(&s)[0].line[0], [left[0], left[1] + 100.0, left[2]]);
+
+    s.execute("object.move", &json!({"ids": [two], "d": [50, 0, 0]})).unwrap();
+    assert_eq!((lengths(&s), shown(&s)[0].a[0]), (vec![600.0, 922.0], left[0] + 50.0));
+    s.execute("cabinet.set", &json!({"id": two, "width": 800})).unwrap();
+    assert_eq!(lengths(&s)[0], 800.0);
+
+    // A shelf under another one: the dimension stays on its own.
+    let shelf = build(&s.project).unwrap().into_iter().find(|p| json!(p.owner) == two && p.panel.name == "Shelf").unwrap();
+    let hi: [f64; 3] = std::array::from_fn(|k| shelf.origin[k] + shelf.size[k]);
+    s.execute("dimension.add", &json!({"a": [hi[0], shelf.origin[1], hi[2]], "b": hi, "axis": "y"})).unwrap();
+    s.execute("shelf.add", &json!({"cabinet": two, "height": 100})).unwrap();
+    assert_eq!(shown(&s)[2].b, hi);
+
+    // Saved and read back; exploded into panels.
+    assert_eq!(Project::load(&s.project.save()).unwrap().dimensions, s.project.dimensions);
+    s.execute("cabinet.explode", &json!({"id": two})).unwrap();
+    assert_eq!(lengths(&s)[..2], [800.0, 1063.0]);
+    assert!(s.project.dimensions.iter().all(|d| d.a.id != 0 && d.b.id != 0));
+    s.execute("dimension.set", &json!({"index": 0, "offset": [0, 0, 40]})).unwrap();
+    assert_eq!(shown(&s)[0].line[0][2], left[2] + 40.0);
+
+    let id = s.project.dimensions[0].b.id;
+    s.execute("object.remove", &json!({"ids": [id]})).unwrap();
+    assert_eq!(s.project.dimensions.len(), 1, "only the shelf's own is left");
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(s.project.dimensions.len(), 3);
+    s.execute("dimension.remove", &json!({"index": 1})).unwrap();
+    s.execute("dimension.clear", &json!({})).unwrap();
+    assert!(s.project.dimensions.is_empty());
+}
+
+/// A removed shelf takes its dimension along, a neighbour's stays; a shelf where another one stood is not taken for it.
+#[test]
+fn dimensions_do_not_jump_to_other_parts() {
+    let mut s = Session::new(Project::new("Jump"));
+    s.execute("material.add", &json!({"name": "Board", "thickness": 16})).unwrap();
+    let id = s.execute("cabinet.add", &json!({"width": 600, "height": 900, "depth": 500, "material": "Board", "plinth": 0})).unwrap()["id"].clone();
+    for h in [300, 600] {
+        s.execute("shelf.add", &json!({"cabinet": id, "height": h})).unwrap();
+    }
+    let shelves = |s: &Session| build(&s.project).unwrap().into_iter().filter(|p| p.panel.name == "Shelf").collect::<Vec<_>>();
+    for p in shelves(&s) {
+        let hi: [f64; 3] = std::array::from_fn(|k| p.origin[k] + p.size[k]);
+        s.execute("dimension.add", &json!({"a": p.origin, "b": [hi[0], p.origin[1], p.origin[2]], "axis": "x"})).unwrap();
+    }
+    let at = |s: &Session| s.project.dimensions.iter().map(|d| d.place(&build(&s.project).unwrap()).unwrap().a[1]).collect::<Vec<_>>();
+    let before = at(&s);
+    let step = before[1] - before[0];
+    // Moved by the shelf spacing.
+    s.execute("object.move", &json!({"ids": [id], "d": [0, step, 0]})).unwrap();
+    assert_eq!(at(&s), [before[1], before[1] + step]);
+    s.execute("shelf.remove", &json!({"cabinet": id, "index": 0})).unwrap();
+    assert_eq!(at(&s), [before[1] + step]);
+    // A plinth comes and the other parts move up at once.
+    let bottom = build(&s.project).unwrap().into_iter().find(|p| p.panel.name == "Bottom").unwrap();
+    s.execute("dimension.add", &json!({"a": bottom.origin, "b": [bottom.origin[0] + bottom.size[0], bottom.origin[1], bottom.origin[2]], "axis": "x"})).unwrap();
+    s.execute("cabinet.set", &json!({"id": id, "plinth": 100})).unwrap();
+    assert_eq!(s.project.dimensions.len(), 2);
+    assert_eq!(at(&s)[1], build(&s.project).unwrap().into_iter().find(|p| p.panel.name == "Bottom").unwrap().origin[1]);
+}
+
+/// Mirrored and turned panels keep their dimensions between the same corners.
+#[test]
+fn dimensions_turn_with_their_panels() {
+    let mut s = Session::new(Project::new("Turn"));
+    s.execute("material.add", &json!({"name": "Board", "thickness": 16})).unwrap();
+    let mut panel = |x: f64| s.execute("panel.add", &json!({"material": "Board", "plane": "front", "size": [300, 200], "position": [x, 0, 0]})).unwrap()["id"].clone();
+    let (one, two) = (panel(0.0), panel(400.0));
+    s.execute("dimension.add", &json!({"a": [300, 0, 0], "b": [400, 0, 0], "axis": "x", "offset": [0, -50, 0]})).unwrap();
+    let shown = |s: &Session| s.project.dimensions[0].place(&build(&s.project).unwrap()).unwrap();
+    // The gap stays the gap.
+    s.execute("object.mirror", &json!({"ids": [one, two], "axis": "x", "at": 0})).unwrap();
+    assert_eq!((shown(&s).length().round(), shown(&s).a[0].round(), shown(&s).b[0].round()), (100.0, -300.0, -400.0));
+    s.execute("object.rotate", &json!({"ids": [one, two], "axis": "z", "angle": 90, "center": [0, 0, 0]})).unwrap();
+    assert_eq!((s.project.dimensions[0].axis, shown(&s).length().round()), (Some(1), 100.0));
+    s.execute("object.rotate", &json!({"ids": [one, two], "axis": "z", "angle": 30, "center": [0, 0, 0]})).unwrap();
+    assert_eq!((s.project.dimensions[0].axis, shown(&s).length().round()), (None, 100.0));
+    // A width between corners at different heights is not a straight line: turned, it goes.
+    s.execute("undo", &json!({})).unwrap();
+    s.execute("dimension.add", &json!({"a": s.project.dimensions[0].place(&build(&s.project).unwrap()).unwrap().a, "b": s.project.dimensions[0].place(&build(&s.project).unwrap()).unwrap().b})).unwrap();
+    let p = build(&s.project).unwrap().remove(0);
+    let hi: [f64; 3] = std::array::from_fn(|k| p.origin[k] + p.size[k]);
+    s.execute("dimension.add", &json!({"a": p.origin, "b": [hi[0], hi[1], p.origin[2]], "axis": "x"})).unwrap();
+    s.execute("object.rotate", &json!({"ids": [one, two], "axis": "z", "angle": 30, "center": [0, 0, 0]})).unwrap();
+    assert_eq!(s.project.dimensions.len(), 2);
+    for _ in 0..3 {
+        s.execute("undo", &json!({})).unwrap();
+    }
+    // One of them mirrored in place: its far side becomes the measured one.
+    s.execute("undo", &json!({})).unwrap();
+    s.execute("undo", &json!({})).unwrap();
+    s.execute("object.mirror", &json!({"ids": [one], "axis": "x", "at": 150})).unwrap();
+    assert_eq!(shown(&s).length().round(), 400.0);
+}

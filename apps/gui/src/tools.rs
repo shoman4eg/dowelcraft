@@ -42,6 +42,7 @@ enum Pick {
     Analyze,
     Script,
     Ruler,
+    Dimension,
     Guides,
 }
 
@@ -137,6 +138,9 @@ impl App {
             if tool(ui, true, Icon::Ruler, "Ruler (M): click two points for each measurement — part corners and contour points snap; they stay until you leave (Esc or M)", self.ruler.is_some()).clicked() {
                 pick = Some(Pick::Ruler);
             }
+            if tool(ui, editable, Icon::Dimension, "Dimension (D): click two part corners, move the line aside and click. It follows the parts and is saved in the project; click it to select, drag to move, Delete removes it", self.dim_tool.is_some()).clicked() {
+                pick = Some(Pick::Dimension);
+            }
             if tool(ui, editable, Icon::Guides, "Guide line (G): click a part edge in the front view or in 3D from the front, left or top, move the mouse or type the offset (-50 — to the other side), click or Enter places it; drag a line to move it; right click or Esc — cancel. Parts snap to them", self.guiding.is_some()).clicked() {
                 pick = Some(Pick::Guides);
             }
@@ -146,27 +150,29 @@ impl App {
             Some(Pick::Add(kind)) => self.add_object(kind),
             Some(Pick::Fill(plane)) => self.toggle_fill(plane),
             Some(Pick::Modify(m)) => {
-                self.fill = None;
-                self.fastening = false;
-                self.ruler = None;
-                self.guiding = None;
-                self.drawing = None;
-                self.modify = (self.modify != Some(m)).then_some(m);
+                let on = self.modify != Some(m);
+                self.leave_tools();
+                self.modify = on.then_some(m);
             }
             Some(Pick::Menu(a)) => self.menu_apply(a),
             Some(Pick::Library) => self.show_pane(Pane::Library),
             Some(Pick::Fasteners) => {
-                (self.fill, self.modify, self.ruler, self.guiding, self.drawing) = (None, None, None, None, None);
-                self.fastening = !self.fastening;
+                let on = !self.fastening;
+                self.leave_tools();
+                self.fastening = on;
             }
             Some(Pick::Analyze) => self.analyze(),
             Some(Pick::Script) => self.pick_script(),
             Some(Pick::Ruler) => self.toggle_ruler(),
+            Some(Pick::Dimension) => self.toggle_dimension(),
             Some(Pick::Guides) => self.toggle_guides(),
             None => {}
         }
         // Parameters of the active tool.
-        if self.drawing.is_some() {
+        if self.dim_tool.is_some() {
+            ui.separator();
+            self.dimension_params(ui);
+        } else if self.drawing.is_some() {
             ui.separator();
             self.draw_params(ui);
         } else if self.fill.is_some() || self.modify.is_some() || self.fastening {
@@ -181,16 +187,23 @@ impl App {
         }
     }
 
+    /// No tool is active.
+    pub(crate) fn leave_tools(&mut self) {
+        (self.fill, self.modify, self.fastening, self.ruler, self.guiding, self.guide_drag, self.drawing, self.dim_tool) = (None, None, false, None, None, None, None, None);
+    }
+
     /// The ruler on or off; the other tools step aside.
     pub(crate) fn toggle_ruler(&mut self) {
-        (self.fill, self.modify, self.fastening, self.guiding, self.drawing) = (None, None, false, None, None);
-        self.ruler = if self.ruler.is_some() { None } else { Some(crate::viewport::Ruler::default()) };
+        let on = self.ruler.is_none();
+        self.leave_tools();
+        self.ruler = on.then(crate::viewport::Ruler::default);
     }
 
     /// The guide line tool on or off (in the front view, where it is clicked); the other tools step aside.
     pub(crate) fn toggle_guides(&mut self) {
-        (self.fill, self.modify, self.fastening, self.ruler, self.drawing) = (None, None, false, None, None);
-        self.guiding = if self.guiding.is_some() || self.session.is_none() { None } else { Some(crate::GuideTool::default()) };
+        let on = self.guiding.is_none() && self.session.is_some();
+        self.leave_tools();
+        self.guiding = on.then(crate::GuideTool::default);
         // Placed in 3D looking from the front, left or top: a turned view turns to the front.
         if self.guiding.is_some() {
             self.show_3d_front(true);
@@ -289,11 +302,9 @@ impl App {
 
     /// Toggle the "into opening" tool and show the front view, where it is clicked.
     pub(crate) fn toggle_fill(&mut self, plane: &'static str) {
-        self.drawing = None;
-        self.modify = None;
-        self.fastening = false;
-        self.ruler = None;
-        self.guiding = None;
+        let fill = self.fill.take();
+        self.leave_tools();
+        self.fill = fill;
         if self.fill.as_ref().is_some_and(|f| f.plane == plane) {
             self.fill = None;
             return;
@@ -317,11 +328,12 @@ impl App {
 
     /// The panel tool on or off: the other tools step aside, the material is the last one used or the first one.
     pub(crate) fn toggle_draw(&mut self) {
-        (self.fill, self.modify, self.fastening, self.ruler, self.guiding) = (None, None, false, None, None);
+        let on = self.drawing.is_none();
+        self.leave_tools();
         let names: Vec<String> = self.session.as_ref().map_or(Vec::new(), |s| s.project.materials.iter().map(|m| m.name.clone()).collect());
         // The last material used, while the project still has it.
         let last = self.draw_material.clone().filter(|m| names.contains(m));
-        self.drawing = if self.drawing.is_some() { None } else { last.or_else(|| names.first().cloned()) };
+        self.drawing = if on { last.or_else(|| names.first().cloned()) } else { None };
         if self.drawing.is_some() {
             self.show_3d_front(true);
         }

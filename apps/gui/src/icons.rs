@@ -52,6 +52,7 @@ pub enum Icon {
     Gear,
     Table,
     Ruler,
+    Dimension,
     Guides,
     OpenFronts,
     CutSheet,
@@ -377,6 +378,13 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, dim: bool) {
                 if long { pen.l(x, 8.0, x, 13.0) } else { pen.la(x, 8.0, x, 11.0) }
             }
         }
+        Dimension => {
+            // A part and the size under it.
+            pen.rect(5.0, 3.0, 14.0, 9.0, b);
+            pen.la(5.0, 12.0, 5.0, 21.0);
+            pen.la(19.0, 12.0, 19.0, 21.0);
+            pen.la(5.0, 18.0, 19.0, 18.0);
+        }
         Guides => {
             // A panel with a dashed vertical and horizontal line across it.
             pen.rect(6.0, 6.0, 12.0, 12.0, b);
@@ -492,6 +500,7 @@ pub fn caption(icon: Icon) -> &'static str {
         Erase => "Delete",
         Analyze => "Analyze",
         Ruler => "Ruler",
+        Dimension => "Dimension",
         Guides => "Guides",
         OpenFronts => "Open",
         Script => "Script",

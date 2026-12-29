@@ -19,6 +19,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("guide.clear", "remove every guide line"),
     ("guide.hide_all", "hide every guide line (they stay in the project)"),
     ("guide.show_all", "show every guide line"),
+    ("dimension.add", "{a: [x,y,z], b: [x,y,z], axis?: x|y|z, offset?: [dx,dy,dz]} → {index}. A dimension between two part corners, along an axis or straight without it; offset — where its line is, from the first corner. It follows the parts and goes away with them"),
+    ("dimension.set", "{index, offset: [dx,dy,dz]} — move a dimension's line"),
+    ("dimension.remove", "{index}"),
+    ("dimension.clear", "remove every dimension"),
     ("material.add", "{name, thickness, article?, sheet?: [length, width], coef?, trim?: edge trim, kerf?: saw kerf, price?: per m², price_per_sheet?: true — show the price per sheet, weight?: kg per m²}"),
     ("material.set", "{name, ...fields} — change a material"),
     ("material.replace", "{from, to, ids?} → {changed} — replace a material everywhere (carcass, doors, back panels, countertops, panels) or only in objects ids; changed counts template fields and panels"),
@@ -162,7 +166,10 @@ impl Session {
         }
         let mut next = self.project.clone();
         let out = apply(&mut next, cmd, p)?;
-        build(&next)?;
+        let parts = build(&next)?;
+        if !next.dimensions.is_empty() && next != self.project {
+            super::dimension::follow(&mut next.dimensions, &build(&self.project).unwrap_or_default(), &parts);
+        }
         // Nothing changed (a guide line where one already is): no empty undo step.
         if next != self.project {
             self.undo.push(std::mem::replace(&mut self.project, next));
@@ -225,6 +232,31 @@ fn item<T: Item>(list: &mut Vec<T>, next_id: u32, cmd: &str, p: &Value, what: &s
 fn apply(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String> {
     match cmd {
         "project.rename" => pr.name = s(p, "name")?.into(),
+        "dimension.add" => {
+            let point = |k: &str| p.get(k).cloned().and_then(|v| serde_json::from_value::<[f64; 3]>(v).ok()).filter(|v| v.iter().all(|c| c.is_finite()));
+            let (a, b) = (point("a").ok_or("a: [x, y, z]")?, point("b").ok_or("b: [x, y, z]")?);
+            let axis = match p.get("axis").filter(|v| !v.is_null()) {
+                None => None,
+                Some(v) => Some(["x", "y", "z"].iter().position(|n| v.as_str() == Some(n)).ok_or("axis: x, y or z")?),
+            };
+            let offset = if p.get("offset").is_some() { point("offset").ok_or("offset: [dx, dy, dz]")? } else { [0.0; 3] };
+            if super::dimension::Placed::new(a, b, axis, offset).length() < 0.1 {
+                return Err("the two corners are at the same place along this axis".into());
+            }
+            let (a, b) = super::dimension::anchors(&build(pr)?, a, b)?;
+            pr.dimensions.push(super::dimension::Dimension { a, b, axis, offset });
+            return Ok(json!({ "index": pr.dimensions.len() - 1 }));
+        }
+        "dimension.set" | "dimension.remove" => {
+            let i = idx(p, "index")?;
+            let d = pr.dimensions.get_mut(i).ok_or_else(|| format!("no dimension {i}"))?;
+            if cmd == "dimension.remove" {
+                pr.dimensions.remove(i);
+            } else {
+                d.offset = p.get("offset").cloned().and_then(|v| serde_json::from_value::<[f64; 3]>(v).ok()).filter(|v| v.iter().all(|c| c.is_finite())).ok_or("offset: [dx, dy, dz]")?;
+            }
+        }
+        "dimension.clear" => pr.dimensions.clear(),
         "guide.add" => {
             let g: Guide = serde_json::from_value(p.clone()).map_err(|e| format!("guide: {e}"))?;
             if let Some(i) = pr.guides.iter().position(|o| o.axis == g.axis && (o.at - g.at).abs() < 0.5) {

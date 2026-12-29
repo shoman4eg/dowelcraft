@@ -21,6 +21,7 @@ pub mod shape;
 pub mod actions;
 pub mod fronts;
 pub mod analysis;
+pub mod dimension;
 pub mod motion;
 pub use commands::{COMMANDS, Session};
 
@@ -428,6 +429,9 @@ pub struct Project {
     /// Guide lines: parts snap to them when dragged or resized.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guides: Vec<Guide>,
+    /// Dimensions between part corners, shown in 3D.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dimensions: Vec<dimension::Dimension>,
     /// Cutout objects of the imported Bazis model not applied to its panels: exports remind of them.
     #[serde(default, skip_serializing_if = "none_unread")]
     pub unread_cutouts: usize,
@@ -496,6 +500,7 @@ impl Project {
             fasteners: Vec::new(),
             fastener_defs: Vec::new(),
             guides: Vec::new(),
+            dimensions: Vec::new(),
             unread_cutouts: 0,
             unread_milling: Vec::new(),
         }

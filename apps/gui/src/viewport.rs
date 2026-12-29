@@ -58,6 +58,12 @@ pub enum Click {
     ToolCancel,
     /// The "into opening" tool clicked in the front view: the point in the opening, mm along X and Y.
     Fill([f64; 2]),
+    /// The dimension tool left the line of the picked corners there.
+    DimPlace(crate::dimension::Spot),
+    /// Click on a dimension (its index in the project).
+    Dim(usize),
+    /// A dimension was dragged: its index and the new shift of its line, mm.
+    DimMove(usize, [f64; 3]),
     /// The panel tool drew a rectangle: `panel.add` plane, contour size and the min corner of the box, mm.
     Draw(&'static str, [f64; 2], [f64; 3]),
 }
@@ -568,6 +574,16 @@ pub struct Viewport {
     resize: Option<([i8; 2], Vec2)>,
     /// The ruler is on: its measurements; clicks pick part vertices.
     pub ruler: Option<Ruler>,
+    /// The dimension tool is on: clicks pick two part corners, then the place of the line.
+    pub dim_tool: Option<crate::dimension::DimTool>,
+    /// Dimensions of the project: index, axis and where they are.
+    pub dimensions: Vec<(usize, Option<usize>, dowel::design::dimension::Placed)>,
+    /// The selected dimension.
+    pub dim_sel: Option<usize>,
+    /// A dimension being dragged and the shift of its line now, mm.
+    dim_drag: Option<(usize, [f64; 3])>,
+    /// Which of the places under the mouse the line takes (Space goes to the next).
+    dim_turn: usize,
     /// Guide lines of the project: drawn dashed, size handles snap to them.
     pub guides: Vec<Guide>,
     /// Fronts opening: each part's motion, how far open (0…1) and the parts that hit something.
@@ -629,6 +645,11 @@ impl Default for Viewport {
             resize: None,
             framing: None,
             ruler: None,
+            dim_tool: None,
+            dimensions: Vec::new(),
+            dim_sel: None,
+            dim_drag: None,
+            dim_turn: 0,
             guides: Vec::new(),
             opening: None,
             opening_built: None,
@@ -1289,6 +1310,12 @@ impl Viewport {
         best.map(|(p, _)| p.map(f64::from))
     }
 
+    /// The part corner nearest to a screen point, closer than `px`: what a dimension can hold on to.
+    fn snap_corner(&self, parts: &[Part], skip: impl Fn(&Part) -> bool, at: Vec2, px: f32) -> Option<[f64; 3]> {
+        let all = parts.iter().filter(|p| !skip(p)).flat_map(dowel::design::dimension::corners);
+        all.map(|c| (c, (self.to_screen(c) - at).length_sq())).filter(|(_, d)| *d < px * px).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(c, _)| c)
+    }
+
     fn to_screen(&self, p: [f64; 3]) -> Vec2 {
         let (_, r, u) = self.camera.basis();
         let d: [f32; 3] = std::array::from_fn(|k| p[k] as f32 - self.camera.target[k]);
@@ -1465,8 +1492,27 @@ impl Viewport {
                 }
             }
         }
+        // The dimension under a screen point: not with a tool in hand.
+        let dim_at = |v: &Self, m: egui::Pos2| {
+            let free = v.dim_tool.is_none() && v.ruler.is_none() && !busy;
+            v.dimensions.iter().filter(|_| free).find(|(_, _, p)| crate::dimension::hit(p, |q| rect.center() + v.to_screen(q), m)).map(|d| d.0)
+        };
+        // The dimension tool: with both corners picked the line follows the mouse.
+        let mut spot = None;
+        if let Some(crate::dimension::DimTool { a: Some(a), b: Some(b) }) = self.dim_tool {
+            if resp.hovered() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space)) {
+                self.dim_turn += 1;
+            }
+            if let Some(m) = resp.hover_pos() {
+                let list = crate::dimension::spots(a, b, |q| self.to_screen(q), m - rect.center(), ui.input(|i| i.modifiers.shift));
+                spot = (!list.is_empty()).then(|| list[self.dim_turn % list.len()]).map(|s| (s, dowel::design::dimension::Placed::new(a, b, s.axis, s.offset)));
+            }
+        } else {
+            self.dim_turn = 0;
+        }
         // The ruler: the part vertex nearest to the cursor (closer than 10 px) is the point.
-        let snap = self.ruler.as_ref().and_then(|_| ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p))).and_then(|h| self.snap_vertex(h - rect.center(), 10.0));
+        let picking = self.ruler.is_some() || self.dim_tool.as_ref().is_some_and(|t| t.b.is_none());
+        let snap = if picking { ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p)).and_then(|h| if self.dim_tool.is_some() { self.snap_corner(parts, &skip, h - rect.center(), 10.0) } else { self.snap_vertex(h - rect.center(), 10.0) }) } else { None };
         if filling && resp.hovered() && let Some(m) = ui.ctx().pointer_hover_pos() {
             click = self.fill_ghost(ui, &resp, rect, parts, m);
         } else if let Some(axes) = draw_axes
@@ -1475,12 +1521,22 @@ impl Viewport {
         {
             click = self.draw_panel(ui, &resp, rect, axes, m);
         } else if busy {
-        } else if self.ruler.is_some() {
+        } else if picking {
             if resp.clicked()
                 && let Some(p) = snap
             {
                 click = Click::Point(p);
             }
+        } else if self.dim_tool.is_some() {
+            if resp.clicked()
+                && let Some((s, _)) = spot
+            {
+                click = Click::DimPlace(s);
+            }
+        } else if resp.clicked()
+            && let Some(i) = resp.interact_pointer_pos().and_then(|m| dim_at(self, m))
+        {
+            click = Click::Dim(i);
         } else if resp.clicked()
             // With the fronts open, picking would find the parts where they are when closed.
             && self.opening.is_none()
@@ -1494,7 +1550,7 @@ impl Viewport {
                 None => Click::Empty,
             };
         }
-        if (self.guiding || filling || self.drawing) && resp.secondary_clicked() {
+        if (self.guiding || filling || self.drawing || self.dim_tool.is_some()) && resp.secondary_clicked() {
             self.guide_drag = None;
             self.draw_from = None;
             click = Click::ToolCancel;
@@ -1509,7 +1565,7 @@ impl Viewport {
         // Size handles, as in the front view: in unrotated windows, for a single selected rectangular panel.
         let sized = match (self.label, self.screen_axes(), selected) {
             // Not while measuring: a click on a handle would resize instead.
-            (_, Some(axes), &[i]) if self.ruler.is_none() && !busy && parts[i].id != 0 && parts[i].panel.is_rect() => Some((i, axes)),
+            (_, Some(axes), &[i]) if self.ruler.is_none() && self.dim_tool.is_none() && !busy && parts[i].id != 0 && parts[i].panel.is_rect() => Some((i, axes)),
             _ => None,
         };
         let mut markers = Vec::new();
@@ -1580,9 +1636,39 @@ impl Viewport {
                 }
             }
         }
+        // Drag started on a dimension — its line goes with the mouse, along the same axis.
+        if self.resize.is_none()
+            && self.framing.is_none()
+            && resp.drag_started_by(egui::PointerButton::Primary)
+            && let Some(o) = ui.input(|i| i.pointer.press_origin())
+            && let Some(i) = dim_at(self, o)
+            && let Some((_, _, p)) = self.dimensions.iter().find(|d| d.0 == i)
+        {
+            self.dim_drag = Some((i, std::array::from_fn(|k| p.line[0][k] - p.a[k])));
+        }
+        if let Some((i, was)) = self.dim_drag {
+            let dim = self.dimensions.iter().find(|d| d.0 == i).copied();
+            let mouse = ui.input(|i| i.pointer.interact_pos());
+            let to = dim.zip(mouse).and_then(|((_, axis, p), m)| {
+                // The side it is on already, if the mouse can take it there.
+                let list = crate::dimension::spots(p.a, p.b, |q| self.to_screen(q), m - rect.center(), axis.is_none());
+                let along = |s: &crate::dimension::Spot| (0..3).any(|k| was[k] != 0.0 && s.offset[k] != 0.0);
+                let mut list = list.into_iter().filter(|s| s.axis == axis);
+                let first = list.next();
+                first.into_iter().chain(list).find(along).or(first).map(|s| s.offset)
+            });
+            self.dim_drag = dim.map(|_| (i, to.unwrap_or(was)));
+            if !resp.dragged() {
+                self.dim_drag = None;
+                if let Some(to) = to {
+                    click = Click::DimMove(i, to);
+                }
+            }
+        }
         // Drag started on a selected part — move it; on empty space or another part — rotate the view.
         if self.resize.is_none()
             && self.framing.is_none()
+            && self.dim_drag.is_none()
             && !busy
             && self.opening.is_none()
             && resp.drag_started_by(egui::PointerButton::Primary)
@@ -1600,7 +1686,7 @@ impl Viewport {
                     click = Click::Move(mv);
                 }
             }
-        } else if self.resize.is_some() || self.framing.is_some() || (busy && resp.dragged_by(egui::PointerButton::Primary)) {
+        } else if self.resize.is_some() || self.framing.is_some() || self.dim_drag.is_some() || (busy && resp.dragged_by(egui::PointerButton::Primary)) {
         } else if resp.dragged_by(egui::PointerButton::Primary) && self.label.is_some() {
             // "Front", "Left", "Top" windows (4 views) don't rotate: dragging pans the view.
             self.camera.pan(resp.drag_delta());
@@ -1783,6 +1869,21 @@ impl Viewport {
         if let Some(l) = self.label {
             ui.painter().text(rect.left_top() + Vec2::new(6.0, 4.0), egui::Align2::LEFT_TOP, crate::i18n::t(l), egui::FontId::proportional(13.0), Color32::from_gray(90));
             ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.0, Color32::from_gray(150)), egui::StrokeKind::Inside);
+        }
+        {
+            let at = |p: [f64; 3]| rect.center() + self.to_screen(p);
+            let painter = ui.painter_at(rect);
+            for (i, axis, p) in &self.dimensions {
+                let moved = self.dim_drag.filter(|d| d.0 == *i).map(|d| dowel::design::dimension::Placed::new(p.a, p.b, *axis, d.1));
+                crate::dimension::draw(&painter, moved.as_ref().unwrap_or(p), at, self.dim_sel == Some(*i) || moved.is_some());
+            }
+            if let Some(t) = &self.dim_tool {
+                if let Some((_, p)) = &spot {
+                    crate::dimension::draw(&painter, p, at, true);
+                } else {
+                    draw_ruler(&painter, t.a.map(at), t.a.and(snap).map(at), snap.map(at), t.a.zip(snap));
+                }
+            }
         }
         if let Some(r) = &self.ruler {
             let at = |p: [f64; 3]| rect.center() + self.to_screen(p);

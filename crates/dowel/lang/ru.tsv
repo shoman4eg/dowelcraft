@@ -1160,3 +1160,16 @@ Saved programs: {} → {}	Сохранено программ: {} → {}
 Saved programs: {} → {}; not everything is in them ({}), see parts.csv	Сохранено программ: {} → {}; в них вошло не всё ({}), см. parts.csv
 Save…	Сохранить…
 {}: only grooves along the part's length are written	{}: записаны только пазы вдоль детали
+Dimension	Размер
+Dimensions	Размеры
+Dimension (D): click two part corners, move the line aside and click. It follows the parts and is saved in the project; click it to select, drag to move, Delete removes it	Размер (D): щёлкните два угла деталей, отведите линию в сторону и щёлкните. Размер следует за деталями и сохраняется в проекте; щелчок — выделить, потянуть — передвинуть, Delete — удалить
+Click the first part corner	Щёлкните первый угол детали
+Click the second part corner	Щёлкните второй угол детали
+Move the line aside and click. Shift — straight from corner to corner, Space — another side	Отведите линию в сторону и щёлкните. Shift — напрямую от угла к углу, пробел — другая сторона
+Remove all dimensions	Удалить все размеры
+no part corner at {}, {}, {}	в точке {}, {}, {} нет угла детали
+the two corners are at the same place along this axis	вдоль этой оси оба угла стоят на одном месте
+no dimension {}	нет размера {}
+{a: [x,y,z], b: [x,y,z], axis?: x|y|z, offset?: [dx,dy,dz]} → {index}. A dimension between two part corners, along an axis or straight without it; offset — where its line is, from the first corner. It follows the parts and goes away with them	{a: [x,y,z], b: [x,y,z], axis?: x|y|z, offset?: [dx,dy,dz]} → {index}. Размер между двумя углами деталей: вдоль оси, без неё — напрямую; offset — где идёт его линия, от первого угла. Следует за деталями и удаляется вместе с ними
+{index, offset: [dx,dy,dz]} — move a dimension's line	{index, offset: [dx,dy,dz]} — передвинуть линию размера
+remove every dimension	удалить все размеры

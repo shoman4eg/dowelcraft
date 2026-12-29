@@ -12,6 +12,7 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("grid", "Grid: show or hide", "F7"),
     ("ruler", "Ruler", "M"),
     ("guide", "Guide lines", "G"),
+    ("dimension", "Dimension", "D"),
     ("open", "Open doors and drawers", "O"),
     ("cam.front", "Camera: front", "1"),
     ("cam.left", "Camera: left", "2"),

@@ -139,6 +139,7 @@ impl App {
         self.modify = None;
         (self.guiding, self.guide_drag) = (None, None);
         (self.new_cabinet, self.drawing) = (None, None);
+        (self.dim_tool, self.dim_sel) = (None, None);
         self.cnc_dialog = None;
         self.start = false;
         self.refresh();

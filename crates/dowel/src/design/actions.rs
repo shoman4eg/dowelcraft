@@ -145,6 +145,46 @@ fn mirror_panel(p: &mut FreePanel, axis: usize, at: f64) -> Result<(), String> {
     Ok(())
 }
 
+/// Dimensions between parts of the objects `ids` turn with them: `f` — how directions change.
+fn turn_dimensions(pr: &mut Project, ids: &[u32], f: impl Fn([f64; 3]) -> [f64; 3], mirrored: bool) -> Result<(), String> {
+    if pr.dimensions.is_empty() {
+        return Ok(());
+    }
+    fn walk(list: &[Object], ids: &[u32], inside: bool, out: &mut Vec<u32>) {
+        for o in list {
+            let here = inside || ids.contains(&o.id());
+            match o {
+                Object::Block(b) => walk(&b.children, ids, here, out),
+                _ if here => out.push(o.id()),
+                _ => {}
+            }
+        }
+    }
+    let mut turned = Vec::new();
+    walk(&pr.objects, ids, false, &mut turned);
+    let parts = super::build(pr)?;
+    pr.dimensions.retain_mut(|d| {
+        let [a, b] = [&mut d.a, &mut d.b].map(|e| {
+            let here = e.id != 0 && turned.contains(&e.id);
+            // `mirror_panel` counts X from the other end.
+            e.far[0] ^= here && mirrored;
+            here
+        });
+        if a && b {
+            d.offset = f(d.offset);
+            let Some(along) = d.axis.map(|k| f(std::array::from_fn(|i| if i == k { 1.0 } else { 0.0 }))) else { return true };
+            d.axis = along.iter().position(|v| v.abs() > 0.999);
+            // Turned off the axes it can only be measured straight; if that is another size, it goes.
+            if d.axis.is_none() && let Some(p) = d.place(&parts) {
+                let size = (0..3).map(|k| (p.b[k] - p.a[k]) * along[k]).sum::<f64>().abs();
+                return (p.length() - size).abs() < 0.5;
+            }
+        }
+        true
+    });
+    Ok(())
+}
+
 fn mirror_object(o: &mut Object, axis: usize, at: f64) -> Result<(), String> {
     match o {
         Object::Panel(p) => mirror_panel(p, axis, at),
@@ -312,6 +352,8 @@ pub fn command(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String> 
                 let f = tree_frame(pr, id)?;
                 *f = rotate_frame(f, axis, a.angle, a.center);
             }
+            let turn = rotate_frame(&Frame::IDENTITY, axis, a.angle, [0.0; 3]);
+            turn_dimensions(pr, &a.ids, |v| turn.dir(v), false)?;
         }
         "object.mirror" => {
             let axis = axis_index(a.axis)?;
@@ -322,6 +364,9 @@ pub fn command(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String> 
                 let o = find_mut(&mut pr.objects, target).ok_or_else(|| format!("no object {target}"))?;
                 mirror_object(o, axis, a.at)?;
                 out.push(target);
+            }
+            if !a.copy {
+                turn_dimensions(pr, &a.ids, |v| std::array::from_fn(|k| if k == axis { -v[k] } else { v[k] }), true)?;
             }
             return Ok(json!({ "ids": out }));
         }

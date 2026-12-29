@@ -29,6 +29,8 @@ pub struct Settings {
     pub cnc_formats: Vec<String>,
     /// Parts come to the CNC machine with their edge banding on.
     pub cnc_banded: bool,
+    /// Dimensions of the project are not drawn in 3D.
+    pub hide_dimensions: bool,
     #[serde(deserialize_with = "lenient")]
     pub autosave: AutosaveSettings,
 }

@@ -194,6 +194,11 @@ impl App {
                 if ui.checkbox(&mut self.show_doors, crate::i18n::t("Doors and fronts")).changed() {
                     self.revision += 1;
                 }
+                let mut shown = !self.settings.hide_dimensions;
+                if ui.checkbox(&mut shown, crate::i18n::t("Dimensions")).changed() {
+                    self.settings.hide_dimensions = !shown;
+                    self.settings.save();
+                }
                 if ui.button(crate::i18n::t("Guide lines…")).clicked() {
                     self.show_pane(Pane::Guides);
                 }
@@ -227,7 +232,7 @@ impl App {
             ui.menu_button(crate::i18n::t("Modify"), |ui| {
                 for (m, label) in [(Modify::Move, "Move"), (Modify::Copy, "Copy"), (Modify::Rotate, "Rotate"), (Modify::Mirror, "Mirror"), (Modify::MirrorCopy, "Mirror copy")] {
                     if ui.add_enabled(editable && selected, egui::Button::new(crate::i18n::t(label))).clicked() {
-                        (self.fill, self.guiding) = (None, None);
+                        self.leave_tools();
                         self.modify = Some(m);
                         self.show_pane(Pane::Tools);
                     }

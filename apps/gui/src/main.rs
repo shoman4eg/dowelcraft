@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 mod chrome;
 mod cnc;
+mod dimension;
 mod docs;
 mod autosave;
 mod editors;
@@ -596,6 +597,12 @@ struct App {
     open_cache: Option<viewport::Opening>,
     /// The ruler tool is on: its measurements (cleared when it is switched off).
     ruler: Option<viewport::Ruler>,
+    /// The dimension tool is on.
+    dim_tool: Option<dimension::DimTool>,
+    /// The selected dimension (index in the project).
+    dim_sel: Option<usize>,
+    /// How many dimensions the project had last frame.
+    dim_count: usize,
     /// The guide line tool is on: the axis and position of the number form.
     guiding: Option<GuideTool>,
     /// A guide line dragged in the front view: its index and where it is now, mm.
@@ -695,6 +702,9 @@ impl Default for App {
             quad_max: None,
             key_capture: None,
             ruler: None,
+            dim_tool: None,
+            dim_sel: None,
+            dim_count: 0,
             guiding: None,
             guide_drag: None,
             guide_place: None,
@@ -1004,8 +1014,8 @@ impl eframe::App for App {
         }
         // Esc leaves the tool, and with no tool active, clears the selection.
         if self.fastener_editor.is_none() && self.escape(&ctx) {
-            if self.fill.is_some() || self.modify.is_some() || self.fastening || self.ruler.is_some() || self.guiding.is_some() || self.drawing.is_some() {
-                (self.fill, self.modify, self.fastening, self.ruler, self.guiding, self.guide_drag, self.drawing) = (None, None, false, None, None, None, None);
+            if self.fill.is_some() || self.modify.is_some() || self.fastening || self.ruler.is_some() || self.guiding.is_some() || self.drawing.is_some() || self.dim_tool.is_some() {
+                self.leave_tools();
             } else {
                 self.menu_apply(MenuAct::Deselect);
             }
@@ -1095,9 +1105,25 @@ impl eframe::App for App {
             gaps: t.gaps,
         });
         let dims: Vec<([f64; 3], [f64; 3])> = self.session.as_ref().map_or(Vec::new(), |s| s.project.cabinets.iter().map(|c| (c.position, [c.position[0] + c.width, c.position[1] + c.height, c.position[2] + c.depth])).collect());
+        let dimensions: Vec<_> = match (&self.session, &self.parts) {
+            (Some(s), Ok(parts)) if !self.settings.hide_dimensions => s.project.dimensions.iter().enumerate().filter_map(|(i, d)| Some((i, d.axis, d.place(parts)?))).collect(),
+            _ => Vec::new(),
+        };
+        // Corners are picked where the parts belong, not where the open fronts are.
+        if self.dim_tool.is_some() {
+            self.open.0 = false;
+        }
+        // Something else was selected, or dimensions came and went (the index is another one's now).
+        let count = self.session.as_ref().map_or(0, |s| s.project.dimensions.len());
+        if count != std::mem::replace(&mut self.dim_count, count) || !self.selection.is_empty() || self.furniture_sel.is_some() {
+            self.dim_sel = None;
+        }
         for v in std::iter::once(&mut self.viewport).chain(self.views.iter_mut()) {
             v.grid = viewport::Grid { on: g.on, step: g.step, major: g.major };
             v.ruler = self.ruler.clone();
+            v.dim_tool = self.dim_tool.clone();
+            v.dimensions = dimensions.clone();
+            v.dim_sel = self.dim_sel;
             v.guides = guides.clone();
             v.guiding = self.guiding.is_some();
             v.placing = self.guide_place.clone();
@@ -1207,10 +1233,14 @@ impl App {
             "save" => self.save(false),
             "ruler" => self.toggle_ruler(),
             "guide" => self.toggle_guides(),
+            "dimension" => self.toggle_dimension(),
             "open" => self.open.0 = !self.open.0,
             "undo" if undo => self.exec("undo", json!({})),
             "redo" if redo => self.exec("redo", json!({})),
-            "delete" => self.menu_apply(MenuAct::Delete),
+            "delete" => match self.dim_sel.take() {
+                Some(i) => self.exec("dimension.remove", json!({ "index": i })),
+                None => self.menu_apply(MenuAct::Delete),
+            },
             "grid" => {
                 self.settings.grid.on = !self.settings.grid.on;
                 self.settings.save();
@@ -1522,6 +1552,7 @@ impl App {
     /// Select a part (or clear the selection). With Ctrl, add it to or remove it from the selection.
     fn select(&mut self, part: Option<usize>) {
         let add = self.ctx_ctrl;
+        self.dim_sel = None;
         let Ok(parts) = &self.parts else { return };
         let sel = part.filter(|&i| i < parts.len()).map(|i| Sel::of(parts, i));
         match (sel, add) {
@@ -1736,6 +1767,7 @@ impl App {
             MenuAct::Deselect => {
                 self.selection.clear();
                 self.furniture_sel = None;
+                self.dim_sel = None;
             }
             MenuAct::Guide(axis, high) => {
                 let Some((lo, hi)) = self.selection_bounds() else { return };
@@ -2333,6 +2365,13 @@ impl App {
         // Parts hidden with the eye icon, by address in the list (the closure receives the part itself).
         let hidden: std::collections::HashSet<*const Part> = self.hidden_parts().into_iter().map(|i| &parts[i] as *const Part).collect();
         let skip = |p: &Part| hidden.contains(&(p as *const Part)) || (!doors && matches!(p.kind, design::Kind::Door | design::Kind::Drawer));
+        // Dimensions of hidden parts are hidden with them.
+        if let Some(pr) = self.session.as_ref().map(|s| &s.project) {
+            let seen = |i: usize| pr.dimensions.get(i).and_then(|d| d.parts(parts)).is_some_and(|q| q.iter().all(|&k| !skip(&parts[k])));
+            for v in std::iter::once(&mut self.viewport).chain(self.views.iter_mut()) {
+                v.dimensions.retain(|d| seen(d.0));
+            }
+        }
         let mut clicks = Vec::new();
         if self.quad {
             // As in Bazis: front | left, top | axonometric.
@@ -2374,7 +2413,14 @@ impl App {
                 viewport::Click::Part(i) => self.select(Some(i)),
                 viewport::Click::Empty => self.select(None),
                 viewport::Click::Menu(hit) => self.menu_pick(hit),
+                viewport::Click::Point(p) if self.dim_tool.is_some() => self.dimension_point(p),
                 viewport::Click::Point(p) => self.ruler_point(p, false),
+                viewport::Click::DimPlace(s) => self.dimension_place(s),
+                viewport::Click::Dim(i) => {
+                    self.menu_apply(MenuAct::Deselect);
+                    self.dim_sel = Some(i);
+                }
+                viewport::Click::DimMove(i, offset) => self.exec("dimension.set", json!({ "index": i, "offset": offset })),
                 viewport::Click::Frame(found, add) => {
                     // Ctrl+Shift adds to the selection, Shift alone replaces it.
                     let Ok(parts) = &self.parts else { continue };
@@ -2416,7 +2462,10 @@ impl App {
                 }
                 c @ (viewport::Click::GuideAdd(..) | viewport::Click::GuideCatch(_) | viewport::Click::GuideAt(..)) => self.guide_click(c),
                 viewport::Click::GuideSet(i, at) => self.exec("guide.set", json!({ "index": i, "at": at })),
-                viewport::Click::ToolCancel => (self.guiding, self.guide_drag, self.guide_place, self.fill, self.drawing) = (None, None, None, None, None),
+                viewport::Click::ToolCancel => {
+                    self.leave_tools();
+                    self.guide_place = None;
+                }
                 viewport::Click::Fill(at) => self.fill_at(at),
                 viewport::Click::Draw(plane, size, position) => self.draw_at(plane, size, position),
                 viewport::Click::None => {}
