@@ -469,13 +469,18 @@ impl App {
             create = ui.button(t("Create")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter));
             });
             ui.separator();
-            // The cabinet as it would be built, rebuilt only when a parameter changes.
+            // The cabinet as it would be built, rebuilt only when a parameter or a material changes.
             let built = with_shelves(project, a.clone(), nc.shelves);
-            if nc.preview.as_ref().is_none_or(|(k, _)| *k != built) {
-                nc.preview = Some((built.clone(), preview_parts(project, built)));
+            let key = json!([built, project.materials]);
+            if nc.preview.as_ref().is_none_or(|(k, _)| *k != key) {
+                nc.preview = Some((key, preview_parts(project, built)));
             }
-            if let Some((_, parts)) = &nc.preview {
-                draw_preview(ui, parts);
+            match &nc.preview {
+                Some((_, Ok(parts))) => draw_preview(ui, parts),
+                Some((_, Err(e))) => {
+                    ui.add_sized([220.0, 280.0], egui::Label::new(egui::RichText::new(t(e)).weak()).wrap());
+                }
+                None => {}
             }
             });
         });
@@ -785,8 +790,8 @@ impl App {
 pub(crate) struct NewCabinet {
     pub args: Value,
     pub shelves: u32,
-    /// The preview's parts and the `cabinet.add` arguments they were built from.
-    pub preview: Option<(Value, Vec<design::Part>)>,
+    /// The preview's parts (or why there are none) and what they were built from.
+    pub preview: Option<(Value, Result<Vec<design::Part>, String>)>,
 }
 
 /// `cabinet.add` arguments with `shelves` shelves spaced evenly inside (heights from the inner bottom, equal gaps).
@@ -798,15 +803,13 @@ fn with_shelves(p: &design::Project, mut args: Value, shelves: u32) -> Value {
 }
 
 /// The parts of the cabinet `args` would add, built in an empty project with the same materials and edge bandings.
-fn preview_parts(p: &design::Project, mut args: Value) -> Vec<design::Part> {
+fn preview_parts(p: &design::Project, mut args: Value) -> Result<Vec<design::Part>, String> {
     let mut scratch = design::Project::new("preview");
     (scratch.materials, scratch.edges) = (p.materials.clone(), p.edges.clone());
     args["position"] = json!([0, 0, 0]);
     let mut s = design::Session::new(scratch);
-    if s.execute("cabinet.add", &args).is_err() {
-        return Vec::new();
-    }
-    dowel::job::parts(&dowel::job::Job::from_project(s.project)).unwrap_or_default()
+    s.execute("cabinet.add", &args)?;
+    dowel::job::parts(&dowel::job::Job::from_project(s.project))
 }
 
 /// A front view of `parts`, fitted into a box beside the form: the back ones first, fronts see-through over them.
@@ -847,4 +850,23 @@ fn thickness(p: &design::Project, args: &Value) -> f64 {
 fn shelf_space(p: &design::Project, args: &Value) -> f64 {
     let get = |k: &str| args.get(k).and_then(Value::as_f64).unwrap_or(0.0);
     get("height") - get("plinth") - 2.0 * thickness(p, args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The preview is built with the project's materials; a cabinet that cannot be built says why.
+    #[test]
+    fn cabinet_preview_parts() {
+        let mut s = design::Session::new(design::Project::new("Preview"));
+        s.execute("material.add", &json!({ "name": "Board", "thickness": 18 })).unwrap();
+        let args = json!({ "width": 600, "height": 720, "depth": 500, "material": "Board", "position": [900, 0, 0] });
+        let parts = preview_parts(&s.project, with_shelves(&s.project, args.clone(), 2)).unwrap();
+        assert!(parts.iter().any(|p| p.size[0] == 18.0) && parts.iter().all(|p| p.origin[0] < 600.0));
+        assert!(s.project.cabinets.is_empty(), "the project itself is not touched");
+        let mut bad = args;
+        bad["material"] = json!("Nothing");
+        assert!(preview_parts(&s.project, bad).is_err());
+    }
 }
