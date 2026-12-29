@@ -244,8 +244,7 @@ pub struct WorldHole {
 /// stores holes in its own coordinates; an instance (Type 3001) places them into the model. Standalone holes — Type 3000.
 pub fn world_holes(file: &File) -> Vec<WorldHole> {
     let Some(model) = file.section("Document").and_then(|d| d.get("Model")) else { return Vec::new() };
-    // Preserve the original first-definition-wins behavior for duplicate IDs.
-    // Index once rather than scanning FurnList for every drilling carrier.
+    // First definition wins for duplicate ids.
     let mut defs = std::collections::HashMap::new();
     if let Some(list) = file.section("Document").and_then(|d| d.get("FurnList")) {
         for f in &list.children {

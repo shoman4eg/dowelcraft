@@ -890,3 +890,5 @@ Panel by two corners: click a corner, then the opposite one (in 3D from the fron
 Panel by two corners	Панель по двум углам
 click the first corner	щёлкните в первый угол
 Click a corner, then the opposite one; corners of parts attract the mouse. Right click or Esc — cancel.	Щёлкните в угол, затем в противоположный; углы деталей притягивают мышь. Правая кнопка или Esc — отмена.
+Drilling Ø{} × {}	Присадка Ø{} × {}
+Hole {}	Отверстие {}

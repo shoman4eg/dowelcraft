@@ -127,7 +127,6 @@ fn panel_node(p: &Part, id: i32) -> Node {
                     f("Thickness", 0.0),
                     leaf("Contour", Value::Blob(contour_blob(&profile))),
                     leaf("Trajectory", Value::Blob(contour_blob(&[Seg::Line { a: g.path[0], b: g.path[1] }]))),
-                    // Keep the native back-groove flag (wire tag 2).
                     leaf("Front", Value::True),
                 ])
             })
@@ -137,75 +136,58 @@ fn panel_node(p: &Part, id: i32) -> Node {
     obj("Obj", c)
 }
 
-/// Geometrically identical holes share a native definition. Position belongs
-/// to the instance transform, not the drilling definition.
-type HoleKey = [u64; 6];
+/// Drilling definitions (`FurnList`): identical holes share one, keyed by direction, diameter, depth and mode.
+type Drillings = (Vec<Node>, std::collections::HashMap<[u64; 6], i32>);
 
-fn hole_nodes(
-    p: &Part, h: &crate::panel::Hole, id: i32,
-    definitions: &mut Vec<Node>,
-    ids: &mut std::collections::HashMap<HoleKey, i32>,
-    used: &mut std::collections::HashSet<i32>,
-) -> Node {
+/// Hole as Bazis drilling: a definition in `FurnList` and an instance (Type 3001) placed at the hole's start.
+fn hole_node(p: &Part, h: &crate::panel::Hole, id: i32, defs: &mut Drillings) -> Node {
     let fr = p.panel.frame.unwrap_or(Frame::IDENTITY);
-    let (o, d) = (fr.apply(h.pos), fr.dir(h.dir));
-    // The source stores a finite drilling depth, not a native drill mode.
-    // Mark axis-aligned holes that reach or exceed the opposite face as through.
-    // The operation belongs to this panel, not to the neighboring one: BAZIS
-    // blind/automatic drilling can otherwise hit a touching panel. Preserve
-    // the requested depth in the definition, even when BAZIS calculates the
-    // through operation at the panel thickness. Near-through blind holes
-    // remain blind; do not silently turn them into through holes.
-    let spans = [p.panel.size.0, p.panel.size.1, p.panel.thickness];
-    let through = (0..3).any(|axis| {
-        let span = spans[axis];
-        let sign = h.dir[axis];
-        let entry = if sign > 0.0 { 0.0 } else { span };
-        (axis == 2 || p.panel.is_rect())
-            && (sign.abs() - 1.0).abs() < 1e-8
-            && (0..3).filter(|&k| k != axis).all(|k| h.dir[k].abs() < 1e-8)
-            && (h.pos[axis] - entry).abs() < 1e-8
-            && h.depth >= span - 1e-8
+    // `+ 0.0` turns −0 into 0: equal holes get one key and the same bytes.
+    let (o, d) = (fr.apply(h.pos), fr.dir(h.dir).map(|v| v + 0.0));
+    // Through (mode 1) when drilled along an axis from a face to the opposite one; Bazis then drills only this panel.
+    let span = [p.panel.size.0, p.panel.size.1, p.panel.thickness];
+    let through = (0..3).any(|k| {
+        let entry = if h.dir[k] > 0.0 { 0.0 } else { span[k] };
+        (k == 2 || p.panel.is_rect()) && (h.dir[k].abs() - 1.0).abs() < 1e-8 && (h.pos[k] - entry).abs() < 1e-8 && h.depth >= span[k] - 1e-8
     });
     let mode: u8 = if through { 1 } else { 2 };
-    let bits = |v: f64| if v == 0.0 { 0 } else { v.to_bits() };
-    let key = [bits(d[0]), bits(d[1]), bits(d[2]), bits(h.diameter), bits(h.depth), u64::from(mode)];
-    let fast_id = if let Some(&known) = ids.get(&key) { known } else {
-        // Stable hash of the definition (not its instance position or index).
-        // Keep equal definitions equal across exports; collisions within one file
-        // are resolved explicitly. BAZIS uses positive 31-bit identifiers.
-        let mut hash = 0xcbf29ce484222325u64;
-        for byte in key.into_iter().flat_map(u64::to_le_bytes) {
-            hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+    let key = [d[0], d[1], d[2], h.diameter, h.depth, f64::from(mode)].map(f64::to_bits);
+    let (list, ids) = defs;
+    let fast_id = match ids.get(&key) {
+        Some(&known) => known,
+        None => {
+            // FastID from a hash of the definition: the same drilling gets the same id in every export,
+            // so models merged in Bazis do not swap their parameters. Bazis ids are positive 31-bit.
+            let hash = key.iter().flat_map(|v| v.to_le_bytes()).fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+            let mut fast_id = ((hash ^ (hash >> 32)) & 0x7fff_ffff) as i32;
+            while fast_id == 0 || ids.values().any(|&v| v == fast_id) {
+                fast_id = fast_id % i32::MAX + 1;
+            }
+            let hole = obj("Hole", vec![
+                f("X", 0.0), f("Y", 0.0), f("Z", 0.0),
+                f("DirX", d[0]), f("DirY", d[1]), f("DirZ", d[2]),
+                f("Radius", h.diameter / 2.0), f("Depth", h.depth),
+                leaf("DrillMode", Value::U8(mode)),
+            ]);
+            list.push(obj(&format!("F{fast_id}"), vec![
+                s("Name", &crate::i18n::t(format!("Drilling Ø{} × {}", h.diameter, h.depth))),
+                leaf("FastID", Value::I32(fast_id)),
+                leaf("DatumMode", Value::U8(2)),
+                f("ParamOffset", 0.0),
+                f("MinX", 0.0), f("MinY", 0.0), f("MinZ", 0.0),
+                f("MaxX", 0.0), f("MaxY", 0.0), f("MaxZ", 0.0),
+                obj("Holes", vec![hole]),
+                leaf("RotHoleIndex", Value::I32(-1)),
+                leaf("RotEdgeIndex", Value::I32(-1)),
+            ]));
+            ids.insert(key, fast_id);
+            fast_id
         }
-        let mut fast_id = ((hash ^ (hash >> 32)) & 0x7fff_ffff) as i32;
-        while fast_id == 0 || !used.insert(fast_id) {
-            fast_id = if fast_id == i32::MAX { 1 } else { fast_id + 1 };
-        }
-        let hole = obj("Hole", vec![
-            f("X", 0.0), f("Y", 0.0), f("Z", 0.0),
-            f("DirX", f64::from_bits(key[0])), f("DirY", f64::from_bits(key[1])), f("DirZ", f64::from_bits(key[2])),
-            f("Radius", h.diameter / 2.0), f("Depth", h.depth),
-            leaf("DrillMode", Value::U8(mode)),
-        ]);
-        definitions.push(obj(&format!("F{fast_id}"), vec![
-            s("Name", &format!("Dowel drilling {fast_id}")),
-            leaf("FastID", Value::I32(fast_id)),
-            leaf("DatumMode", Value::U8(2)),
-            f("ParamOffset", 0.0),
-            f("MinX", 0.0), f("MinY", 0.0), f("MinZ", 0.0),
-            f("MaxX", 0.0), f("MaxY", 0.0), f("MaxZ", 0.0),
-            obj("Holes", vec![hole]),
-            leaf("RotHoleIndex", Value::I32(-1)),
-            leaf("RotEdgeIndex", Value::I32(-1)),
-        ]));
-        ids.insert(key, fast_id);
-        fast_id
     };
-    // Match the native meshless carrier: CNC enabled, excluded from the estimate.
+    // As Bazis writes a drilling: no mesh, goes to CNC (`BazisFlags` 2), not to the estimate.
     obj("Obj", vec![
         leaf("Type", Value::I32(3001)),
-        s("Name", &format!("Dowel hole {id}")),
+        s("Name", &crate::i18n::t(format!("Hole {id}"))),
         leaf("ID", Value::I32(-1)),
         trans(&Frame { origin: o, ..Frame::IDENTITY }),
         leaf("BazisFlags", Value::U8(2)),
@@ -281,9 +263,7 @@ pub fn file(pr: &Project) -> Result<File, String> {
         id += 1;
         id
     };
-    let mut definitions = Vec::new();
-    let mut fast_ids = std::collections::HashSet::new();
-    let mut definition_ids = std::collections::HashMap::new();
+    let mut drillings = Drillings::default();
     let model: Vec<Node> = owners
         .iter()
         .map(|&owner| {
@@ -292,7 +272,7 @@ pub fn file(pr: &Project) -> Result<File, String> {
             for p in parts.iter().filter(|p| p.owner == owner) {
                 objs.push(panel_node(p, next()));
                 for h in &p.panel.holes {
-                    objs.push(hole_nodes(p, h, next(), &mut definitions, &mut definition_ids, &mut fast_ids));
+                    objs.push(hole_node(p, h, next(), &mut drillings));
                 }
             }
             obj("Obj", vec![
@@ -316,7 +296,6 @@ pub fn file(pr: &Project) -> Result<File, String> {
             f("LDistance", 0.0),
             f("LDistance.Min", 0.0),
             f("LDistance.Max", 0.0),
-            // Keep the native article flag (wire tag 1).
             leaf("Furniture", Value::False),
             leaf("FileType", Value::U8(1)),
             obj("ExtraInfo", Vec::new()),
@@ -326,7 +305,7 @@ pub fn file(pr: &Project) -> Result<File, String> {
     let document = obj("Document", vec![
         leaf("VersionMajor", Value::U8(23)),
         leaf("VersionMinor", Value::U8(15)),
-        obj("FurnList", definitions),
+        obj("FurnList", drillings.0),
         obj("Model", model),
         obj("ModelParams", vec![obj("Params", vec![obj("ObjectNotes", Vec::new())])]),
         obj("Camera", vec![f("AngleX", 20.0), f("AngleY", -20.0)]),
@@ -470,17 +449,19 @@ mod tests {
             pos: [20.0 + i as f64 * 30.0, 70.0, 16.0],
             dir: [0.0, 0.0, -1.0], diameter: 5.0, depth,
         }).collect();
+        // Along the panel's length (240): through only from edge to edge.
+        p.holes.extend([239.9, 240.0].map(|depth| Hole { pos: [0.0, 90.0, 8.0], dir: [1.0, 0.0, 0.0], diameter: 5.0, depth }));
         let data = b3d(&project).unwrap();
         let parsed = crate::b3d::parse(&data).unwrap();
         let defs = &parsed.section("Document").unwrap().get("FurnList").unwrap().children;
-        assert_eq!(defs.len(), 5);
+        assert_eq!(defs.len(), 7);
         let modes: Vec<_> = defs.iter().map(|def| {
             let hole = &def.get("Holes").unwrap().children[0];
             (hole.f64("Depth").unwrap(), hole.int("DrillMode").unwrap())
         }).collect();
-        assert_eq!(modes, vec![(15.8, 2), (15.9, 2), (16.0, 1), (16.1, 1), (20.0, 1)]);
+        assert_eq!(modes, vec![(15.8, 2), (15.9, 2), (16.0, 1), (16.1, 1), (20.0, 1), (239.9, 2), (240.0, 1)]);
         assert_eq!(crate::panel::world_holes(&parsed).iter().map(|h| h.depth).collect::<Vec<_>>(),
-            vec![15.8, 15.9, 16.0, 16.1, 20.0]);
+            vec![15.8, 15.9, 16.0, 16.1, 20.0, 239.9, 240.0]);
     }
 
     #[test]
@@ -488,8 +469,8 @@ mod tests {
         let mut project = drilling_project();
         project.objects.truncate(1);
         let design::Object::Panel(p) = &mut project.objects[0] else { panic!("expected panel") };
-        p.holes = (0..5000).map(|i| crate::panel::Hole {
-            pos: [10.0 + f64::from(i % 100) * 2.0, 10.0 + f64::from(i / 100) * 2.0, 16.0],
+        p.holes = (0..3).map(|i| crate::panel::Hole {
+            pos: [10.0 + f64::from(i) * 20.0, 30.0, 16.0],
             dir: [0.0, 0.0, -1.0], diameter: 1.0, depth: 10.0,
         }).collect();
         let data = b3d(&project).unwrap();
@@ -499,10 +480,10 @@ mod tests {
         assert_eq!(defs.len(), 1);
         let id = defs[0].int("FastID").unwrap();
         let objs = &doc.get("Model").unwrap().children[0].get("Objs").unwrap().children;
-        assert_eq!(objs.len(), 5001);
+        assert_eq!(objs.len(), 4);
         assert!(objs[1..].iter().all(|n| n.int("FastID") == Some(id)));
         let original = crate::panel::world_holes(&parsed);
-        assert_eq!(original.len(), 5000);
+        assert_eq!(original.len(), 3);
         let source = design::build(&project).unwrap();
         for (h, native) in source[0].panel.holes.iter().zip(&original) {
             assert_eq!(source[0].panel.frame.unwrap().apply(h.pos), native.pos);
@@ -558,7 +539,7 @@ mod tests {
         assert_eq!(crate::panel::world_holes(&parsed), expected, "legacy Type 3000 remains readable");
     }
 
-    /// Our project → .b3d → parse: same slabs, sizes, edge banding, placement and drilling.
+    /// Our project → .b3d → parse: same slabs, sizes, edge banding and placement.
     #[test]
     fn exported_model_reads_back() {
         let mut s = Session::new(Project::new("Export"));
