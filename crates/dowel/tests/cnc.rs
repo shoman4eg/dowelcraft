@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use dowel::cnc::{Format, save};
+use dowel::cnc::{FORMATS, save};
 use dowel::job::Job;
 
 fn text(path: &Path) -> String {
@@ -13,14 +13,14 @@ fn text(path: &Path) -> String {
 }
 
 /// Operations of a program, sorted.
-fn operations(f: Format, text: &str) -> Vec<String> {
+fn operations(f: &str, text: &str) -> Vec<String> {
     let mut out: Vec<String> = match f {
-        Format::Mpr | Format::Fmc => text.split("\n\n").map(|b| b.trim().to_string()).collect(),
-        Format::Cix => text.split("BEGIN MACRO").flat_map(|b| b.split("END MACRO")).map(|b| b.trim().to_string()).collect(),
+        "mpr" | "fmc" => text.split("\n\n").map(|b| b.trim().to_string()).collect(),
+        "cix" => text.split("BEGIN MACRO").flat_map(|b| b.split("END MACRO")).map(|b| b.trim().to_string()).collect(),
         // The operation's sequence number depends on the order.
-        Format::Tcn => text.lines().map(|l| l.split(' ').filter(|w| !w.starts_with("WS=")).collect::<Vec<_>>().join(" ")).collect(),
-        Format::Bpp | Format::Hop => text.lines().map(str::to_string).collect(),
-        Format::Dxf => {
+        "tcn" => text.lines().map(|l| l.split(' ').filter(|w| !w.starts_with("WS=")).collect::<Vec<_>>().join(" ")).collect(),
+        "bpp" | "hop" => text.lines().map(str::to_string).collect(),
+        "dxf" => {
             // Pairs "code, value"; an entity starts with code 0.
             let lines: Vec<&str> = text.lines().collect();
             let mut entities: Vec<Vec<(&str, &str)>> = Vec::new();
@@ -48,6 +48,7 @@ fn operations(f: Format, text: &str) -> Vec<String> {
             }
             entities.iter().map(|e| format!("{e:?}")).collect()
         }
+        _ => panic!("compare {f}"),
     };
     out.sort();
     out
@@ -62,10 +63,14 @@ fn programs_match_the_reference() {
     let dir = std::env::temp_dir().join(format!("dowel-cnc-ref-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let job = Job::open(&reference.join("model.b3d")).unwrap();
-    save(&job, &Format::ALL, &dir).unwrap();
+    save(&job, &FORMATS, &dir).unwrap();
     let mut compared = 0;
-    for f in Format::ALL {
-        let folder = f.ext().to_uppercase();
+    for f in FORMATS {
+        let folder = f.ext.to_uppercase();
+        // A format added later has no reference yet.
+        if !reference.join(&folder).exists() {
+            continue;
+        }
         let list = |root: &Path| {
             let mut names: Vec<_> = std::fs::read_dir(root.join(&folder)).unwrap().map(|e| e.unwrap().file_name()).collect();
             names.sort();
@@ -73,7 +78,7 @@ fn programs_match_the_reference() {
         };
         assert_eq!(list(&dir), list(&reference), "{folder}");
         for name in list(&reference) {
-            let read = |root: &Path| operations(f, &text(&root.join(&folder).join(&name)));
+            let read = |root: &Path| operations(f.ext, &text(&root.join(&folder).join(&name)));
             let (ours, theirs) = (read(&dir), read(&reference));
             let differ = ours.iter().zip(&theirs).find(|(a, b)| a != b);
             assert!(ours.len() == theirs.len() && differ.is_none(), "{folder} {name:?}: {} and {} operations, {differ:#?}", ours.len(), theirs.len());

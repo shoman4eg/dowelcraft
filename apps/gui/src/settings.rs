@@ -26,8 +26,7 @@ pub struct Settings {
     #[serde(deserialize_with = "lenient")]
     pub place: PlaceSettings,
     /// Machines the CNC programs are written for.
-    #[serde(deserialize_with = "lenient_list")]
-    pub cnc_formats: Vec<dowel::cnc::Format>,
+    pub cnc_formats: Vec<String>,
     #[serde(deserialize_with = "lenient")]
     pub autosave: AutosaveSettings,
 }

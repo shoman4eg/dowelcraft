@@ -7,6 +7,7 @@
 //! What a format or this module cannot do is never dropped silently: it is listed in `PartPrograms::notes`.
 
 use std::collections::BTreeSet;
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::contour::{self, Seg};
@@ -28,49 +29,42 @@ const EPS: f64 = 0.01;
 /// Blind by nature from this diameter: hinge cups and cam locks.
 const CUP: f64 = 15.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Format {
-    Mpr,
-    Bpp,
-    Cix,
-    Fmc,
-    Hop,
-    Tcn,
-    Dxf,
+/// A machine's program format. A new one is a file here with its `FORMAT` and a line in `FORMATS`: the window, the command line
+/// and MCP take the list from there.
+pub struct Format {
+    /// File ending, also its name in commands and settings.
+    pub ext: &'static str,
+    /// Whose machine it is for.
+    pub label: &'static str,
+    write: fn(&mut String, &Program, &str) -> fmt::Result,
+    grooves: Grooves,
+    /// Mills the outline of a shaped part.
+    outline: bool,
+    /// Files in the Windows Cyrillic encoding instead of UTF-8.
+    windows: bool,
 }
 
-impl Format {
-    pub const ALL: [Format; 7] = [Format::Mpr, Format::Bpp, Format::Cix, Format::Fmc, Format::Hop, Format::Tcn, Format::Dxf];
+/// What a format keeps of a groove.
+#[derive(Clone, Copy, PartialEq)]
+enum Grooves {
+    No,
+    /// The middle line: the width comes from the tool.
+    Line,
+    /// The same, only along X.
+    LineAlong,
+    /// With the width.
+    Full,
+}
 
-    pub fn ext(self) -> &'static str {
-        match self {
-            Format::Mpr => "mpr",
-            Format::Bpp => "bpp",
-            Format::Cix => "cix",
-            Format::Fmc => "fmc",
-            Format::Hop => "hop",
-            Format::Tcn => "tcn",
-            Format::Dxf => "dxf",
-        }
-    }
+pub static FORMATS: [&Format; 7] = [&mpr::FORMAT, &bpp::FORMAT, &cix::FORMAT, &fmc::FORMAT, &hop::FORMAT, &tcn::FORMAT, &dxf::FORMAT];
 
-    /// Whose machine it is for.
-    pub fn label(self) -> &'static str {
-        match self {
-            Format::Mpr => "Homag, Weeke — woodWOP (MPR)",
-            Format::Bpp => "Biesse — BiesseWorks (BPP)",
-            Format::Cix => "Biesse — CIX",
-            Format::Fmc => "IMA — Imawop (FMC)",
-            Format::Hop => "HolzHer — HOPS (HOP)",
-            Format::Tcn => "TpaCAD (TCN)",
-            Format::Dxf => "DXF",
-        }
+/// Formats by their names ("mpr", "BPP"); all of them if none is named.
+pub fn formats<S: AsRef<str>>(names: &[S]) -> Result<Vec<&'static Format>, String> {
+    if names.is_empty() {
+        return Ok(FORMATS.to_vec());
     }
-
-    pub fn parse(s: &str) -> Option<Format> {
-        Format::ALL.into_iter().find(|f| f.ext().eq_ignore_ascii_case(s.trim()))
-    }
+    let find = |n: &S| FORMATS.into_iter().find(|f| f.ext.eq_ignore_ascii_case(n.as_ref().trim())).ok_or_else(|| format!("unknown CNC format “{}”, there are: {}", n.as_ref(), FORMATS.map(|f| f.ext).join(", ")));
+    names.iter().map(find).collect()
 }
 
 /// End of the part a horizontal hole enters.
@@ -86,9 +80,22 @@ pub enum End {
     Back,
 }
 
+impl End {
+    /// Where a hole enters and which way it goes.
+    fn entry(self, at: f64, [l, b, _]: [f64; 3]) -> ([f64; 2], [f64; 2]) {
+        match self {
+            End::Left => ([0.0, at], [1.0, 0.0]),
+            End::Right => ([l, at], [-1.0, 0.0]),
+            End::Front => ([at, 0.0], [0.0, 1.0]),
+            End::Back => ([at, b], [0.0, -1.0]),
+        }
+    }
+}
+
 /// Coordinates from the lower left corner of the part as it lies on the machine; Z from the bottom.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
+    /// The depth of a through hole includes `OVERDRILL`.
     Face { x: f64, y: f64, dia: f64, depth: f64, through: bool },
     /// `at` runs along the end: Y on the left and right ones, X on the front and back.
     Edge { end: End, at: f64, z: f64, dia: f64, depth: f64 },
@@ -96,6 +103,17 @@ pub enum Op {
     Groove { a: [f64; 2], b: [f64; 2], width: f64, depth: f64 },
     /// The outline of a shaped part, counterclockwise, cut through; the first point is in the middle of its longest side.
     Outline(Vec<[f64; 2]>),
+}
+
+impl Op {
+    /// Tool path of a groove or an outline and its depth.
+    fn path(&self, thickness: f64) -> Option<(Vec<[f64; 2]>, f64)> {
+        match self {
+            Op::Groove { a, b, depth, .. } => Some((vec![*a, *b], *depth)),
+            Op::Outline(points) => Some((points.clone(), thickness)),
+            _ => None,
+        }
+    }
 }
 
 /// One program: a part on the table.
@@ -248,8 +266,9 @@ fn part(p: &Panel) -> (bool, Vec<Program>, Vec<String>) {
             let ([x, y], d) = (lay.point([h.pos[0], h.pos[1]]), lay.dir(h.dir));
             if vertical(h.dir) {
                 let thru = through(h);
-                if if thru { !second } else { d[2] < 0.0 } {
-                    let op = Op::Face { x, y, dia, depth: if thru { size[2] } else { deep }, through: thru };
+                let here = if thru { !second } else { d[2] < 0.0 };
+                if here {
+                    let op = Op::Face { x, y, dia, depth: if thru { round(size[2] + OVERDRILL) } else { deep }, through: thru };
                     if !face.contains(&op) {
                         face.push(op);
                     }
@@ -343,44 +362,38 @@ pub fn programs(job: &Job) -> Vec<PartPrograms> {
     out
 }
 
-/// What a format cannot hold of this part.
-fn format_notes(f: Format, p: &PartPrograms) -> Vec<String> {
+/// What a format does not hold of this part.
+fn format_notes(f: &Format, p: &PartPrograms) -> Vec<String> {
     let ops = || p.programs.iter().flat_map(|q| &q.ops);
+    let grooves = || ops().filter_map(|o| if let Op::Groove { a, b, width, .. } = o { Some((*width, (a[1] - b[1]).abs() < EPS)) } else { None });
+    let name = f.ext.to_uppercase();
     let mut out = Vec::new();
-    if matches!(f, Format::Cix | Format::Fmc) {
-        if ops().any(|o| matches!(o, Op::Groove { .. })) {
-            out.push(t(format!("{}: grooves are not written", f.ext().to_uppercase())));
+    match f.grooves {
+        Grooves::No if grooves().next().is_some() => out.push(t(format!("{name}: grooves are not written"))),
+        Grooves::Line | Grooves::LineAlong => {
+            let widths: BTreeSet<String> = grooves().map(|(width, _)| n(width)).collect();
+            if !widths.is_empty() {
+                out.push(t(format!("{name}: the groove's width ({} mm) is set by the tool", widths.into_iter().collect::<Vec<_>>().join(", "))));
+            }
         }
-        if ops().any(|o| matches!(o, Op::Outline(_))) {
-            out.push(t(format!("{}: the contour is not milled", f.ext().to_uppercase())));
-        }
+        _ => {}
     }
-    if matches!(f, Format::Bpp | Format::Hop | Format::Tcn) {
-        let widths: BTreeSet<String> = ops().filter_map(|o| if let Op::Groove { width, .. } = o { Some(n(*width)) } else { None }).collect();
-        if !widths.is_empty() {
-            out.push(t(format!("{}: the groove's width ({} mm) is set by the tool", f.ext().to_uppercase(), widths.into_iter().collect::<Vec<_>>().join(", "))));
-        }
+    if f.grooves == Grooves::LineAlong && grooves().any(|(_, along)| !along) {
+        out.push(t(format!("{name}: only grooves along the part's length are written")));
     }
-    if f == Format::Bpp && ops().any(|o| matches!(o, Op::Groove { a, b, .. } if (a[1] - b[1]).abs() > EPS)) {
-        out.push(t("BPP: only grooves along the part's length are written"));
+    if !f.outline && ops().any(|o| matches!(o, Op::Outline(_))) {
+        out.push(t(format!("{name}: the contour is not milled")));
     }
     out
 }
 
-/// The program as the bytes of a file; `name` — its name without the extension.
-pub fn write(f: Format, p: &Program, name: &str) -> Vec<u8> {
-    let text = match f {
-        Format::Mpr => mpr::mpr(p),
-        Format::Bpp => bpp::bpp(p),
-        Format::Cix => cix::cix(p),
-        Format::Fmc => fmc::fmc(p),
-        Format::Hop => hop::hop(p, name),
-        Format::Tcn => tcn::tcn(p),
-        Format::Dxf => dxf::dxf(p),
-    }
-    .replace('\n', "\r\n");
-    // The program name is inside HOP: Windows encoding, as the machine's software reads it.
-    if f == Format::Hop { encoding_rs::WINDOWS_1251.encode(&text).0.into_owned() } else { text.into_bytes() }
+/// The program as the bytes of a file; `name` — its name without the ending.
+fn bytes(f: &Format, p: &Program, name: &str) -> Vec<u8> {
+    let mut text = String::new();
+    // Writing into a string cannot fail.
+    let _ = (f.write)(&mut text, p, name);
+    let text = text.replace('\n', "\r\n");
+    if f.windows { encoding_rs::WINDOWS_1251.encode(&text).0.into_owned() } else { text.into_bytes() }
 }
 
 /// A name every system accepts as a file's.
@@ -401,7 +414,7 @@ pub struct Saved {
 
 /// Writes the programs into `dir`: a folder per format, a file per program and `parts.csv`, the list of parts. The folder must
 /// be new or empty: a program left from another time must not get to the machine.
-pub fn save(job: &Job, formats: &[Format], dir: &Path) -> Result<Saved, String> {
+pub fn save(job: &Job, formats: &[&Format], dir: &Path) -> Result<Saved, String> {
     let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     if formats.is_empty() {
         return Err("choose at least one CNC format".into());
@@ -422,8 +435,15 @@ pub fn save(job: &Job, formats: &[Format], dir: &Path) -> Result<Saved, String> 
         notes.push(t(format!("fastener holes without a board (not exported): {}", job.holes_lost)));
     }
     let mut rows = vec![["Pos.", "Item name", "Material", "Thickness", "Length", "Width", "Quantity", "Edge banding left", "Edge banding right", "Edge banding front", "Edge banding back", "Face down", "Holes", "Programs", "Not in the programs"].map(t).to_vec()];
+    // What concerns the whole job goes into the last column too, in rows of its own.
+    let columns = rows[0].len();
+    rows.extend(notes.iter().map(|n: &String| {
+        let mut row = vec![String::new(); columns];
+        row[columns - 1] = n.clone();
+        row
+    }));
     for f in formats {
-        let d = dir.join(f.ext().to_uppercase());
+        let d = dir.join(f.ext.to_uppercase());
         std::fs::create_dir_all(&d).map_err(|e| err(&d, e))?;
     }
     for p in &list {
@@ -439,10 +459,10 @@ pub fn save(job: &Job, formats: &[Format], dir: &Path) -> Result<Saved, String> 
         names.extend(files.iter().map(|f| f.to_lowercase()));
         let mut missing = p.notes.clone();
         for f in formats {
-            missing.extend(format_notes(*f, p));
+            missing.extend(format_notes(f, p));
             for (program, name) in p.programs.iter().zip(&files) {
-                let path: PathBuf = dir.join(f.ext().to_uppercase()).join(format!("{name}.{}", f.ext()));
-                crate::write(&path, write(*f, program, name)).map_err(|e| err(&path, e))?;
+                let path: PathBuf = dir.join(f.ext.to_uppercase()).join(format!("{name}.{}", f.ext));
+                crate::write(&path, bytes(f, program, name)).map_err(|e| err(&path, e))?;
                 count += 1;
             }
         }
@@ -507,7 +527,7 @@ mod tests {
             [
                 Op::Face { x: 460.0, y: 50.0, dia: 5.0, depth: 12.0, through: false },
                 Op::Face { x: 440.0, y: 50.0, dia: 15.0, depth: 13.0, through: false },
-                Op::Face { x: 300.0, y: 30.0, dia: 7.0, depth: 18.0, through: true },
+                Op::Face { x: 300.0, y: 30.0, dia: 7.0, depth: 21.0, through: true },
                 Op::Edge { end: End::Right, at: 120.0, z: 10.0, dia: 8.0, depth: 30.0 },
             ]
         );
@@ -524,7 +544,7 @@ mod tests {
         let p = &programs(&j)[0];
         assert!(p.programs[0].ops.is_empty());
         assert_eq!(p.programs[1].ops, [Op::Groove { a: [500.0, 20.0], b: [0.0, 20.0], width: 4.0, depth: 8.0 }]);
-        assert!(format_notes(Format::Cix, p)[0].contains("grooves") && format_notes(Format::Mpr, p).is_empty());
+        assert!(format_notes(&cix::FORMAT, p)[0].contains("grooves") && format_notes(&mpr::FORMAT, p).is_empty());
 
         // A cut corner: the outline starts in the middle of the longest side and runs counterclockwise.
         let line = |a, b| Seg::Line { a, b };
@@ -541,7 +561,7 @@ mod tests {
         let p = &programs(&j)[0];
         assert!(!p.programs.iter().flat_map(|q| &q.ops).any(|o| matches!(o, Op::Face { .. })), "the cup is not drilled through");
         assert_eq!(p.notes.len(), 2, "{:?}", p.notes);
-        assert!(format_notes(Format::Hop, p)[0].contains("16 mm"));
+        assert!(format_notes(&hop::FORMAT, p)[0].contains("16 mm"));
 
         let j = job(|p| {
             p.segs.push(Seg::Circle { c: [250.0, 150.0], r: 30.0 });
@@ -558,10 +578,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dowel-cnc-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let j = job(|_| {});
-        let s = save(&j, &Format::ALL, &dir).unwrap();
+        let s = save(&j, &FORMATS, &dir).unwrap();
         assert_eq!((s.parts, s.programs), (1, 7));
         assert!(dir.join("MPR/1_Side_1.mpr").is_file() && dir.join("parts.csv").is_file());
-        assert!(save(&j, &[Format::Mpr], &dir).is_err_and(|e| e.contains("not empty")));
+        assert!(save(&j, &[&mpr::FORMAT], &dir).is_err_and(|e| e.contains("not empty")));
         assert!(save(&j, &[], &dir.join("new")).is_err());
 
         // Unreadable parts are told; equal names do not overwrite each other, long ones fit.
@@ -574,9 +594,9 @@ mod tests {
             Panel { pos: "1".into(), name: "X_A".into(), holes: Vec::new(), ..two.clone() },
             Panel { pos: "2".into(), name: "\u{416}".repeat(300), holes: Vec::new(), ..two },
         ];
-        let s = save(&j, &[Format::Mpr], &dir.join("names")).unwrap();
+        let s = save(&j, &[&mpr::FORMAT], &dir.join("names")).unwrap();
         assert_eq!((s.programs, std::fs::read_dir(dir.join("names/MPR")).unwrap().count()), (4, 4));
-        assert!(s.notes[0].contains("Curved"));
+        assert!(s.notes[0].contains("Curved") && std::fs::read_to_string(dir.join("names/parts.csv")).unwrap().contains("Curved"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

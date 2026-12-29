@@ -25,7 +25,7 @@ A model is a Bazis .b3d file or your own .dcraft project:
                                                      board (m²) and edge banding (m) usage, like the Bazis estimate
   dowel-craft raskroy <model> [-o project.xml] [--sheet 2800x2070]
                                                      a BAZIS-Raskroy project (XML)
-  dowel-craft cnc     <model> [-o folder] [--format mpr,bpp,cix,fmc,hop,tcn,dxf]
+  dowel-craft cnc     <model> [-o folder] [--format mpr,bpp,…]
                                                      programs for CNC machines, a file per part side (all formats by default)
   dowel-craft dump    <file.b3d> [depth]              the Bazis model tree
 
@@ -197,10 +197,7 @@ fn run(args: &[String]) -> Result<(), String> {
             }
         }
         "cnc" => {
-            let formats = match opt(args, "--format") {
-                Some(list) => list.split(',').map(|f| cnc::Format::parse(f).ok_or_else(|| format!("unknown CNC format “{f}”"))).collect::<Result<Vec<_>, _>>()?,
-                None => cnc::Format::ALL.to_vec(),
-            };
+            let formats = cnc::formats(&opt(args, "--format").map(|l| l.split(',').collect::<Vec<_>>()).unwrap_or_default())?;
             let out = opt(args, "-o").map(PathBuf::from).unwrap_or_else(|| Path::new(path).with_extension("cnc"));
             let saved = cnc::save(&job, &formats, &out)?;
             println!("{}", t(format!("parts {}, programs {} → {}", saved.parts, saved.programs, out.display())));

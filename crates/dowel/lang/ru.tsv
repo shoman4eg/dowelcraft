@@ -1114,15 +1114,11 @@ Programs for CNC machines…	Программы для станков с ЧПУ�
 Programs for CNC machines	Программы для станков с ЧПУ
 A program per part, two when both faces are drilled (A and B). parts.csv lists the parts: how many, which edge banding, which face goes up.	Программа на каждую деталь, две — если сверлить нужно с обеих сторон (A и B). В parts.csv — список деталей: сколько штук, какая кромка, какой стороной вверх.
 Machines	Станки
-Choose a folder and save…	Выбрать папку и сохранить…
-Not in the programs — do it by hand or in the machine's software:	Не вошло в программы — сделайте вручную или в программе станка:
 Check the first part of every kind on the machine: the tools and their numbers are set there.	Проверьте на станке первую деталь каждого вида: инструмент и его номера задаются там.
-Parts: {}, programs: {} → {}	Деталей: {}, программ: {} → {}
 parts {}, programs {} → {}	деталей {}, программ {} → {}
 not in the programs:	не вошло в программы:
 {}: grooves are not written	{}: пазы не записаны
 {}: the contour is not milled	{}: фрезеровка контура не записана
-BPP: only grooves along the part's length are written	BPP: записаны только пазы вдоль детали
 the contour is not closed and is not milled	контур не замкнут, фрезеровки нет
 cutouts are not milled	внутренние вырезы не фрезеруются
 the contour has arcs and is not milled	в контуре есть дуги, он не фрезеруется
@@ -1131,7 +1127,6 @@ a groove that is not open to one face is not milled	паз, не открыты�
 choose at least one CNC format	выберите хотя бы один станок
 no parts to export	нет деталей для выгрузки
 the folder “{}” is not empty: old programs must not mix with new ones	папка «{}» не пустая: старые программы не должны смешаться с новыми
-unknown CNC format “{}”	неизвестный формат ЧПУ «{}»
 Quantity	Количество
 Edge banding left	Кромка слева
 Edge banding right	Кромка справа
@@ -1145,3 +1140,8 @@ a hole in an end comes out of the part: check it	отверстие в торе�
 edge banding of the shaped sides is not in the list	кромка фигурных сторон в список не попала
 {}: the groove's width ({} mm) is set by the tool	{}: ширина паза ({} мм) зависит от инструмента
 parts without a program, their contour is not understood: {}	детали без программы, контур не разобран: {}
+unknown CNC format “{}”, there are: {}	неизвестный формат ЧПУ «{}», есть: {}
+Saved programs: {} → {}	Сохранено программ: {} → {}
+Saved programs: {} → {}; not everything is in them ({}), see parts.csv	Сохранено программ: {} → {}; в них вошло не всё ({}), см. parts.csv
+Save…	Сохранить…
+{}: only grooves along the part's length are written	{}: записаны только пазы вдоль детали

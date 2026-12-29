@@ -1,68 +1,71 @@
-//! "Programs for CNC machines…": which machines, a folder, and what did not get into the programs.
+//! "Programs for CNC machines…": tick the machines, "Save…" asks for a folder; once saved the window closes and the status bar
+//! tells the result.
 
-use dowel::cnc::{self, Format};
+use dowel::cnc;
 use eframe::egui::{self, Color32};
 
 use crate::App;
 use crate::i18n::t;
 
-/// The window while it is open: what the last export wrote.
 #[derive(Default)]
 pub(crate) struct CncDialog {
-    done: Option<Result<(String, Vec<String>), String>>,
+    error: Option<String>,
 }
 
 /// A new folder for the programs inside `dir`: "Kitchen CNC", "Kitchen CNC (2)"…
 fn new_folder(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
-    let clean = cnc::file_name(name);
-    let base = if clean.is_empty() { "CNC".to_string() } else { format!("{clean} CNC") };
-    (1..).map(|n| dir.join(if n == 1 { base.clone() } else { format!("{base} ({n})") })).find(|p| !p.exists()).unwrap_or_else(|| dir.join(&base))
+    let base = format!("{} CNC", cnc::file_name(name)).trim_start().to_string();
+    let mut path = dir.join(&base);
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{base} ({n})"));
+        n += 1;
+    }
+    path
 }
 
 impl App {
     pub(crate) fn cnc_window(&mut self, ctx: &egui::Context) {
         let Some(mut dialog) = self.cnc_dialog.take() else { return };
         let escape = self.escape(ctx);
-        let (mut open, mut save) = (true, false);
-        egui::Window::new(t("Programs for CNC machines")).open(&mut open).collapsible(false).default_width(460.0).show(ctx, |ui| {
-            ui.label(t("A program per part, two when both faces are drilled (A and B). parts.csv lists the parts: how many, which edge banding, which face goes up."));
-            ui.add_space(6.0);
+        let (mut open, mut save, mut cancel) = (true, false, false);
+        egui::Window::new(t("Programs for CNC machines")).open(&mut open).collapsible(false).resizable(false).default_width(420.0).show(ctx, |ui| {
             ui.strong(t("Machines"));
             let chosen = &mut self.settings.cnc_formats;
-            for f in Format::ALL {
-                let mut on = chosen.contains(&f);
-                if ui.checkbox(&mut on, t(f.label())).changed() {
-                    if on { chosen.push(f) } else { chosen.retain(|x| *x != f) }
+            for f in cnc::FORMATS {
+                let mut on = chosen.iter().any(|c| c == f.ext);
+                if ui.checkbox(&mut on, t(f.label)).changed() {
+                    chosen.retain(|c| c != f.ext);
+                    if on {
+                        chosen.push(f.ext.into());
+                    }
                 }
             }
             ui.add_space(6.0);
-            save = ui.add_enabled(!chosen.is_empty(), egui::Button::new(t("Choose a folder and save…"))).clicked();
-            match &dialog.done {
-                Some(Ok((message, notes))) => {
-                    ui.separator();
-                    ui.label(message);
-                    if !notes.is_empty() {
-                        ui.colored_label(Color32::from_rgb(240, 180, 70), t("Not in the programs — do it by hand or in the machine's software:"));
-                        egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| notes.iter().for_each(|n| {
-                            ui.label(n);
-                        }));
-                    }
-                }
-                Some(Err(e)) => {
-                    ui.separator();
-                    ui.colored_label(Color32::from_rgb(230, 90, 80), e);
-                }
-                None => {}
+            ui.weak(t("A program per part, two when both faces are drilled (A and B). parts.csv lists the parts: how many, which edge banding, which face goes up."));
+            ui.weak(t("Check the first part of every kind on the machine: the tools and their numbers are set there."));
+            if let Some(e) = &dialog.error {
+                ui.colored_label(Color32::from_rgb(230, 90, 80), e);
             }
             ui.separator();
-            ui.weak(t("Check the first part of every kind on the machine: the tools and their numbers are set there."));
+            ui.horizontal(|ui| {
+                save = ui.add_enabled(!chosen.is_empty(), egui::Button::new(t("Save…"))).clicked();
+                cancel = ui.button(t("Cancel")).clicked();
+            });
         });
         if save && let Some(dir) = rfd::FileDialog::new().pick_folder() {
             self.settings.save();
             let dir = new_folder(&dir, &self.job.name);
-            dialog.done = Some(cnc::save(&self.job, &self.settings.cnc_formats, &dir).map_err(t).map(|s| (t(format!("Parts: {}, programs: {} → {}", s.parts, s.programs, dir.display())), s.notes)));
+            match cnc::formats(&self.settings.cnc_formats).and_then(|f| cnc::save(&self.job, &f, &dir)) {
+                Ok(s) => {
+                    self.error = None;
+                    self.status = if s.notes.is_empty() { t(format!("Saved programs: {} → {}", s.programs, dir.display())) } else { t(format!("Saved programs: {} → {}; not everything is in them ({}), see parts.csv", s.programs, dir.display(), s.notes.len())) };
+                    return;
+                }
+                Err(e) => dialog.error = Some(t(e)),
+            }
         }
-        if open && !escape {
+        if open && !cancel && !escape {
             self.cnc_dialog = Some(dialog);
         }
     }

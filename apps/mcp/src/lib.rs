@@ -96,7 +96,7 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {
              "kind": {"type": "string", "enum": ["cards_html", "raskroy_xml", "spec_csv", "smeta_csv", "b3d", "drawings_html", "obj", "cnc"]},
              "path": {"type": "string"},
-             "formats": {"type": "array", "items": {"type": "string", "enum": ["mpr", "bpp", "cix", "fmc", "hop", "tcn", "dxf"]}}}, "required": ["kind", "path"]}},
+             "formats": {"type": "array", "items": {"type": "string", "enum": dowel::cnc::FORMATS.map(|f| f.ext)}}}, "required": ["kind", "path"]}},
         {"name": "render_iso", "description": "A 3D picture (PNG, axonometric from front-right-top) of the project or a Bazis model.",
          "inputSchema": {"type": "object", "properties": {
              "width": {"type": "integer", "description": "picture width, pixels (900 by default)"},
@@ -313,10 +313,8 @@ impl Server {
                     "b3d" => dowel::export::b3d(job.project.as_ref().ok_or_else(|| t("b3d is written from your own project: open or import one"))?)?,
                     // A folder: a program per part side for each machine format.
                     "cnc" => {
-                        let formats = match a.get("formats").and_then(Value::as_array) {
-                            Some(list) => list.iter().map(|f| f.as_str().and_then(dowel::cnc::Format::parse).ok_or_else(|| t(format!("unknown CNC format “{f}”")))).collect::<Result<Vec<_>, _>>()?,
-                            None => dowel::cnc::Format::ALL.to_vec(),
-                        };
+                        let names: Vec<&str> = a.get("formats").and_then(Value::as_array).map(|l| l.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+                        let formats = dowel::cnc::formats(&names).map_err(t)?;
                         let saved = dowel::cnc::save(job, &formats, &path)?;
                         let mut out = t(format!("parts {}, programs {} → {}", saved.parts, saved.programs, path.display()));
                         if !saved.notes.is_empty() {
