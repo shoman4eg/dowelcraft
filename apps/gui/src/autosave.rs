@@ -349,8 +349,8 @@ impl App {
     }
 
     pub(crate) fn autosave_at(&mut self, now: Instant) {
+        // Copies already made stay until their documents are saved or closed.
         if !self.settings.autosave.enabled {
-            self.autosave.clear_current();
             return;
         }
         let interval = Duration::from_secs(u64::from(self.settings.autosave.interval_minutes) * 60);
@@ -522,7 +522,7 @@ impl App {
                     Ok(recovered) => {
                         let file_name = format!("{}.dcraft", recovered.project.name);
                         if let Some(path) = rfd::FileDialog::new().add_filter("dowel-craft project", &["dcraft"]).set_file_name(file_name).save_file() {
-                            match dowel::write(&path, recovered.project.save()) {
+                            match dowel::write(&path, recovered.project.save_for(&path)) {
                                 Ok(()) => {
                                     self.status = t(format!("Saved recovery copy: {}", path.display()));
                                     if dialog.kind == DialogKind::Recovery {
@@ -553,7 +553,7 @@ impl App {
         if !self.settings.autosave.enabled {
             return;
         }
-        let written = self.autosave.write_recovery(Instant::now(), self.doc_id, &session.project.name, None, self.edits, &session.project);
+        let written = self.autosave.write_recovery(Instant::now(), self.doc_id, &session.project.name, old.original_path.as_deref(), self.edits, &session.project);
         if let Err(error) = written.and_then(|()| self.autosave.remove_entry(old)) {
             self.status = t(format!("Autosave failed: {error}"));
         }

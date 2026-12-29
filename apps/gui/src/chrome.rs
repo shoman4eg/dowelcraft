@@ -456,9 +456,6 @@ impl App {
             }
             if autosave_changed {
                 self.settings.save();
-                if !self.settings.autosave.enabled {
-                    self.autosave.clear_current();
-                }
             }
             ui.separator();
             ui.heading(crate::i18n::t("Placement schemes"));

@@ -1094,7 +1094,8 @@ mounting-plate span {} is not a multiple of 32 mm	расстояние межд�
 hole {} falls into {} parts instead of one	отверстие {} попадает в деталей: {}, а должно в одну
 hole {} falls into another part ({})	отверстие {} попадает в другую деталь ({})
 hole {} does not enter the required face	отверстие {} входит не с той стороны детали
-the new holes run into holes the front already has	новые отверстия задевают те, что уже есть на фасаде
+the new holes run into the holes of “{}”	новые отверстия задевают те, что уже есть в детали «{}»
+there is a handle in this place already	на этом месте уже есть ручка
 the front faces away from the viewer; turn the module to face forward, place the hardware and turn it back	фасад смотрит назад: поверните модуль лицом к себе, поставьте фурнитуру и верните обратно
 handle placement requires one selected door or drawer front	для ручки выделите одну дверь или фасад ящика
 the selected front must be a project-axis-aligned vertical front panel	фасад повёрнут: нужен стоящий прямо и лицом вперёд

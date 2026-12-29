@@ -490,7 +490,7 @@ fn snap_system32(offsets: &mut [f64], door: &Part, geometry: Geometry, rec: &Rec
         let target_mean = phase + 32.0 * ((mean - phase) / 32.0).round();
         let snapped = target_mean - (mean - raw_world);
         *offset = snapped - door.origin[axis];
-        if *offset < 0.0 || *offset > door.size[axis] || snapped <= previous {
+        if *offset < 0.0 || *offset > door.size[axis] || snapped - previous < MIN_HINGE_STEP {
             return Err("furniture.place: system32 layout leaves the door or changes the hinge order".into());
         }
         previous = snapped;
@@ -538,11 +538,18 @@ fn check_hits(parts: &[Part], holes: impl Iterator<Item = WorldHole>, expected: 
     Ok(out)
 }
 
-/// New holes in a front must not run into the holes it already has.
-fn check_free(front: &Part, new: &[(usize, Hole)], front_i: usize) -> Result<(), String> {
-    let clash = |a: &Hole, b: &Hole| (a.pos[0] - b.pos[0]).hypot(a.pos[1] - b.pos[1]) < (a.diameter + b.diameter) / 2.0;
-    if new.iter().filter(|(part, _)| *part == front_i).any(|(_, h)| front.panel.holes.iter().any(|old| clash(h, old))) {
-        return Err("furniture.place: the new holes run into holes the front already has".into());
+/// New holes must not run into the part's own: beside each other on one face, or meeting inside from opposite faces.
+/// The very same hole is fine (a mounting plate on a 32 mm row).
+fn check_free(part_i: usize, part: &Part, new: &[(usize, Hole)]) -> Result<(), String> {
+    let clash = |a: &Hole, b: &Hole| {
+        let apart = (a.pos[0] - b.pos[0]).hypot(a.pos[1] - b.pos[1]);
+        if b.dir[2].abs() < 0.5 || apart >= (a.diameter + b.diameter) / 2.0 {
+            return false;
+        }
+        if a.dir[2] * b.dir[2] < 0.0 { a.depth + b.depth > part.panel.thickness } else { apart > 0.01 || a.diameter != b.diameter }
+    };
+    if new.iter().filter(|(i, _)| *i == part_i).any(|(_, h)| part.panel.holes.iter().any(|old| clash(h, old))) {
+        return Err(format!("furniture.place: the new holes run into the holes of “{}”", part.panel.name));
     }
     Ok(())
 }
@@ -740,7 +747,10 @@ fn place_handles(pr: &mut Project, path: String, hosts: Value, layout: Option<Va
     validate_handle_holes(front, &rec, &frame, front_face)?;
     let holes = rec.holes.iter().map(|h| WorldHole { pos: frame.apply(h.pos), dir: frame.dir(h.dir), ..*h });
     let placed = check_hits(&parts, holes, |_| (front_i, 2, front_face, [0.0, 0.0, -1.0]))?;
-    check_free(front, &placed, front_i)?;
+    check_free(front_i, front, &placed)?;
+    if placed.iter().any(|(_, h)| front.panel.holes.iter().any(|old| (h.pos[0] - old.pos[0]).hypot(h.pos[1] - old.pos[1]) < 0.01)) {
+        return Err("furniture.place: there is a handle in this place already".into());
+    }
     let id = pr.next_id();
     pr.objects.push(Object::Furniture(Furniture {
         id,
@@ -836,7 +846,8 @@ fn place_hinges(pr: &mut Project, path: String, hosts: Value, layout: Option<Val
                 if placed.iter().any(|(part, h)| h.depth > parts[*part].panel.thickness + 1e-9) {
                     return Err("furniture.place: a hole is deeper than its panel".into());
                 }
-                check_free(door, &placed, door_i)?;
+                check_free(door_i, door, &placed)?;
+                check_free(body_i, body, &placed)?;
                 if layout.system32 {
                     validate_system32(&rec, &frame, geometry, grid)?;
                 }

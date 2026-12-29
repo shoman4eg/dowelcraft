@@ -22,8 +22,8 @@ pub(crate) struct PlaceDialog {
     kind: PlaceKind,
     /// `hosts` of the command: the chosen parts.
     hosts: Value,
-    /// The project revision the parts were chosen at: after an edit, undo or another tab they may be other parts.
-    revision: u64,
+    /// The document and its edit count the parts were chosen at: after an edit, undo or another tab they may be other parts.
+    chosen_at: (u64, u64),
     handle: HandlePlacement,
     hinge: HingePlacement,
     scheme_name: String,
@@ -43,12 +43,12 @@ impl PlaceDialog {
 impl App {
     pub(crate) fn open_place_dialog(&mut self, path: std::path::PathBuf, kind: PlaceKind, hosts: Value) {
         let saved = &self.settings.place;
-        self.place_dialog = Some(PlaceDialog { path: path.display().to_string(), kind, hosts, revision: self.revision, handle: saved.handle.clone(), hinge: saved.hinge.clone(), scheme_name: String::new(), error: None });
+        self.place_dialog = Some(PlaceDialog { path: path.display().to_string(), kind, hosts, chosen_at: (self.doc_id, self.edits), handle: saved.handle.clone(), hinge: saved.hinge.clone(), scheme_name: String::new(), error: None });
     }
 
     pub(crate) fn place_window(&mut self, ctx: &egui::Context) {
         let Some(mut dialog) = self.place_dialog.take() else { return };
-        if dialog.revision != self.revision {
+        if dialog.chosen_at != (self.doc_id, self.edits) {
             self.status = t("The project has changed: select the parts and press “Place” again");
             return;
         }

@@ -660,7 +660,7 @@ fn duplicate_handles_and_coincident_holes_are_rejected() {
     let placed = s.project.clone();
     for duplicate in [handle_request(&path, front), handle_request(&same_geometry_other_file, front)] {
         let error = s.execute("furniture.place", &duplicate).unwrap_err();
-        assert!(error.contains("run into"), "{error}");
+        assert!(error.contains("already"), "{error}");
         assert_eq!(s.project, placed);
     }
 }
@@ -772,6 +772,26 @@ fn dangerous_placements_are_refused() {
     let mut over = handle_request(&handle, door);
     over["layout"] = json!({"orientation": "horizontal", "anchor": {"horizontal": "left", "horizontal_offset": 84, "vertical": "bottom", "vertical_offset": 100}});
     refused(&mut s, &over, "run into");
+    // The 32 mm rows would put two hinges of a low door onto each other.
+    let mut s = project_sized(600.0, 254.0);
+    let (door, side) = (part_ref(&mut s, "Door"), part_ref(&mut s, "Left side"));
+    let mut rows = request(&hinge, door, side);
+    rows["layout"] = json!({"system32": true});
+    refused(&mut s, &rows, "system32");
+    // Doors on both sides of one partition at the same heights: 12 mm holes from both faces meet inside 16 mm.
+    let mut s = Session::new(Project::new("Partition"));
+    s.execute("material.add", &json!({"name": "Chipboard 16", "thickness": 16})).unwrap();
+    s.execute("cabinet.add", &json!({"width": 1216, "height": 720, "depth": 500, "material": "Chipboard 16", "doors": 0, "partitions": [584]})).unwrap();
+    for x in [300, 900] {
+        s.execute("door.add", &json!({"at": [x, 360], "material": "Chipboard 16", "hinges": "none", "mount": "half"})).unwrap();
+    }
+    let partition = part_ref(&mut s, "Partition");
+    let rows = s.execute("parts", &json!({})).unwrap();
+    let doors: Vec<PartRef> = rows.as_array().unwrap().iter().filter(|p| p["kind"] == "door").map(|p| serde_json::from_value(p["ref"].clone()).unwrap()).collect();
+    // Half of the hinge's usual reach: the cup still has its web on a half-overlay door.
+    let half = write_model(&hinge_holes().into_iter().map(|h| if h.dir[1] == 0.0 { hole([h.pos[0], h.pos[1] + 8.0, h.pos[2]], h.dir, h.diameter, h.depth) } else { h }).collect::<Vec<_>>());
+    s.execute("furniture.place", &request(&half, doors[0], partition)).unwrap();
+    refused(&mut s, &request(&half, doors[1], partition), "run into the holes of");
     // A module turned to face away: +Z of its front is the inner side.
     let mut s = with(json!({"at": [300, 360], "material": "Front", "hinges": "none"}), 16.0);
     let id = s.execute("cabinet.explode", &json!({"id": 1})).unwrap()["id"].clone();

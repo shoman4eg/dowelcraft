@@ -87,7 +87,7 @@ impl HingePlacement {
         if !self.auto_count {
             layout["count"] = self.count.into();
         } else if !self.count_rules.is_empty() {
-            layout["count_rules"] = serde_json::json!(self.count_rules);
+            layout["count_rules"] = serde_json::json!(in_order(&self.count_rules));
         }
         if self.system32 {
             layout["grid_origin"] = self.grid_origin.into();
@@ -107,9 +107,13 @@ pub struct Preset<T> {
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct PlaceSettings {
+    #[serde(deserialize_with = "lenient")]
     pub handle: HandlePlacement,
+    #[serde(deserialize_with = "lenient")]
     pub hinge: HingePlacement,
+    #[serde(deserialize_with = "lenient_list")]
     pub handle_presets: Vec<Preset<HandlePlacement>>,
+    #[serde(deserialize_with = "lenient_list")]
     pub hinge_presets: Vec<Preset<HingePlacement>>,
 }
 
@@ -158,6 +162,14 @@ impl SchemeFile {
     }
 }
 
+/// The table can be filled in any order; of two rows with one size the first counts.
+fn in_order(rules: &[HingeCountRule]) -> Vec<HingeCountRule> {
+    let mut rules = rules.to_vec();
+    rules.sort_by(|a, b| a.max_span.total_cmp(&b.max_span));
+    rules.dedup_by(|b, a| a.max_span == b.max_span);
+    rules
+}
+
 fn valid_count_rules(rules: &[HingeCountRule]) -> bool {
     let mut previous = 0.0;
     rules.iter().all(|rule| {
@@ -176,6 +188,7 @@ fn sanitize_handle(h: &mut HandlePlacement) {
 }
 
 fn sanitize_hinge(h: &mut HingePlacement, defaults: &HingePlacement) {
+    h.count_rules = in_order(&h.count_rules);
     if !(2..=8).contains(&h.count) {
         h.count = defaults.count;
     }
@@ -197,6 +210,11 @@ impl PlaceSettings {
         self.handle_presets.iter_mut().map(|p| &mut p.placement).chain([&mut self.handle]).for_each(sanitize_handle);
         self.hinge_presets.iter_mut().map(|p| &mut p.placement).chain([&mut self.hinge]).for_each(|h| sanitize_hinge(h, &defaults));
     }
+}
+
+/// A list without the items this version cannot read.
+fn lenient_list<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Vec<T>, D::Error> {
+    Ok(Vec::<serde_json::Value>::deserialize(d)?.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
 }
 
 /// A part of the settings this version cannot read falls back to its defaults without taking the rest along.
@@ -296,6 +314,11 @@ mod tests {
         assert_eq!((&old.place, old.autosave), (&PlaceSettings::default(), AutosaveSettings::default()));
         let newer: Settings = serde_json::from_str(r#"{"language":"ru","place":{"handle":{"orientation":"diagonal"}}}"#).unwrap();
         assert_eq!((newer.language.as_str(), newer.place), ("ru", PlaceSettings::default()));
+        let list = r#"{"place":{"hinge_presets":[{"name":"New","placement":{"count":"many"}},{"name":"Mine","placement":{"count":3,"count_rules":[{"max_span":900,"count":3},{"max_span":500,"count":2}]}}]}}"#;
+        let mut one: PlaceSettings = serde_json::from_str::<Settings>(list).unwrap().place;
+        one.sanitize();
+        assert_eq!(one.hinge_presets.len(), 1, "an unreadable scheme does not take the others along");
+        assert_eq!(one.hinge_presets[0].placement.count_rules.iter().map(|r| r.count).collect::<Vec<_>>(), [2, 3]);
 
         let mut s = Settings { place: PlaceSettings { handle: handle(42.0), hinge: HingePlacement { auto_count: false, count: 3, ..Default::default() }, handle_presets: vec![Preset { name: "Mine".into(), placement: handle(80.0) }], ..Default::default() }, ..Default::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
