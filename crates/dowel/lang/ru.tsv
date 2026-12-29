@@ -1046,7 +1046,7 @@ Replace model…	Заменить модель…
 Collect used models into project	Собрать используемые модели в проект
 Copied files: {} · updated links: {}	Скопировано файлов: {} · обновлено ссылок: {}
 Hardware model replaced	Модель фурнитуры заменена
-The project has changed: select the parts and press “Place” again	Проект изменился: выделите детали и снова нажмите «Разместить»
+The project has changed: select the parts and press “Place” again	Проект изменился: выделите детали и снова нажмите «Поставить»
 Replace scheme	Заменить схему
 Grid origin from the panel's end	Начало сетки от торца панели
 Save the project first: hardware is collected beside the .dcraft file	Сначала сохраните проект: фурнитура собирается рядом с файлом .dcraft
