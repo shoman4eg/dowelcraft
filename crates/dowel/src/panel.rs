@@ -222,11 +222,21 @@ pub const TYPE_BLOCK: i64 = 1005;
 const GAP: f64 = 5.0;
 
 pub fn panels(file: &File) -> Extract {
+    panels_impl(file, true)
+}
+
+pub fn panels_geometry(file: &File) -> Extract {
+    panels_impl(file, false)
+}
+
+fn panels_impl(file: &File, assign_holes: bool) -> Extract {
     let mut out = Extract::default();
     let mut frames = Vec::new();
     if let Some(model) = file.section("Document").and_then(|d| d.get("Model")) {
         walk(model, &mut out, &mut frames, &IDENTITY, None);
-        out.holes_lost = assign(&mut out.panels, &world_holes(file));
+        if assign_holes {
+            out.holes_lost = assign(&mut out.panels, &world_holes(file));
+        }
     }
     out
 }

@@ -23,6 +23,17 @@ pub struct ModelInfo {
     pub mesh: Vec<Tri>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelSummary {
+    pub path: PathBuf,
+    pub name: String,
+    pub kind: String,
+    pub thumbnail: Option<Vec<u8>>,
+    pub holes_count: usize,
+    pub lo: [f64; 3],
+    pub hi: [f64; 3],
+}
+
 pub fn read(path: &Path) -> Result<ModelInfo, String> {
     let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let file = crate::b3d::parse(&data).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -53,6 +64,39 @@ pub fn read(path: &Path) -> Result<ModelInfo, String> {
         (lo, hi) = ([0.0; 3], [0.0; 3]);
     }
     Ok(ModelInfo { path: path.to_path_buf(), name, kind, thumbnail, holes, lo, hi, mesh })
+}
+
+pub fn read_summary(path: &Path) -> Result<ModelSummary, String> {
+    let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let file = crate::b3d::parse(&data).map_err(|e| format!("{}: {e}", path.display()))?;
+    let article = file.section("Header").and_then(|h| h.get("Article"));
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = article.and_then(|a| a.str("Name")).filter(|n| !n.trim().is_empty()).map_or(stem, str::to_string);
+    let kind = article.and_then(|a| a.str("FurnType")).unwrap_or_default().to_string();
+    let thumbnail = file.section("Header").and_then(|h| h.blob("Thumbnail")).map(<[u8]>::to_vec);
+    let holes = panel::world_holes(&file);
+    let mut lo = [f64::MAX; 3];
+    let mut hi = [f64::MIN; 3];
+    let mut add = |p: [f64; 3]| (0..3).for_each(|k| { lo[k] = lo[k].min(p[k]); hi[k] = hi[k].max(p[k]); });
+    for p in &panel::panels_geometry(&file).panels {
+        if let Some((a, b)) = p.bounds() {
+            add(a);
+            add(b);
+        }
+    }
+    let mesh = panel::world_mesh(&file);
+    for p in mesh.iter().flatten() {
+        add(p.map(f64::from));
+    }
+    drop(mesh);
+    for h in &holes {
+        add(h.pos);
+        add(std::array::from_fn(|k| h.pos[k] + h.dir[k] * h.depth));
+    }
+    if lo[0] > hi[0] {
+        (lo, hi) = ([0.0; 3], [0.0; 3]);
+    }
+    Ok(ModelSummary { path: path.to_path_buf(), name, kind, thumbnail, holes_count: holes.len(), lo, hi })
 }
 
 /// Texture by material article number in the library (as in Bazis: `d(<article>)1.jpg`, e.g. Baltlaminat).
@@ -103,9 +147,74 @@ pub fn scan(dir: &Path) -> (Vec<ModelInfo>, Vec<String>) {
     (ok, bad)
 }
 
+pub fn scan_summary(dir: &Path) -> (Vec<ModelSummary>, Vec<String>) {
+    let mut paths = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("fr3d")) {
+                paths.push(p);
+            }
+        }
+    }
+    if paths.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let workers = std::thread::available_parallelism().map_or(1, usize::from).min(4).min(paths.len());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let tx = tx.clone();
+            let next = &next;
+            let paths = &paths;
+            scope.spawn(move || loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(path) = paths.get(i) else { break };
+                if tx.send((i, read_summary(path))).is_err() {
+                    break;
+                }
+            });
+        }
+        drop(tx);
+    });
+    let mut slots: Vec<Option<ModelSummary>> = (0..paths.len()).map(|_| None).collect();
+    let mut bad = Vec::new();
+    for _ in 0..paths.len() {
+        if let Ok((i, result)) = rx.recv() {
+            match result {
+                Ok(model) => slots[i] = Some(model),
+                Err(error) => bad.push(error),
+            }
+        }
+    }
+    let mut ok: Vec<ModelSummary> = slots.into_iter().flatten().collect();
+    ok.sort_by(|a, b| a.name.cmp(&b.name));
+    (ok, bad)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summary_matches_full_model() {
+        let Some(path) = std::env::var_os("DOWEL_TEST_MODEL") else { return };
+        let path = PathBuf::from(path);
+        let full = read(&path).unwrap();
+        let summary = read_summary(&path).unwrap();
+        assert_eq!(full.path, summary.path);
+        assert_eq!(full.name, summary.name);
+        assert_eq!(full.kind, summary.kind);
+        assert_eq!(full.thumbnail, summary.thumbnail);
+        assert_eq!(full.holes.len(), summary.holes_count);
+        assert_eq!(full.lo, summary.lo);
+        assert_eq!(full.hi, summary.hi);
+    }
 
     #[test]
     fn reads_fr3d_from_examples() {
