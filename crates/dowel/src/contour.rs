@@ -289,17 +289,50 @@ pub fn tessellate(s: &Seg, tol: f64) -> Vec<[f64; 2]> {
     }
 }
 
+/// The closed contours as polygons.
+fn rings(segs: &[Seg]) -> Result<Vec<Vec<[f64; 2]>>, String> {
+    let ring = |lp: Loop| lp.into_iter().flat_map(|(i, rev)| tessellate(&if rev { reversed(&segs[i]) } else { segs[i] }, 0.05)).collect();
+    Ok(loops(segs)?.into_iter().map(ring).collect())
+}
+
+fn area(p: &[[f64; 2]]) -> f64 {
+    (0..p.len()).map(|i| { let (a, b) = (p[i], p[(i + 1) % p.len()]); a[0] * b[1] - b[0] * a[1] }).sum::<f64>() / 2.0
+}
+
+fn inside(p: [f64; 2], poly: &[[f64; 2]]) -> bool {
+    let mut c = false;
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
+            c = !c;
+        }
+    }
+    c
+}
+
+/// The contour with one more cutout; `None` if it does not fit: over the edge, across another cutout, in or around one.
+pub fn with_cutout(segs: &[Seg], cutout: &[Seg]) -> Option<Vec<Seg>> {
+    let all = [segs, cutout].concat();
+    validate(&all).ok()?;
+    // Around the whole part it would pass for its outline.
+    let ((lo, hi), (cut_lo, cut_hi)) = (bounds(segs)?, bounds(cutout)?);
+    if (0..2).any(|k| cut_lo[k] <= lo[k] || cut_hi[k] >= hi[k]) {
+        return None;
+    }
+    let (old, new) = (rings(segs).ok()?, rings(cutout).ok()?.pop()?);
+    let middle = |r: &[[f64; 2]]| std::array::from_fn(|k| r.iter().map(|p| p[k]).sum::<f64>() / r.len() as f64);
+    let outer = (0..old.len()).max_by(|&a, &b| area(&old[a]).abs().total_cmp(&area(&old[b]).abs()))?;
+    let nested = |r: &[[f64; 2]]| inside(middle(&new), r) || inside(middle(r), &new);
+    (!old.iter().enumerate().any(|(i, r)| i != outer && nested(r))).then_some(all)
+}
+
 /// Contour check, as on "Finish editing" in Bazis: all contours are closed, none
 /// intersects itself or another, cutouts lie inside the outer contour.
 pub fn validate(segs: &[Seg]) -> Result<(), String> {
     if segs.is_empty() {
         return Err("the contour is empty".into());
     }
-    let rings: Vec<Vec<[f64; 2]>> = loops(segs)?
-        .into_iter()
-        .map(|lp| lp.into_iter().flat_map(|(i, rev)| tessellate(&if rev { reversed(&segs[i]) } else { segs[i] }, 0.05)).collect())
-        .collect();
-    let area = |p: &[[f64; 2]]| (0..p.len()).map(|i| { let (a, b) = (p[i], p[(i + 1) % p.len()]); a[0] * b[1] - b[0] * a[1] }).sum::<f64>() / 2.0;
+    let rings = rings(segs)?;
     if rings.iter().any(|r| r.len() < 3 || area(r).abs() < 1e-6) {
         return Err("the contour is degenerate: zero area".into());
     }
@@ -320,16 +353,6 @@ pub fn validate(segs: &[Seg]) -> Result<(), String> {
         }
     }
     let outer = (0..rings.len()).max_by(|&a, &b| area(&rings[a]).abs().total_cmp(&area(&rings[b]).abs())).unwrap_or(0);
-    let inside = |p: [f64; 2], poly: &[[f64; 2]]| {
-        let mut c = false;
-        for i in 0..poly.len() {
-            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
-            if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
-                c = !c;
-            }
-        }
-        c
-    };
     for (i, r) in rings.iter().enumerate() {
         if i != outer && !inside(r[0], &rings[outer]) {
             return Err(format!("the cut-out at ({:.1}, {:.1}) lies outside the panel", r[0][0], r[0][1]));

@@ -1454,3 +1454,58 @@ fn moving_inside_a_turned_block() {
     let after = at(&s);
     assert!((0..3).all(|k| (after[k] - before[k] - [100.0, 20.0, 5.0][k]).abs() < 1e-6), "{before:?} → {after:?}");
 }
+
+/// The round opening of a socket is a cutout through a worktop of any thickness; it goes with the socket, also after
+/// the worktop is exploded, and stays a plain hole over the edge.
+#[test]
+fn a_socket_cuts_the_worktop_through() {
+    use crate::contour::Seg;
+    let mut s = Session::new(Project::new("Socket"));
+    s.execute("material.add", &json!({"name": "Worktop 38", "thickness": 38})).unwrap();
+    let top = s.execute("countertop.add", &json!({"material": "Worktop 38", "length": 1000, "depth": 600, "position": [0, 800, 0]})).unwrap()["id"].as_u64().unwrap() as u32;
+    let socket = |id: u32, diameter: f64, low: f64| Object::Furniture(Furniture {
+        id, name: "Socket".into(), kind: String::new(), source: String::new(),
+        frame: Frame { origin: [300.0, 838.0, 200.0], ..Frame::IDENTITY },
+        holes: vec![crate::panel::WorldHole { pos: [0.0; 3], dir: [0.0, -1.0, 0.0], diameter, depth: 18.0 }],
+        lo: [-70.0, low, -70.0], hi: [70.0, 3.0, 70.0],
+    });
+    let look = |s: &Session| {
+        let p = build(&s.project).unwrap().remove(0).panel;
+        let circles: Vec<_> = p.segs.iter().filter_map(|q| if let Seg::Circle { c, r } = *q { Some((p.frame.unwrap().apply([c[0], c[1], 0.0]), r)) } else { None }).collect();
+        (circles, p.holes.len())
+    };
+    // The model ends inside the board, or it is a hinge cup: a hole.
+    for (diameter, low) in [(120.0, -30.0), (35.0, -100.0)] {
+        s.project.objects = vec![socket(50, diameter, low)];
+        assert_eq!((look(&s).0.len(), look(&s).1), (0, 1), "{diameter} {low}");
+    }
+    s.project.objects = vec![socket(50, 120.0, -100.0)];
+    let at = |s: &Session, x: f64| {
+        let (c, holes) = look(s);
+        assert_eq!((c.len(), holes), (1, 0));
+        assert!((c[0].0[0] - x).abs() < 1e-6 && (c[0].0[2] - 200.0).abs() < 1e-6 && c[0].1 == 60.0, "{c:?}");
+    };
+    at(&s, 300.0);
+    s.execute("object.move", &json!({"ids": [50], "d": [100, 0, 0]})).unwrap();
+    at(&s, 400.0);
+    // A second one on the same spot adds nothing to the contour.
+    s.project.objects.push(socket(51, 120.0, -100.0));
+    s.execute("object.move", &json!({"ids": [51], "d": [100, 0, 0]})).unwrap();
+    assert_eq!((look(&s).0.len(), look(&s).1), (1, 1));
+    s.execute("object.remove", &json!({"ids": [51]})).unwrap();
+    // Exploded: still one opening, and it is the socket's.
+    s.execute("countertop.explode", &json!({"id": top})).unwrap();
+    at(&s, 400.0);
+    s.execute("object.move", &json!({"ids": [50], "d": [50, 0, 0]})).unwrap();
+    at(&s, 450.0);
+    // A panel with cutouts of its own is resized around them, but not across them.
+    let id = build(&s.project).unwrap()[0].id;
+    s.execute("panel.cutout", &json!({"id": id, "center": [800, 300], "radius": 50})).unwrap();
+    s.execute("panel.resize", &json!({"id": id, "size": [900, 600]})).unwrap();
+    assert!(s.execute("panel.resize", &json!({"id": id, "size": [820, 600]})).is_err());
+    s.execute("panel.box", &json!({"id": id, "lo": [0, 800, 0], "hi": [950, 838, 600]})).unwrap();
+    assert_eq!(look(&s).0.len(), 2, "the size handles keep the cutouts too");
+    let d = 940.0 - look(&s).0.iter().find(|c| c.1 == 60.0).unwrap().0[0];
+    s.execute("object.move", &json!({"ids": [50], "d": [d, 0, 0]})).unwrap();
+    assert!(look(&s).0.iter().all(|c| c.1 != 60.0), "over the edge it is not a cutout");
+}

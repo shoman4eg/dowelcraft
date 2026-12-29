@@ -528,7 +528,18 @@ fn explode(pr: &mut Project, id: u32) -> Result<Value, String> {
         .or_else(|| pr.corners.iter().find(|c| c.id == id).map(|c| c.name.clone()))
         .or_else(|| pr.countertops.iter().find(|c| c.id == id).map(|c| c.name.clone()))
         .ok_or_else(|| format!("no cabinet, corner unit or countertop {id}"))?;
-    let parts: Vec<Part> = build(pr)?.into_iter().filter(|p| p.owner == id).collect();
+    // Without the hardware: it stays in the project and goes on drilling and cutting the panels itself.
+    fn bare(list: &mut Vec<Object>) {
+        list.retain_mut(|o| {
+            if let Object::Block(b) = o {
+                bare(&mut b.children);
+            }
+            !matches!(o, Object::Furniture(_))
+        });
+    }
+    let mut boards = pr.clone();
+    bare(&mut boards.objects);
+    let parts: Vec<Part> = build(&boards)?.into_iter().filter(|p| p.owner == id).collect();
     let mut children = Vec::new();
     let mut ids = pr.next_id()..;
     for (next, part) in ids.by_ref().zip(parts) {

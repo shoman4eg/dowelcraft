@@ -450,7 +450,7 @@ fn check_host(part: &Part, kind: Kind, thickness_axis: Option<usize>, role: &str
     if part.kind != kind {
         return Err(format!("furniture.place: the selected {role} has the wrong part kind"));
     }
-    if !part.panel.is_rect() {
+    if !part.panel.rect_outline() {
         return Err(format!("furniture.place: the selected {role} must be rectangular"));
     }
     let frame = part.panel.frame.ok_or_else(|| format!("furniture.place: the selected {role} has no position"))?;
@@ -699,7 +699,7 @@ fn check_handle_host(part: &Part) -> Result<Frame, String> {
     if !matches!(part.kind, Kind::Door | Kind::Drawer) {
         return Err("furniture.place: handle placement requires one selected door or drawer front".into());
     }
-    if !part.panel.is_rect() {
+    if !part.panel.rect_outline() {
         return Err("furniture.place: the selected front must be rectangular".into());
     }
     let frame = part.panel.frame.ok_or("furniture.place: the selected front has no position")?;

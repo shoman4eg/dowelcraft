@@ -1012,6 +1012,35 @@ fn legs(c: &Cabinet) -> Vec<(Furniture, Frame)> {
         .collect()
 }
 
+/// A hole wider than this is an opening for the model itself (a socket), not a hinge cup.
+const OPENING: f64 = 40.0;
+
+/// Openings among the holes from `from` on that go through the part become cutouts of its contour. Models are drawn for an
+/// 18 mm board: in a thicker one the opening still goes through if the model itself does.
+fn cut_openings(panel: &mut Panel, from: usize, f: &Furniture, at: &Frame) {
+    let Some(frame) = panel.frame else { return };
+    for i in (from..panel.holes.len()).rev() {
+        let h = panel.holes[i];
+        if h.diameter <= OPENING || h.dir[2].abs() < 1.0 - 1e-6 {
+            continue;
+        }
+        let (start, dir) = (frame.apply(h.pos), frame.dir(h.dir));
+        let along = |c: usize| {
+            let p = at.apply(std::array::from_fn(|k| if c >> k & 1 == 0 { f.lo[k] } else { f.hi[k] }));
+            (0..3).map(|k| (p[k] - start[k]) * dir[k]).sum::<f64>()
+        };
+        let reach = (0..8).map(along).fold(h.depth, f64::max);
+        if reach < panel.thickness - 0.01 {
+            continue;
+        }
+        // One that does not fit (over the edge, across another) stays a hole.
+        if let Some(segs) = crate::contour::with_cutout(&panel.segs, &[Seg::Circle { c: [h.pos[0], h.pos[1]], r: h.diameter / 2.0 }]) {
+            panel.segs = segs;
+            panel.holes.remove(i);
+        }
+    }
+}
+
 /// Drills hardware holes into parts; returns the number of holes that found no panel (per hardware item).
 fn furniture_drill(p: &Project, parts: &mut [Part]) -> Vec<(String, usize)> {
     let mut panels: Vec<Panel> = parts.iter().map(|q| Panel { holes: Vec::new(), ..q.panel.clone() }).collect();
@@ -1022,13 +1051,18 @@ fn furniture_drill(p: &Project, parts: &mut [Part]) -> Vec<(String, usize)> {
             .iter()
             .map(|h| crate::panel::WorldHole { pos: fr.apply(h.pos), dir: fr.dir(h.dir), ..*h })
             .collect();
+        let before: Vec<usize> = panels.iter().map(|q| q.holes.len()).collect();
         let n = crate::panel::assign(&mut panels, &world);
+        for (panel, from) in panels.iter_mut().zip(before) {
+            cut_openings(panel, from, &f, &fr);
+        }
         if n > 0 {
             lost.push((f.name.clone(), n));
         }
     }
     for (part, panel) in parts.iter_mut().zip(panels) {
         part.panel.holes.extend(panel.holes);
+        part.panel.segs = panel.segs;
     }
     lost
 }

@@ -86,7 +86,7 @@ The macOS archive also has `Dowel Craft.app`.
 - **Drilling in 3D:** holes are red cylinders of their diameter and depth; legs are a plate, a post and a foot.
 - **Ruler:** measure between part corners and contour points in 3D and “4 windows”.
 - **Dimensions in 3D:** two part corners and a place for the line (D); a dimension follows the parts and is saved in the project. “Cabinet dimensions” places the usual ones in one click.
-- **Guide lines:** helper lines along X, Y or Z. Press G, click a part edge (in 3D from the front, left or top), move the mouse or type the offset (`-50` for the other side) and click; drag a line to move it; right click cancels. The “Guide lines” panel lists them: add by number, hide or show (eye), edit, remove. They are drawn across the whole window. Right click on a part adds one at its edge. Dragged parts, size handles and the ruler snap to them. They are saved in the project.
+- **Guide lines:** helper lines along X, Y or Z. Press Shift+G, click a part edge (in 3D from the front, left or top), move the mouse or type the offset (`-50` for the other side) and click; drag a line to move it; right click cancels. The “Guide lines” panel lists them: add by number, hide or show (eye), edit, remove. They are drawn across the whole window. Right click on a part adds one at its edge. Dragged parts, size handles and the ruler snap to them. They are saved in the project.
 - **Selection:** click (click the same spot again to take the part behind it), Ctrl+click, a Shift+drag frame, “Select the same material”; **mass replacement** of a material or edge banding in the whole project or in the selection.
 - **Formulas in fields:** `600-4`, `(W-T)/2` (W, H, D, P, T — cabinet width, height, depth, plinth, thickness).
 - **Undo and redo** for every change; an invalid change (a shelf above the cabinet, etc.) is rejected and the reason is shown at the bottom of the window.
@@ -97,7 +97,7 @@ The macOS archive also has `Dowel Craft.app`.
 - **32 mm system:** spacing between fastener points is a multiple of 32 mm, centred on the joint; shelf supports get spare holes (2 below and 2 above, 32 mm apart) so a shelf can be moved.
 - **Fastener scheme editor:** your own drilling schemes — face and edge holes with a section of the joint, offsets, spacing, article, price, composite fasteners.
 - **Hinges and drawer runners** come with doors and drawers, with their own drilling.
-- **Bazis hardware models** (`.fr3d`: baskets, hinges, handles, sockets) — a folder library with previews; their holes are drilled into the panels they touch.
+- **Bazis hardware models** (`.fr3d`: baskets, hinges, handles, sockets) — a folder library with previews; their holes are drilled into the panels they touch; round socket openings are cut right through.
 - **Automatic hinges and handles:** select a door and a side panel (or a front) and press “Place” — a `.fr3d` hinge or handle is put where it belongs and drilled into both parts; doubtful cases are refused with a reason.
 - **Drilling scheme** on the part drawings, with hole coordinates.
 
@@ -176,7 +176,9 @@ Defaults (change them in “Edit → Settings…”):
 | M | ruler: click two points (snaps to part vertices) |
 | D | dimension: two part corners, then the place of the line (Space — another side, Shift — straight) |
 | T | turn the texture of the selected panels by 90° |
-| G | a guide line: click a part edge, move or type the offset, click (right click — cancel) |
+| Alt while rotating | snap the view to the axes: front, back, sides, top, bottom |
+| G | move the selection: the mouse, or X, Y, Z for an axis and a number; click or Enter — put down, Esc — cancel |
+| Shift+G | a guide line: click a part edge, move or type the offset, click (right click — cancel) |
 | O | open doors and drawers (what hits turns red) |
 | Del | delete the selection |
 | F7 | grid |

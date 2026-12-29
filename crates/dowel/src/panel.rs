@@ -186,6 +186,15 @@ impl Panel {
         self.segs.len() == 4 && (0..4).all(|i| self.rect_side(i).is_some())
     }
 
+    /// The outline is a rectangle; there may be cutouts in it.
+    pub fn rect_outline(&self) -> bool {
+        let next = |i: usize| match (self.segs[i], self.segs[(i + 1) % 4]) {
+            (Seg::Line { b, .. }, Seg::Line { a, .. }) => (b[0] - a[0]).hypot(b[1] - a[1]) < EPS,
+            _ => false,
+        };
+        self.segs.len() >= 4 && (0..4).all(|i| self.rect_side(i).is_some() && next(i))
+    }
+
     /// Parts-list length runs along contour Y: grain is vertical, or without grain Y is longer.
     pub(crate) fn along_y(&self) -> bool {
         match self.texture {

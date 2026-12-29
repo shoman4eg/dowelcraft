@@ -40,6 +40,9 @@ pub enum Click {
     Furniture(u32, bool),
     /// The selection was dragged with the mouse: offset in mm (along one axis, whole mm).
     Move([f64; 3]),
+    /// The selection in hand (G) follows the mouse: where it is, mm; put it down.
+    Grab([f64; 3]),
+    PutDown,
     /// A handle changed the size of the selected panel: new `lo`, `hi` in mm.
     Resize([f64; 3], [f64; 3]),
     /// The ruler picked a point (a part vertex under the cursor), mm.
@@ -567,12 +570,18 @@ pub struct Viewport {
     mode_built: Option<Mode>,
     /// Dragging the selection: accumulated mouse offset (screen pixels) and the offset the scene was built with.
     dragging: Option<Vec2>,
+    /// The view being turned: its yaw and pitch as the mouse goes, before Alt snaps them.
+    turning: Option<[f32; 2]>,
     /// Where the last click was and how many times in a row (see `cycle`).
     clicks: Option<(egui::Pos2, f64, usize)>,
     offset_built: [f32; 3],
     /// A size handle is being dragged: which one (by screen axes) and the accumulated mouse offset (pixels).
     resize: Option<([i8; 2], Vec2)>,
-    /// The selection is shown shifted by this, mm: a position field is being dragged.
+    /// The selection is in hand (G); where the mouse came into this view with it, how far it was moved by then
+    /// and the scale: zoomed, it starts anew from where it is.
+    pub grab: Option<crate::grab::Grab>,
+    grab_from: Option<(egui::Pos2, [f64; 3], f32)>,
+    /// The selection is shown shifted by this, mm: a position field is being dragged, or it is in hand.
     pub shift: [f64; 3],
     /// Objects that move with the drag or the shift: cabinets, panels, hardware.
     pub moving: Vec<u32>,
@@ -650,6 +659,9 @@ impl Default for Viewport {
             framing: None,
             shift: [0.0; 3],
             moving: Vec::new(),
+            grab: None,
+            grab_from: None,
+            turning: None,
             ruler: None,
             dim_tool: None,
             dimensions: Vec::new(),
@@ -664,10 +676,11 @@ impl Default for Viewport {
     }
 }
 
-/// Triangles (position, normal) of a cylinder: from `a` along unit `d` for `len`, radius `r`, 8 sides with caps.
+/// Triangles (position, normal) of a cylinder: from `a` along unit `d` for `len`, radius `r`, with caps; the sides are
+/// within 0.2 mm of the circle, at least 8 of them.
 /// It starts 0.2 mm before `a` so that a hole's mouth shows on the panel face.
 fn cylinder(a: [f64; 3], d: [f64; 3], r: f64, len: f64) -> Vec<([f32; 3], [f32; 3])> {
-    const N: usize = 8;
+    let sides = if r > 1.0 { (std::f64::consts::PI / (1.0 - 0.2 / r).acos()).ceil() as usize } else { 0 }.max(8);
     let cross = |u: [f64; 3], v: [f64; 3]| [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
     let other = if d[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
     let u = cross(d, other);
@@ -675,15 +688,15 @@ fn cylinder(a: [f64; 3], d: [f64; 3], r: f64, len: f64) -> Vec<([f32; 3], [f32; 
     let u = u.map(|c| c / l);
     let v = cross(d, u);
     let ring = |k: usize| {
-        let t = std::f64::consts::TAU * k as f64 / N as f64;
+        let t = std::f64::consts::TAU * k as f64 / sides as f64;
         std::array::from_fn::<f64, 3, _>(|i| u[i] * t.cos() + v[i] * t.sin())
     };
     let at = |s: f64, n: [f64; 3]| std::array::from_fn::<f32, 3, _>(|i| (a[i] + d[i] * s + n[i] * r) as f32);
     let f = |n: [f64; 3]| n.map(|c| c as f32);
     // The far end just short of the bottom: a through hole's cap would flicker on the opposite face.
     let (s0, s1) = (-0.2, len - 0.05);
-    let mut out = Vec::with_capacity(N * 12);
-    for k in 0..N {
+    let mut out = Vec::with_capacity(sides * 12);
+    for k in 0..sides {
         let (n0, n1) = (ring(k), ring(k + 1));
         let (p0, p1, q0, q1) = (at(s0, n0), at(s0, n1), at(s1, n0), at(s1, n1));
         out.extend([(p0, f(n0)), (p1, f(n1)), (q1, f(n1)), (p0, f(n0)), (q1, f(n1)), (q0, f(n0))]);
@@ -1356,12 +1369,28 @@ impl Viewport {
         [f64::from(m.x * r[axes[0]].signum()) * k, -f64::from(m.y * u[axes[1]].signum()) * k]
     }
 
-    fn drag_offset(&self) -> [f64; 3] {
-        let Some(d) = self.dragging else { return self.shift };
+    /// How far the selection is shown from its place, mm.
+    pub fn drag_offset(&self) -> [f64; 3] {
+        self.dragging.map_or(self.shift, |d| self.mouse_mm(d, None))
+    }
+
+    /// Turns the view with the mouse; with `snap` (Alt) it looks straight along an axis, the nearest one: front, back, a
+    /// side, top or bottom.
+    fn turn(&mut self, d: Vec2, snap: bool) {
+        let [yaw, pitch] = self.turning.filter(|_| snap).unwrap_or([self.camera.yaw, self.camera.pitch]);
+        let free = [yaw + d.x * 0.01, (pitch + d.y * 0.01).clamp(-1.57, 1.57)];
+        let quarter = |a: f32| (a / std::f32::consts::FRAC_PI_2).round() * std::f32::consts::FRAC_PI_2;
+        [self.camera.yaw, self.camera.pitch] = if snap { [quarter(free[0]), quarter(free[1]).clamp(-1.57, 1.57)] } else { free };
+        // Small movements add up under Alt; let go, the view turns on from what is shown.
+        self.turning = snap.then_some(free);
+    }
+
+    /// Mouse offset `d` (pixels) to whole mm along one axis: `axis`, or the one it goes along most.
+    fn mouse_mm(&self, d: Vec2, axis: Option<usize>) -> [f64; 3] {
         let (_, r, u) = self.camera.basis();
         // Screen direction of axis k per 1 mm (pixels, y down).
         let screen = |k: usize| Vec2::new(r[k], -u[k]) / self.camera.mm_per_px;
-        let best = (0..3).filter(|&k| screen(k).length() > 0.25 / self.camera.mm_per_px).max_by(|&a, &b| {
+        let best = (0..3).filter(|&k| axis.is_none_or(|a| a == k) && screen(k).length() > 0.25 / self.camera.mm_per_px).max_by(|&a, &b| {
             let c = |k: usize| (d.dot(screen(k)) / screen(k).length()).abs();
             c(a).total_cmp(&c(b))
         });
@@ -1439,6 +1468,10 @@ impl Viewport {
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
         // The rendered picture goes under everything this view draws over it (the guide tool paints before the render).
         let picture = ui.painter().add(egui::Shape::Noop);
+        // Taken in hand in the middle of a drag: one or the other.
+        if self.grab.is_some() {
+            self.dragging = None;
+        }
         // This frame's mouse movement goes in first: the size handles drawn below then move together with the part.
         if let Some(d) = &mut self.dragging
             && resp.dragged_by(egui::PointerButton::Primary)
@@ -1464,7 +1497,7 @@ impl Viewport {
         if self.draw_from.is_some_and(|(axes, _)| Some(axes) != draw_axes) {
             self.draw_from = None;
         }
-        let busy = guide_axes.is_some() || filling || draw_axes.is_some();
+        let busy = guide_axes.is_some() || filling || draw_axes.is_some() || self.grab.is_some();
         if let Some(axes) = guide_axes {
             let tol = 10.0 * f64::from(self.camera.mm_per_px);
             // Snapped to part edges and the other guide lines closer than 10 px, whole mm.
@@ -1591,7 +1624,7 @@ impl Viewport {
         // Size handles, as in the front view: in unrotated windows, for a single selected rectangular panel.
         let sized = match (self.label, self.screen_axes(), selected) {
             // Not while measuring: a click on a handle would resize instead.
-            (_, Some(axes), &[i]) if self.ruler.is_none() && self.dim_tool.is_none() && !busy && parts[i].id != 0 && parts[i].panel.is_rect() => Some((i, axes)),
+            (_, Some(axes), &[i]) if self.ruler.is_none() && self.dim_tool.is_none() && !busy && parts[i].id != 0 && parts[i].panel.rect_outline() => Some((i, axes)),
             _ => None,
         };
         let mut markers = Vec::new();
@@ -1721,9 +1754,24 @@ impl Viewport {
             // "Front", "Left", "Top" windows (4 views) don't rotate: dragging pans the view.
             self.camera.pan(resp.drag_delta());
         } else if resp.dragged_by(egui::PointerButton::Primary) {
-            let d = resp.drag_delta();
-            self.camera.yaw += d.x * 0.01;
-            self.camera.pitch = (self.camera.pitch + d.y * 0.01).clamp(-1.57, 1.57);
+            self.turn(resp.drag_delta(), ui.input(|i| i.modifiers.alt));
+        }
+        if !resp.dragged() {
+            self.turning = None;
+        }
+        let scale = self.camera.mm_per_px;
+        self.grab_from = self.grab.as_ref().zip(resp.hover_pos()).map(|(g, m)| self.grab_from.filter(|f| f.2 == scale).unwrap_or((m, g.mouse, scale)));
+        if let (Some(g), Some((from, base, _)), Some(m)) = (&self.grab, self.grab_from, resp.hover_pos()) {
+            let d = self.mouse_mm(m - from, g.axis);
+            let mv = std::array::from_fn(|k| base[k] + d[k]);
+            ui.painter().text(m + Vec2::new(14.0, 14.0), egui::Align2::LEFT_TOP, g.label(), egui::FontId::proportional(16.0), Color32::from_rgb(245, 208, 138));
+            click = if resp.secondary_clicked() {
+                Click::ToolCancel
+            } else if resp.clicked() {
+                Click::PutDown
+            } else {
+                Click::Grab(mv)
+            };
         }
         if resp.dragged_by(egui::PointerButton::Secondary) || resp.dragged_by(egui::PointerButton::Middle) {
             self.camera.pan(resp.drag_delta());
@@ -2044,6 +2092,25 @@ mod tests {
             assert_eq!(near, v.to_screen(far), "view {yaw},{pitch}");
         }
         assert!(!Viewport::with_view(3.0, 0.0, "View").flat());
+    }
+
+    /// Turned with Alt, the view goes from one straight look to the next, and turns on freely from there.
+    #[test]
+    fn alt_turns_to_straight_views() {
+        let mut v = Viewport::with_view(30.0, 20.0, "View");
+        v.turn(Vec2::new(1.0, 0.0), true);
+        assert_eq!(v.screen_axes(), Some([0, 1]), "the front");
+        // Small steps add up while it stands still.
+        for _ in 0..30 {
+            v.turn(Vec2::new(1.0, 0.0), true);
+        }
+        assert_eq!((v.camera.yaw.to_degrees().round(), v.camera.pitch), (90.0, 0.0), "the side");
+        for _ in 0..10 {
+            v.turn(Vec2::new(0.0, 6.0), true);
+        }
+        assert!(v.flat() && v.camera.pitch > 1.5, "the top");
+        v.turn(Vec2::new(0.0, -30.0), false);
+        assert!((v.camera.pitch - 1.27).abs() < 0.01 && !v.flat(), "without Alt it goes on from what is shown");
     }
 
     /// In the front, left and top views a guide line is drawn where a click on it reads back its own position;

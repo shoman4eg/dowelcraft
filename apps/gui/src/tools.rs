@@ -109,7 +109,7 @@ impl App {
         });
         group(ui, "Modify selection", |ui| {
             for (icon, m, tip) in [
-                (Icon::Move, Modify::Move, "Move by dX, dY, dZ (or drag in the front view)"),
+                (Icon::Move, Modify::Move, "Move by dX, dY, dZ (or drag it in 3D, or G: then X, Y or Z and a number)"),
                 (Icon::Copy, Modify::Copy, "Copy with offset, as an array"),
                 (Icon::Rotate, Modify::Rotate, "Rotate about an axis through the selection centre"),
                 (Icon::Mirror, Modify::Mirror, "Mirror"),
@@ -148,7 +148,7 @@ impl App {
             if tool(ui, editable, Icon::DimensionAll, "Cabinet dimensions: width, height, depth, sections and the height of the fronts of the selected cabinets, of all if nothing is selected", false).clicked() {
                 pick = Some(Pick::DimensionAll);
             }
-            if tool(ui, editable, Icon::Guides, "Guide line (G): click a part edge in the front view or in 3D from the front, left or top, move the mouse or type the offset (-50 — to the other side), click or Enter places it; drag a line to move it; right click or Esc — cancel. Parts snap to them", self.guiding.is_some()).clicked() {
+            if tool(ui, editable, Icon::Guides, "Guide line (Shift+G): click a part edge in the front view or in 3D from the front, left or top, move the mouse or type the offset (-50 — to the other side), click or Enter places it; drag a line to move it; right click or Esc — cancel. Parts snap to them", self.guiding.is_some()).clicked() {
                 pick = Some(Pick::Guides);
             }
         });
@@ -198,6 +198,7 @@ impl App {
     /// No tool is active.
     pub(crate) fn leave_tools(&mut self) {
         (self.fill, self.modify, self.fastening, self.ruler, self.guiding, self.guide_drag, self.drawing, self.dim_tool) = (None, None, false, None, None, None, None, None);
+        self.grab = None;
     }
 
     /// The ruler on or off; the other tools step aside.
@@ -221,7 +222,7 @@ impl App {
     }
 
     /// What the guide line tool did in a view: caught an edge, moved the line in hand, placed it (and the tool is
-    /// done — one line per G).
+    /// done — one line per Shift+G).
     pub(crate) fn guide_click(&mut self, c: crate::viewport::Click) {
         use crate::viewport::Click;
         match c {
@@ -269,7 +270,7 @@ impl App {
         ui.separator();
         if guides.is_empty() {
             self.guide_clear_ask = false;
-            ui.weak(t("No guide lines yet: press G and click a part edge"));
+            ui.weak(t("No guide lines yet: press Shift+G and click a part edge"));
             return;
         }
         let mut cmd = None;
@@ -774,6 +775,9 @@ impl App {
 
     /// Status bar hint: what to do next.
     pub(crate) fn hint(&self) -> String {
+        if self.grab.is_some() {
+            return "Move: the mouse, or X, Y, Z for an axis and a number; a click or Enter puts it down, Esc cancels".into();
+        }
         if self.guiding.is_some() {
             return "Guide lines: click in the front view — a vertical line, with Shift — a horizontal one; drag a line to move it. A Z line — by number on the left. Esc exits.".into();
         }

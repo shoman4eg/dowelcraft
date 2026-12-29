@@ -108,11 +108,13 @@ pub fn cutout(fp: &FreePanel, center: [f64; 2], radius: Option<f64>, size: Optio
 }
 
 /// New size of a rectangular panel: vertices on the right and top sides are moved,
-/// edge order and edge banding are preserved.
+/// edge order and edge banding are preserved; cutouts stay where they are.
 pub fn resize(fp: &FreePanel, size: [f64; 2]) -> Result<Vec<Seg>, String> {
     let (lo, hi) = contour::bounds(&fp.segs).ok_or("empty contour")?;
-    let rect = fp.segs.len() == 4
-        && fp.segs.iter().all(|s| matches!(s, Seg::Line { a, b } if (a[0] - b[0]).abs() < EPS || (a[1] - b[1]).abs() < EPS))
+    let rect = fp.segs.len() >= 4
+        && contour::loops(&fp.segs[..4]).is_ok_and(|l| l.len() == 1)
+        && contour::bounds(&fp.segs[..4]) == Some((lo, hi))
+        && fp.segs[..4].iter().all(|s| matches!(s, Seg::Line { a, b } if (a[0] - b[0]).abs() < EPS || (a[1] - b[1]).abs() < EPS))
         && lo == [0.0, 0.0];
     if !rect {
         return Err("only a rectangular panel can be resized; edit a shaped one by its contour".into());
@@ -121,10 +123,14 @@ pub fn resize(fp: &FreePanel, size: [f64; 2]) -> Result<Vec<Seg>, String> {
         return Err(format!("size {size:?} must be greater than zero"));
     }
     let m = |p: [f64; 2]| [if (p[0] - hi[0]).abs() < EPS { size[0] } else { p[0] }, if (p[1] - hi[1]).abs() < EPS { size[1] } else { p[1] }];
-    Ok(fp.segs.iter().map(|s| match *s {
-        Seg::Line { a, b } => Seg::Line { a: m(a), b: m(b) },
+    let segs: Vec<Seg> = fp.segs.iter().enumerate().map(|(i, s)| match *s {
+        Seg::Line { a, b } if i < 4 => Seg::Line { a: m(a), b: m(b) },
         other => other,
-    }).collect())
+    }).collect();
+    if segs.len() > 4 {
+        contour::validate(&segs)?;
+    }
+    Ok(segs)
 }
 
 /// A rectangular axis-aligned panel occupies the bounding box [lo, hi] (dimension markers): along contour axes —

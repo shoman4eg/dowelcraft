@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 
+mod grab;
 mod chrome;
 mod cnc;
 mod dimension;
@@ -599,6 +600,10 @@ struct App {
     open_cache: Option<viewport::Opening>,
     /// The ruler tool is on: its measurements (cleared when it is switched off).
     ruler: Option<viewport::Ruler>,
+    /// The selection being moved from the keyboard (G).
+    grab: Option<grab::Grab>,
+    /// The parts with the dragged hardware where it is now (see `dragged_parts`).
+    dragged: Option<Dragged>,
     /// The dimension tool is on.
     dim_tool: Option<dimension::DimTool>,
     /// The selected dimension (index in the project).
@@ -704,6 +709,8 @@ impl Default for App {
             quad_max: None,
             key_capture: None,
             ruler: None,
+            grab: None,
+            dragged: None,
             dim_tool: None,
             dim_sel: None,
             dim_count: 0,
@@ -1018,9 +1025,10 @@ impl eframe::App for App {
                 self.guide_click(viewport::Click::GuideAdd(axis, at));
             }
         }
+        self.grab_keys(ui);
         // Esc leaves the tool, and with no tool active, clears the selection.
         if self.fastener_editor.is_none() && self.escape(&ctx) {
-            if self.fill.is_some() || self.modify.is_some() || self.fastening || self.ruler.is_some() || self.guiding.is_some() || self.drawing.is_some() || self.dim_tool.is_some() {
+            if self.fill.is_some() || self.modify.is_some() || self.fastening || self.ruler.is_some() || self.guiding.is_some() || self.drawing.is_some() || self.dim_tool.is_some() || self.grab.is_some() {
                 self.leave_tools();
             } else {
                 self.menu_apply(MenuAct::Deselect);
@@ -1134,7 +1142,8 @@ impl eframe::App for App {
             v.dim_tool = self.dim_tool.clone();
             v.dimensions = dimensions.clone();
             v.dim_sel = self.dim_sel;
-            v.shift = shift.map_or([0.0; 3], |s| s.1);
+            v.grab = self.grab.clone();
+            v.shift = shift.map_or_else(|| self.grab.as_ref().map_or([0.0; 3], grab::Grab::shift), |s| s.1);
             v.moving = moving.clone();
             v.guides = guides.clone();
             v.guiding = self.guiding.is_some();
@@ -1244,6 +1253,7 @@ impl App {
         match id {
             "save" => self.save(false),
             "ruler" => self.toggle_ruler(),
+            "move" => self.start_grab(),
             "guide" => self.toggle_guides(),
             "dimension" => self.toggle_dimension(),
             "texture" => self.menu_apply(MenuAct::TurnTexture),
@@ -2243,7 +2253,7 @@ impl App {
                 ContourTool::Round | ContourTool::Chamfer => "Click a vertex to fillet or chamfer the corner.",
                 ContourTool::Hole => "Click inside the panel for a round cut-out centred there.",
             }));
-            if fp.segs.len() == 4 {
+            if p.rect_outline() {
                 ui.horizontal(|ui| {
                     ui.label(crate::i18n::t("Size:"));
                     let (mut a, mut b) = (p.size.0, p.size.1);
@@ -2429,7 +2439,15 @@ impl App {
         let doors = self.show_doors;
         let selected = self.selected_all();
         // Parts hidden with the eye icon, by address in the list (the closure receives the part itself).
-        let hidden: std::collections::HashSet<*const Part> = self.hidden_parts().into_iter().map(|i| &parts[i] as *const Part).collect();
+        let hidden = self.hidden_parts();
+        // Dragged hardware takes its holes and openings along: the views that show it moved get the parts drilled there.
+        let offset = std::iter::once(&self.viewport).chain(&self.views).map(|v| v.drag_offset()).find(|d| *d != [0.0; 3]);
+        let dragged = offset.and_then(|d| dragged_parts(self.dragged.take(), self.session.as_ref()?, &self.viewport.moving, d, self.revision));
+        let hidden: std::collections::HashSet<*const Part> = std::iter::once(parts).chain(dragged.as_ref().map(|d| &d.parts)).flat_map(|list| hidden.iter().map(move |&i| &list[i] as *const Part)).collect();
+        let shown = |v: &viewport::Viewport| match &dragged {
+            Some(d) if v.drag_offset() == d.offset => (&d.parts, d.shown_as),
+            _ => (parts, self.revision),
+        };
         let skip = |p: &Part| hidden.contains(&(p as *const Part)) || (!doors && matches!(p.kind, design::Kind::Door | design::Kind::Drawer));
         // Dimensions of hidden parts are hidden with them.
         if let Some(pr) = self.session.as_ref().map(|s| &s.project) {
@@ -2450,11 +2468,17 @@ impl App {
             };
             for (v, c) in self.views.iter_mut().zip(cells) {
                 if let Some(c) = c {
-                    clicks.push(ui.scope_builder(egui::UiBuilder::new().max_rect(c), |ui| v.show(ui, frame, parts, self.revision, &selected, skip)).inner);
+                    clicks.push(ui.scope_builder(egui::UiBuilder::new().max_rect(c), |ui| {
+                        let (parts, revision) = shown(v);
+                        v.show(ui, frame, parts, revision, &selected, skip)
+                    }).inner);
                 }
             }
             if let Some(c) = cells[3] {
-                clicks.push(ui.scope_builder(egui::UiBuilder::new().max_rect(c), |ui| self.viewport.show(ui, frame, parts, self.revision, &selected, skip)).inner);
+                clicks.push(ui.scope_builder(egui::UiBuilder::new().max_rect(c), |ui| {
+                    let (parts, revision) = shown(&self.viewport);
+                    self.viewport.show(ui, frame, parts, revision, &selected, skip)
+                }).inner);
             }
             // Button in the view corner: maximize to the whole area / restore the four views.
             for (i, c) in cells.iter().enumerate() {
@@ -2467,8 +2491,10 @@ impl App {
             }
             ui.allocate_rect(r, egui::Sense::hover());
         } else {
-            clicks.push(self.viewport.show(ui, frame, parts, self.revision, &selected, skip));
+            let (parts, revision) = shown(&self.viewport);
+            clicks.push(self.viewport.show(ui, frame, parts, revision, &selected, skip));
         }
+        self.dragged = dragged;
         let mut act = None;
         for (c, mut resp) in clicks {
             // The right click that turned the guide tool off doesn't open the menu as well.
@@ -2512,6 +2538,12 @@ impl App {
                         self.exec("object.move", json!({ "ids": ids, "d": d }));
                     }
                 }
+                viewport::Click::Grab(d) => {
+                    if let Some(g) = &mut self.grab {
+                        g.mouse = d;
+                    }
+                }
+                viewport::Click::PutDown => self.put_down(),
                 viewport::Click::Furniture(id, right) => {
                     // A cabinet's leg carries the cabinet's id: the click selects the whole cabinet.
                     // Never as hardware: Delete would then remove the whole cabinet.
@@ -2664,6 +2696,33 @@ fn save_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String
     w.write_image_data(&data).map_err(|e| e.to_string())
 }
 
+/// The parts drilled for hardware that is being dragged.
+struct Dragged {
+    id: u32,
+    offset: [f64; 3],
+    /// Of the parts it was made from, and the one the views know it by.
+    revision: u64,
+    shown_as: u64,
+    parts: Vec<Part>,
+}
+
+/// The parts as they will be with the hardware `moving` put down `offset` away; `was` — the last answer. `None` when
+/// something else is dragged: its holes go along by themselves.
+fn dragged_parts(was: Option<Dragged>, s: &Session, moving: &[u32], offset: [f64; 3], revision: u64) -> Option<Dragged> {
+    let &[id] = moving else { return None };
+    // Counted down from the top, away from the real ones.
+    let shown_as = was.as_ref().map_or(u64::MAX, |w| w.shown_as.wrapping_sub(1).max(u64::MAX / 2));
+    if was.as_ref().is_some_and(|w| (w.id, w.offset, w.revision) == (id, offset, revision)) {
+        return was;
+    }
+    if !design::furniture(&s.project).iter().any(|(f, _)| f.id == id && !f.holes.is_empty()) {
+        return None;
+    }
+    let mut there = Session::new(s.project.clone());
+    there.execute("object.move", &json!({ "ids": [id], "d": offset })).ok()?;
+    Some(Dragged { id, offset, revision, shown_as, parts: design::build(&there.project).ok()? })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2686,6 +2745,28 @@ mod tests {
         app.selection = vec![door, side];
         assert!(kind(&app, "Handle").is_err());
         assert_eq!((kind(&app, "Hinge"), kind(&app, "")), (Ok(Some(true)), Ok(None)));
+    }
+
+    /// Dragged hardware is shown with its hole under it; boards take their holes along themselves.
+    #[test]
+    fn holes_go_with_dragged_hardware() {
+        let mut s = Session::new(Project::new("Drag"));
+        s.execute("material.add", &json!({ "name": "Top", "thickness": 38 })).unwrap();
+        s.execute("countertop.add", &json!({ "material": "Top", "length": 1000, "depth": 600 })).unwrap();
+        s.project.objects.push(design::Object::Furniture(design::Furniture {
+            id: 50, name: "Lamp".into(), kind: String::new(), source: String::new(),
+            frame: dowel::geom::Frame { origin: [300.0, 38.0, 200.0], ..dowel::geom::Frame::IDENTITY },
+            holes: vec![dowel::panel::WorldHole { pos: [0.0; 3], dir: [0.0, -1.0, 0.0], diameter: 20.0, depth: 10.0 }], lo: [-9.0; 3], hi: [9.0; 3],
+        }));
+        let x = |p: &[Part]| p[0].panel.frame.unwrap().apply(p[0].panel.holes[0].pos)[0];
+        assert!(dragged_parts(None, &s, &[1], [40.0, 0.0, 0.0], 3).is_none());
+        let a = dragged_parts(None, &s, &[50], [40.0, 0.0, 0.0], 3).unwrap();
+        assert!((x(&a.parts) - 340.0).abs() < 1e-6 && a.shown_as != 3);
+        let first = a.shown_as;
+        let a = dragged_parts(Some(a), &s, &[50], [40.0, 0.0, 0.0], 3).unwrap();
+        assert_eq!(a.shown_as, first, "nothing changed: the picture is kept");
+        let a = dragged_parts(Some(a), &s, &[50], [41.0, 0.0, 0.0], 3).unwrap();
+        assert!((x(&a.parts) - 341.0).abs() < 1e-6 && a.shown_as != first);
     }
 
     #[test]

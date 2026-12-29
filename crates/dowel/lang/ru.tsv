@@ -189,7 +189,7 @@ Drawers into an opening, with runners	Ящики в проём, с направ�
 Hardware library (.fr3d): baskets, hinges, runners	Библиотека фурнитуры (.fr3d): корзины, петли, направляющие
 “{}” fasteners on all joints of the selected panels (type in the panel “Properties”)	Крепёж «{}» на все стыки выделенных панелей (вид крепежа — в «Свойствах» панели)
 Modify selection	Изменить выделенное
-Move by dX, dY, dZ (or drag in the front view)	Сдвинуть на dX, dY, dZ (или тащить мышью на виде спереди)
+Move by dX, dY, dZ (or drag it in 3D, or G: then X, Y or Z and a number)	Сдвинуть на dX, dY, dZ (или тащить мышью в 3D, или G: затем X, Y или Z и число)
 Copy with offset, as an array	Копировать со сдвигом, массивом
 Rotate about an axis through the selection centre	Повернуть вокруг оси через центр выделенного
 Explode a cabinet, corner unit, countertop or block into separate panels	Разрушить: корпус, угловой модуль, столешницу или блок — в отдельные панели
@@ -850,7 +850,7 @@ remove every guide line	убрать все направляющие
 guide: {}	направляющая: {}
 no guide {}	нет направляющей {}
 axis must be x, y or z, not “{}”	ось должна быть x, y или z, а не «{}»
-Guide line (G): click a part edge in the front view or in 3D from the front, left or top, move the mouse or type the offset (-50 — to the other side), click or Enter places it; drag a line to move it; right click or Esc — cancel. Parts snap to them	Направляющая (G): щелчок по краю детали на виде спереди или в 3D при виде спереди, слева, сверху, затем ведите мышь или наберите смещение (-50 — в другую сторону), щелчок или Enter ставит её; линию можно перетащить; правая кнопка или Esc — отмена. Детали к ним прилипают
+Guide line (Shift+G): click a part edge in the front view or in 3D from the front, left or top, move the mouse or type the offset (-50 — to the other side), click or Enter places it; drag a line to move it; right click or Esc — cancel. Parts snap to them	Направляющая (Shift+G): щелчок по краю детали на виде спереди или в 3D при виде спереди, слева, сверху, затем ведите мышь или наберите смещение (-50 — в другую сторону), щелчок или Enter ставит её; линию можно перетащить; правая кнопка или Esc — отмена. Детали к ним прилипают
 Guide lines	Направляющие
 Guides	Направляющие
 Add	Добавить
@@ -871,7 +871,7 @@ click a part edge	щёлкните по краю детали
 Hide all	Скрыть все
 Show all	Показать все
 Hide: not drawn, nothing snaps to it	Скрыть: не рисуется, к ней ничего не прилипает
-No guide lines yet: press G and click a part edge	Направляющих пока нет: нажмите G и щёлкните по краю детали
+No guide lines yet: press Shift+G and click a part edge	Направляющих пока нет: нажмите Shift+G и щёлкните по краю детали
 Remove all {} guide lines?	Удалить все направляющие ({})?
 Remove all	Удалить все
 Guide lines…	Направляющие…
@@ -1191,3 +1191,6 @@ For a picture whose grain runs from left to right	Для картинки, на 
 {ids: panels or blocks} → {turned}. Turns the grain of the panels by 90°: in 3D, in the parts list and in cutting	{ids: панели или блоки} → {turned}. Поворачивает волокна панелей на 90°: в 3D, в списке деталей и в раскрое
 Placed on the selected part: drag it to its place or type the numbers in “Properties”	Поставлено на выделенную деталь: перетащите на место мышью или впишите числа в «Свойствах»
 Placed beside the model. To put it on a part, select one part first	Поставлено рядом с моделью. Чтобы поставить на деталь, сначала выделите её одну
+Move the selection	Переместить выделенное
+Select what to move first, then G. Guide lines are Shift+G	Сначала выделите, что двигать, потом G. Направляющие — Shift+G
+Move: the mouse, or X, Y, Z for an axis and a number; a click or Enter puts it down, Esc cancels	Перемещение: мышью, или X, Y, Z — ось и число; щелчок или Enter — поставить, Esc — отмена
