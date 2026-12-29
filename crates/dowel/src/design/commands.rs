@@ -65,7 +65,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("door.add", "{at: [x, y] a point in the opening in the front view, material, mount?: overlay|half|inset (overlay by default), double?: true, gap?: 2, edge?, hinges?: left|right|none} → {block id}. A door with hinges: a ⌀35 cup in the door, the plate in the side; the number of hinges depends on height"),
     ("drawers.add", "{at, material, heights: [fronts, bottom up; 0 — auto, sharing the rest of the opening], mount?: overlay|half|inset, gap?: 2, depth?: runner length, bottom?: bottom material, edge?} → {block id}. Drawers into an opening: boxes, fronts, runners with drilling in the sides"),
     ("furniture.add", "{path: a .fr3d file, position?: [x,y,z] min corner of the box, name?} → {id}. A hardware model: its holes go into the panels it touches; move it with object.move/rotate"),
-    ("fastener.def", "{name, holes: [{panel: a|b, at, at_t?, at_tb?, dir, diameter, depth, depth_t?}], offset, step, min, max, grid?: 32 — spacing a multiple of it, centred, rows?: [below, above] — spare holes in A} — a custom fastener for the catalogue (joint coordinates: X into panel b, Y along b's normal, Z along the joint)"),
+    ("fastener.def", "{name, holes: [{panel: a|b, at, at_t?, at_tb?, dir, diameter, depth, depth_t?}], offset, step, min, max, grid?: 32 — spacing a multiple of it, centred, rows?: [below, above] — spare holes in A, rename_from?} — save a fastener scheme; rename_from atomically renames it and updates model references"),
+    ("fastener.def_remove", "{name} — delete an unused custom scheme or restore a modified built-in scheme"),
     ("panel.set", "{id, name?, material?, frame?: {origin, x, y, z}, ...fields} — a panel of the object tree"),
     ("panel.remove", "{id}"),
     ("block.set", "{id, name?, frame?} — a block of the object tree"),
@@ -405,7 +406,7 @@ fn apply(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String> {
             pr.objects.push(Object::Furniture(Furniture { id, name, kind: m.kind, source: path.to_string(), frame: Frame { origin, ..Frame::IDENTITY }, holes: m.holes, lo: m.lo, hi: m.hi }));
             return Ok(json!({ "id": id }));
         }
-        "fastener.add" | "fastener.remove" | "fastener.set" | "fastener.auto" | "fastener.def" => return fastener_cmd(pr, cmd, p),
+        "fastener.add" | "fastener.remove" | "fastener.set" | "fastener.auto" | "fastener.def" | "fastener.def_remove" => return fastener_cmd(pr, cmd, p),
         "panel.contour" | "panel.corner" | "panel.cutout" | "panel.resize" | "panel.box" => return shape::command(pr, cmd, p),
         "object.move" | "object.rotate" | "object.mirror" | "object.copy" | "object.remove" | "object.reparent" | "block.create" | "block.explode" => return actions::command(pr, cmd, p),
         "cabinet.explode" | "corner.explode" | "countertop.explode" => return explode(pr, idx(p, "id")? as u32),
@@ -484,21 +485,82 @@ fn explode(pr: &mut Project, id: u32) -> Result<Value, String> {
 fn fastener_cmd(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String> {
     match cmd {
         "fastener.def" => {
+            let rename_from = p.get("rename_from").and_then(Value::as_str).map(str::to_string);
             let d: crate::fasteners::Def = serde_json::from_value(p.clone()).map_err(|e| format!("fastener: {e}"))?;
-            if d.holes.is_empty() || !(d.step > 0.0 && d.offset >= 0.0 && d.min >= 1 && d.max >= d.min) {
+            let name = d.name.trim();
+            if name.is_empty() {
+                return Err("fastener: a non-empty name is required".into());
+            }
+            if d.holes.is_empty() || !(d.step.is_finite() && d.step > 0.0 && d.offset.is_finite() && d.offset >= 0.0 && d.min >= 1 && d.max >= d.min) {
                 return Err("fastener: holes, step > 0, offset ≥ 0, 1 ≤ min ≤ max are required".into());
             }
-            if !(d.grid >= 0.0 && d.grid.is_finite()) || d.rows.iter().any(|&r| r > 10) || d.price < 0.0 {
-                return Err("fastener: grid ≥ 0 and at most 10 spare holes each way are required".into());
+            if !(d.grid >= 0.0 && d.grid.is_finite()) || d.rows.iter().any(|&r| r > 10) || !(d.price.is_finite() && d.price >= 0.0) {
+                return Err("fastener: grid ≥ 0, a finite price ≥ 0 and at most 10 spare holes each way are required".into());
             }
-            // An existing entry is replaced where it is, so the catalogue keeps its order.
+            for h in &d.holes {
+                let finite = h.at.iter().chain(&h.at_t).chain(&h.at_tb).chain(&h.dir).all(|v| v.is_finite());
+                let direction = h.dir.iter().map(|v| v * v).sum::<f64>();
+                if !matches!(h.panel, 'a' | 'b') || !finite || !h.diameter.is_finite() || h.diameter <= 0.0 || !h.depth.is_finite() || h.depth < 0.0 || !h.depth_t.is_finite() || (direction - 1.0).abs() > 1e-6 {
+                    return Err("fastener: every hole needs panel a or b, finite coordinates, a unit direction, diameter > 0 and depth ≥ 0".into());
+                }
+            }
             let mut defs = pr.defs();
-            match defs.iter_mut().find(|x| x.name == d.name) {
+            if let Some(from) = rename_from.filter(|from| from != name) {
+                if defs.iter().any(|x| x.name.split('\r').next() == Some(name)) {
+                    return Err(format!("fastener scheme “{name}” already exists"));
+                }
+                if !defs.iter().any(|x| x.name == from || x.name.split('\r').next() == Some(from.as_str())) {
+                    return Err(format!("no fastener scheme “{from}” to rename"));
+                }
+                defs.retain(|x| x.name != from && x.name.split('\r').next() != Some(from.as_str()));
+                for f in &mut pr.fasteners {
+                    if f.kind == from {
+                        f.kind = name.to_string();
+                    }
+                }
+                for c in &mut pr.cabinets {
+                    if c.fastener.as_deref() == Some(from.as_str()) {
+                        c.fastener = Some(name.to_string());
+                    }
+                }
+                for c in &mut pr.corners {
+                    if c.fastener.as_deref() == Some(from.as_str()) {
+                        c.fastener = Some(name.to_string());
+                    }
+                }
+                for def in &mut defs {
+                    for (item, _) in &mut def.items {
+                        if *item == from {
+                            *item = name.to_string();
+                        }
+                    }
+                }
+            }
+            match defs.iter_mut().find(|x| x.name == name || x.name.split('\r').next() == Some(name)) {
                 Some(x) => *x = d,
                 None => defs.push(d),
             }
             pr.fastener_defs = defs;
             Ok(Value::Null)
+        }
+        "fastener.def_remove" => {
+            let name = s(p, "name")?.to_string();
+            let Some(index) = pr.fastener_defs.iter().position(|x| x.name == name || x.name.split('\r').next() == Some(name.as_str())) else {
+                return Err(format!("no custom fastener scheme “{name}”"));
+            };
+            if let Some(default) = crate::fasteners::library().into_iter().find(|x| x.name.split('\r').next() == Some(name.as_str())) {
+                pr.fastener_defs[index] = default;
+                return Ok(json!({ "restored": name }));
+            }
+            let used = pr.fasteners.iter().any(|f| f.kind == name)
+                || pr.cabinets.iter().any(|c| c.fastener.as_deref() == Some(name.as_str()))
+                || pr.corners.iter().any(|c| c.fastener.as_deref() == Some(name.as_str()))
+                || pr.defs().iter().any(|d| d.items.iter().any(|(item, _)| *item == name));
+            if used {
+                return Err(format!("fastener scheme “{name}” is in use; replace it in the model and composite schemes first"));
+            }
+            pr.fastener_defs.remove(index);
+            Ok(json!({ "removed": name }))
         }
         "fastener.set" => {
             let id = idx(p, "id")? as u32;
