@@ -420,7 +420,7 @@ impl App {
         let Some(open) = self.scheme_conflicts.take() else { return };
         let mut window_open = true;
         egui::Window::new(t("Placement scheme conflicts"))
-            .id(egui::Id::new("placement_conflicts"))
+            .id(egui::Id::unique("placement_conflicts"))
             .open(&mut window_open)
             .collapsible(false)
             .resizable(true)

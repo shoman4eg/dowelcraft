@@ -343,7 +343,7 @@ impl App {
         let mut open = true;
         let mut action = None;
         egui::Window::new(t("Resolve scheme conflict"))
-            .id(egui::Id::new("place_scheme_conflict"))
+            .id(egui::Id::unique("place_scheme_conflict"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -453,7 +453,7 @@ impl App {
         let mut confirm = false;
         let mut cancel = false;
         egui::Window::new(t("Export placement schemes"))
-            .id(egui::Id::new("place_scheme_export"))
+            .id(egui::Id::unique("place_scheme_export"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -566,7 +566,7 @@ impl App {
         let mut cancel = false;
         let title = if import.from_settings { t("Shared schemes to project") } else { t("Import placement schemes") };
         egui::Window::new(title)
-            .id(egui::Id::new("place_scheme_import"))
+            .id(egui::Id::unique("place_scheme_import"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)

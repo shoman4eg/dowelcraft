@@ -527,7 +527,7 @@ impl App {
             DialogKind::Backups => t("Local backups"),
         };
         egui::Window::new(title)
-            .id(egui::Id::new(match dialog.kind {
+            .id(egui::Id::unique(match dialog.kind {
                 DialogKind::Recovery => "recovery_dialog",
                 DialogKind::Backups => "backups_dialog",
             }))

@@ -221,7 +221,7 @@ impl App {
         let mut action = None;
         let editable = self.session.is_some();
         egui::Window::new(t("Project hardware dependencies"))
-            .id(egui::Id::new("project_dependencies"))
+            .id(egui::Id::unique("project_dependencies"))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
