@@ -116,7 +116,7 @@ fn materials(p: &Project) -> Vec<String> {
 
 /// Fastener names from the project catalog (without article number).
 pub fn fastener_names(p: &Project) -> Vec<String> {
-    p.defs().iter().map(|d| d.name.split('\r').next().unwrap_or(&d.name).to_string()).collect()
+    p.defs().iter().map(|d| d.short_name().to_string()).collect()
 }
 
 fn edges(p: &Project) -> Vec<String> {

@@ -690,7 +690,7 @@ impl App {
             self.exec("fastener.def", serde_json::to_value(d).unwrap_or_default());
         }
         if ui.button(crate::i18n::t("Scheme editor…")).on_hover_text(crate::i18n::t("Create, edit, duplicate and delete fastener schemes")).clicked() {
-            self.fastener_editor = Some(crate::fastener_editor::FastenerEditor::new(project.def(&self.fastener_kind).ok()));
+            self.open_fastener_editor(&project);
         }
         ui.weak(crate::i18n::t("Select a cabinet (click any of its parts) or several free panels (Ctrl+click) and press “Apply”. Holes with coordinates appear on both parts of every joint."));
         let ids = self.targets();

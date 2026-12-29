@@ -18,11 +18,13 @@ pub struct Doc {
     pub card: usize,
     pub dirty: bool,
     pub hidden: std::collections::HashSet<Sel>,
+    /// The scheme editor belongs to its project: another tab has its own.
+    pub fastener_editor: Option<crate::fastener_editor::FastenerEditor>,
 }
 
 impl Doc {
     pub fn empty() -> Doc {
-        Doc { session: Some(Session::new(Project::new(&crate::i18n::t("New project")))), job: Job::from_project(Project::new(&crate::i18n::t("New project"))), path: None, selection: Vec::new(), furniture_sel: None, card: 0, dirty: false, hidden: Default::default() }
+        Doc { session: Some(Session::new(Project::new(&crate::i18n::t("New project")))), job: Job::from_project(Project::new(&crate::i18n::t("New project"))), path: None, selection: Vec::new(), furniture_sel: None, card: 0, dirty: false, hidden: Default::default(), fastener_editor: None }
     }
 
     /// Name for the tab.
@@ -48,6 +50,7 @@ impl App {
         std::mem::swap(&mut self.card, &mut doc.card);
         std::mem::swap(&mut self.dirty, &mut doc.dirty);
         std::mem::swap(&mut self.hidden, &mut doc.hidden);
+        std::mem::swap(&mut self.fastener_editor, &mut doc.fastener_editor);
     }
 
     /// Make document `i` active (in `docs` the active one is a placeholder in its slot).

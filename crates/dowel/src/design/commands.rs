@@ -65,7 +65,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("door.add", "{at: [x, y] a point in the opening in the front view, material, mount?: overlay|half|inset (overlay by default), double?: true, gap?: 2, edge?, hinges?: left|right|none} → {block id}. A door with hinges: a ⌀35 cup in the door, the plate in the side; the number of hinges depends on height"),
     ("drawers.add", "{at, material, heights: [fronts, bottom up; 0 — auto, sharing the rest of the opening], mount?: overlay|half|inset, gap?: 2, depth?: runner length, bottom?: bottom material, edge?} → {block id}. Drawers into an opening: boxes, fronts, runners with drilling in the sides"),
     ("furniture.add", "{path: a .fr3d file, position?: [x,y,z] min corner of the box, name?} → {id}. A hardware model: its holes go into the panels it touches; move it with object.move/rotate"),
-    ("fastener.def", "{name, holes: [{panel: a|b, at, at_t?, at_tb?, dir, diameter, depth, depth_t?}], offset, step, min, max, grid?: 32 — spacing a multiple of it, centred, rows?: [below, above] — spare holes in A, rename_from?} — save a fastener scheme; rename_from atomically renames it and updates model references"),
+    ("fastener.def", "{name, holes: [{panel: a|b, at, at_t?, at_tb?, dir, diameter, depth, depth_t?}], offset, step, min, max, grid?: 32 — spacing a multiple of it, centred, rows?: [below, above] — spare holes in A, rename_from?} — save a fastener scheme; rename_from: old name — renames a custom scheme and moves the model's references to the new name"),
     ("fastener.def_remove", "{name} — delete an unused custom scheme or restore a modified built-in scheme"),
     ("panel.set", "{id, name?, material?, frame?: {origin, x, y, z}, ...fields} — a panel of the object tree"),
     ("panel.remove", "{id}"),
@@ -495,6 +495,10 @@ fn fastener_cmd(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String>
                 if defs.iter().any(|x| x.is(&name)) {
                     return Err(format!("fastener scheme “{name}” already exists"));
                 }
+                // Built-in names are used by the program itself (shelves of a cabinet sit on “Shelf support 5”).
+                if crate::fasteners::library().iter().any(|x| x.is(from)) {
+                    return Err(format!("built-in fastener scheme “{from}” cannot be renamed; make a copy of it"));
+                }
                 let n = defs.len();
                 defs.retain(|x| !x.is(from));
                 if defs.len() == n {
@@ -505,6 +509,8 @@ fn fastener_cmd(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String>
                 pr.cabinets.iter_mut().filter_map(|c| c.fastener.as_mut()).for_each(rename);
                 pr.corners.iter_mut().filter_map(|c| c.fastener.as_mut()).for_each(rename);
                 defs.iter_mut().flat_map(|x| &mut x.items).for_each(|(item, _)| rename(item));
+                d.items.iter_mut().for_each(|(item, _)| rename(item));
+                d.check()?;
             }
             // An existing entry is replaced where it is, so the catalogue keeps its order.
             match defs.iter_mut().find(|x| x.is(&name)) {
@@ -516,14 +522,19 @@ fn fastener_cmd(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String>
         }
         "fastener.def_remove" => {
             let name = s(p, "name")?;
+            // A built-in scheme is not removed but restored to its defaults.
+            if let Some(default) = crate::fasteners::library().into_iter().find(|x| x.is(name)) {
+                let mut defs = pr.defs();
+                match defs.iter_mut().find(|x| x.is(name)) {
+                    Some(x) => *x = default,
+                    None => defs.push(default),
+                }
+                pr.fastener_defs = defs;
+                return Ok(json!({ "restored": name }));
+            }
             let Some(index) = pr.fastener_defs.iter().position(|x| x.is(name)) else {
                 return Err(format!("no custom fastener scheme “{name}”"));
             };
-            // A built-in scheme is not removed but restored to its defaults.
-            if let Some(default) = crate::fasteners::library().into_iter().find(|x| x.is(name)) {
-                pr.fastener_defs[index] = default;
-                return Ok(json!({ "restored": name }));
-            }
             if pr.fastener_uses(name) > 0 {
                 return Err(format!("fastener scheme “{name}” is in use; replace it in the model and composite schemes first"));
             }

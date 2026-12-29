@@ -964,3 +964,7 @@ fastener scheme “{}” already exists	схема крепежа «{}» уже 
 no fastener scheme “{}” to rename	нет схемы крепежа «{}» для переименования
 no custom fastener scheme “{}”	нет своей схемы крепежа «{}»
 fastener scheme “{}” is in use; replace it in the model and composite schemes first	схема крепежа «{}» используется; сначала замените её в модели и составных схемах
+fastener: a composite scheme is made of other schemes, at least 1 pc each	крепёж: составная схема собирается из других схем, не меньше 1 шт. каждой
+built-in fastener scheme “{}” cannot be renamed; make a copy of it	встроенную схему крепежа «{}» переименовать нельзя, сделайте копию
+A built-in scheme keeps its name; make a copy to rename it	Встроенная схема сохраняет имя; чтобы назвать иначе, сделайте копию
+The scheme was changed or removed outside the editor; saving writes what you see here	Схему изменили или удалили вне редактора; при сохранении запишется то, что вы видите здесь

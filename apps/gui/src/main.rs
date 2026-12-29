@@ -949,7 +949,7 @@ impl eframe::App for App {
             }
         }
         // Esc leaves the tool, and with no tool active, clears the selection.
-        if !ctx.text_edit_focused() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if !ctx.text_edit_focused() && self.fastener_editor.is_none() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             if self.fill.is_some() || self.modify.is_some() || self.fastening || self.ruler.is_some() || self.guiding.is_some() || self.drawing.is_some() {
                 (self.fill, self.modify, self.fastening, self.ruler, self.guiding, self.guide_drag, self.drawing) = (None, None, false, None, None, None, None);
             } else {

@@ -1072,3 +1072,25 @@ fn fastener_scheme_editor_commands_are_atomic() {
     s.execute("undo", &json!({})).unwrap();
     assert_eq!(s.project.def("Confirmat 7x50").unwrap().price, 12.5);
 }
+
+/// Built-in schemes keep their names (cabinet shelves look “Shelf support 5” up) and can be restored in a fresh project.
+#[test]
+fn builtin_fastener_schemes() {
+    let mut s = Session::new(Project::new("Built-in"));
+    s.execute("fastener.def_remove", &json!({"name": "Confirmat 7x50"})).unwrap();
+    let mut d = serde_json::to_value(s.project.def("Shelf support 5").unwrap()).unwrap();
+    d["name"] = json!("Pin 5");
+    d["rename_from"] = json!("Shelf support 5");
+    assert!(s.execute("fastener.def", &d).unwrap_err().contains("cannot be renamed"));
+    // A composite scheme cannot contain itself, also under its old name.
+    d["name"] = json!("Set");
+    d.as_object_mut().unwrap().remove("rename_from");
+    d["items"] = json!([["Dowel 8x30", 2]]);
+    s.execute("fastener.def", &d).unwrap();
+    d["name"] = json!("Set 2");
+    d["rename_from"] = json!("Set");
+    d["items"] = json!([["Set", 1]]);
+    let before = s.project.clone();
+    assert!(s.execute("fastener.def", &d).is_err());
+    assert_eq!(s.project, before);
+}

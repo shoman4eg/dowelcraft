@@ -90,6 +90,9 @@ impl Def {
         if !(self.grid >= 0.0 && self.grid.is_finite()) || self.rows.iter().any(|&r| r > 10) || !(self.price.is_finite() && self.price >= 0.0) {
             return Err("fastener: grid ≥ 0, a finite price ≥ 0 and at most 10 spare holes each way are required".into());
         }
+        if self.items.iter().any(|(item, n)| *n == 0 || short_name(item) == self.short_name()) {
+            return Err("fastener: a composite scheme is made of other schemes, at least 1 pc each".into());
+        }
         for (i, h) in self.holes.iter().enumerate() {
             let finite = h.at.iter().chain(&h.at_t).chain(&h.at_tb).chain(&h.dir).chain([&h.diameter, &h.depth, &h.depth_t]).all(|v| v.is_finite());
             let unit = (h.dir.iter().map(|v| v * v).sum::<f64>() - 1.0).abs() < 1e-6;
