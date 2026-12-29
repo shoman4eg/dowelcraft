@@ -80,6 +80,7 @@ fn hinge(edge_x: f64, inward: f64, y: f64, door_back: f64, stand_face: f64, stan
         ],
         lo: [x1.min(0.0), -30.0, -40.0],
         hi: [x1.max(0.0), 30.0, 0.0],
+        cut: None,
     }
 }
 
@@ -255,7 +256,7 @@ pub fn drawers(pr: &mut Project, p: &Value) -> Result<Value, String> {
     for holes in runners {
         children.push(Object::Furniture(Furniture {
             id: next, name: crate::i18n::t(format!("Ball-bearing runner {depth:.0} mm (half a pair)")), kind: crate::i18n::bazis("library.drawer").into(), source: String::new(),
-            frame: Frame::IDENTITY, holes, lo: [0.0; 3], hi: [0.0; 3],
+            frame: Frame::IDENTITY, holes, lo: [0.0; 3], hi: [0.0; 3], cut: None,
         }));
         next += 1;
     }

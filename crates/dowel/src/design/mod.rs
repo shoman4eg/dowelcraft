@@ -16,6 +16,7 @@ use crate::panel::{BlockInfo, Edge, Hole, Panel, Texture};
 pub use crate::view::{Face, FrontRect, bounds, front_view, iso_view};
 
 mod commands;
+pub mod cutout;
 pub mod fill;
 pub mod shape;
 pub mod actions;
@@ -331,6 +332,9 @@ pub struct Furniture {
     /// Bounding box in model axes.
     pub lo: [f64; 3],
     pub hi: [f64; 3],
+    /// The opening it is let into its board through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<cutout::Cut>,
 }
 
 /// Project tree object.
@@ -871,6 +875,11 @@ fn poly(name: &str, mat: &Material, pts: &[[f64; 2]], texture: Texture, edged: &
 
 /// Builds the parts of all cabinets. Error if the parameters don't yield a valid product.
 pub fn build(p: &Project) -> Result<Vec<Part>, String> {
+    drilled(p).map(|(parts, _)| parts)
+}
+
+/// The parts and what the hardware could not do to them.
+fn drilled(p: &Project) -> Result<(Vec<Part>, Drilled), String> {
     let mut parts = Vec::new();
     for c in &p.cabinets {
         cabinet(p, c, &mut parts).map_err(|e| format!("cabinet {} “{}”: {e}", c.id, c.name))?;
@@ -884,14 +893,14 @@ pub fn build(p: &Project) -> Result<Vec<Part>, String> {
     for ct in &p.countertops {
         countertop(p, ct, &mut parts).map_err(|e| format!("countertop {} “{}”: {e}", ct.id, ct.name))?;
     }
-    drill(p, &mut parts)?;
+    let hardware = drill(p, &mut parts)?;
     // Item numbers follow the part order in the project; imported parts keep their own.
     for (i, part) in parts.iter_mut().enumerate() {
         if part.panel.pos.is_empty() {
             part.panel.pos = (i + 1).to_string();
         }
     }
-    Ok(parts)
+    Ok((parts, hardware))
 }
 
 /// Fastener points and joints: (fastener name, joint, points). For templates — by their fasteners parameter,
@@ -933,7 +942,7 @@ pub fn fastener_joints(p: &Project, parts: &[Part]) -> Result<Vec<(crate::fasten
 
 /// Drilling: fastener holes go into the parts. A hole outside the part is an error with an explanation.
 /// Then holes of hardware models are drilled into the panels the model touches.
-fn drill(p: &Project, parts: &mut [Part]) -> Result<(), String> {
+fn drill(p: &Project, parts: &mut [Part]) -> Result<Drilled, String> {
     for (def, j, at) in fastener_joints(p, parts)? {
         for s in at {
             for (i, h) in crate::fasteners::holes(&def, parts, &j, s)? {
@@ -946,8 +955,7 @@ fn drill(p: &Project, parts: &mut [Part]) -> Result<(), String> {
             }
         }
     }
-    furniture_drill(p, parts);
-    Ok(())
+    Ok(furniture_drill(p, parts))
 }
 
 /// Tree hardware in project coordinates.
@@ -1006,6 +1014,7 @@ fn legs(c: &Cabinet) -> Vec<(Furniture, Frame)> {
                 holes: Vec::new(),
                 lo: [-R, 0.0, -R],
                 hi: [R, c.plinth, R],
+                cut: None,
             };
             (leg, Frame { origin: [o[0] + x, o[1], o[2] + z], ..Frame::IDENTITY })
         })
@@ -1041,10 +1050,19 @@ fn cut_openings(panel: &mut Panel, from: usize, f: &Furniture, at: &Frame) {
     }
 }
 
-/// Drills hardware holes into parts; returns the number of holes that found no panel (per hardware item).
-fn furniture_drill(p: &Project, parts: &mut [Part]) -> Vec<(String, usize)> {
+/// What did not find its place.
+#[derive(Default)]
+struct Drilled {
+    /// Holes that found no panel, per hardware item.
+    lost: Vec<(String, usize)>,
+    /// Hardware whose opening is not cut (see `cutout`).
+    uncut: Vec<u32>,
+}
+
+/// Drills hardware holes into parts and cuts its openings.
+fn furniture_drill(p: &Project, parts: &mut [Part]) -> Drilled {
     let mut panels: Vec<Panel> = parts.iter().map(|q| Panel { holes: Vec::new(), ..q.panel.clone() }).collect();
-    let mut lost = Vec::new();
+    let mut out = Drilled::default();
     for (f, fr) in furniture(p) {
         let world: Vec<crate::panel::WorldHole> = f
             .holes
@@ -1053,25 +1071,37 @@ fn furniture_drill(p: &Project, parts: &mut [Part]) -> Vec<(String, usize)> {
             .collect();
         let before: Vec<usize> = panels.iter().map(|q| q.holes.len()).collect();
         let n = crate::panel::assign(&mut panels, &world);
-        for (panel, from) in panels.iter_mut().zip(before) {
-            cut_openings(panel, from, &f, &fr);
+        // An opening set by hand is instead of the one drawn in the model.
+        match &f.cut {
+            Some(cut) if cutout::apply(&mut panels, &before, cut, &fr) => {}
+            cut => {
+                if cut.is_some() {
+                    out.uncut.push(f.id);
+                }
+                for (panel, from) in panels.iter_mut().zip(before) {
+                    cut_openings(panel, from, &f, &fr);
+                }
+            }
         }
         if n > 0 {
-            lost.push((f.name.clone(), n));
+            out.lost.push((f.name.clone(), n));
         }
     }
     for (part, panel) in parts.iter_mut().zip(panels) {
         part.panel.holes.extend(panel.holes);
         part.panel.segs = panel.segs;
     }
-    lost
+    out
 }
 
 /// Hardware holes that hit no panel: (hardware, count) — for model analysis.
 pub fn furniture_lost_holes(p: &Project) -> Vec<(String, usize)> {
-    let Ok(mut parts) = build(p) else { return Vec::new() };
-    parts.iter_mut().for_each(|q| q.panel.holes.clear());
-    furniture_drill(p, &mut parts)
+    drilled(p).map_or(Vec::new(), |(_, d)| d.lost)
+}
+
+/// The same and the hardware whose cut-out is not made, for one look at the model.
+pub fn furniture_troubles(p: &Project) -> (Vec<(String, usize)>, Vec<u32>) {
+    drilled(p).map_or_else(|_| Default::default(), |(_, d)| (d.lost, d.uncut))
 }
 
 /// Fasteners for the estimate: (name, count).

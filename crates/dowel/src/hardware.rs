@@ -821,6 +821,7 @@ fn place_handles(pr: &mut Project, path: String, hosts: Value, layout: Option<Va
         holes: rec.holes.clone(),
         lo: model.lo,
         hi: model.hi,
+        cut: None,
     }));
     let hole_centers: Vec<[f64; 3]> = rec.holes.iter().map(|h| frame.apply(h.pos)).collect();
     Ok(json!({
@@ -944,6 +945,7 @@ fn place_hinges(pr: &mut Project, path: String, hosts: Value, layout: Option<Val
             holes: rec.holes.clone(),
             lo: model.lo,
             hi: model.hi,
+            cut: None,
         }));
         instances.push(json!({"id": id, "offset": offset, "layout_position": door.origin[geometry.layout_axis] + offset, "cup": frame.apply(rec.cup.pos), "frame": frame}));
     }

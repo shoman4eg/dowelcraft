@@ -2045,7 +2045,8 @@ impl App {
             self.furniture_sel = None;
             return;
         };
-        let lost = design::furniture_lost_holes(&s.project).into_iter().find(|(n, _)| *n == f.name).map_or(0, |x| x.1);
+        let (lost, uncut) = design::furniture_troubles(&s.project);
+        let lost = lost.into_iter().find(|(n, _)| *n == f.name).map_or(0, |x| x.1);
         let mut cmds: Cmds = Vec::new();
         ui.heading(crate::i18n::t(format!("Hardware “{}”", f.name)));
         editors::props(ui, "furn", |ui| {
@@ -2067,7 +2068,39 @@ impl App {
                 cmds.push(("object.move", json!({ "ids": [id], "d": d })));
             }
             ui.end_row();
+            if f.cut.is_some() || !f.source.is_empty() {
+                editors::caption(ui, "Cut-out");
+                ui.horizontal(|ui| match f.cut {
+                    None => {
+                        let tip = "Let the model into the panel it stands on: a through opening for its body, which goes along with it";
+                        if ui.button(i18n::t("Let into the panel")).on_hover_text(i18n::t(tip)).clicked() {
+                            cmds.push(("furniture.cut", json!({ "id": id })));
+                        }
+                    }
+                    Some(cut) => {
+                        let mut size = cut.size;
+                        let mut done = false;
+                        if cut.round {
+                            ui.label("⌀");
+                        }
+                        for v in &mut size[..if cut.round { 1 } else { 2 }] {
+                            let r = expr::add(ui, v, |d| d.range(1.0..=3000.0).speed(1.0));
+                            done |= r.drag_stopped() || r.changed() && !r.dragged();
+                        }
+                        if done && size != cut.size {
+                            cmds.push(("furniture.cut", json!({ "id": id, "size": size })));
+                        }
+                        if ui.button("×").on_hover_text(i18n::t("Remove the cut-out")).clicked() {
+                            cmds.push(("furniture.cut", json!({ "id": id, "remove": true })));
+                        }
+                    }
+                });
+                ui.end_row();
+            }
         });
+        if uncut.contains(&id) {
+            ui.colored_label(Color32::from_rgb(200, 40, 40), i18n::t("The cut-out does not fit here and is not made: move the model away from the edge or from another cut-out."));
+        }
         if lost > 0 {
             ui.colored_label(Color32::from_rgb(200, 40, 40), crate::i18n::t("Some holes hang in the air: push the model against a panel."));
         }
@@ -2715,7 +2748,7 @@ fn dragged_parts(was: Option<Dragged>, s: &Session, moving: &[u32], offset: [f64
     if was.as_ref().is_some_and(|w| (w.id, w.offset, w.revision) == (id, offset, revision)) {
         return was;
     }
-    if !design::furniture(&s.project).iter().any(|(f, _)| f.id == id && !f.holes.is_empty()) {
+    if !design::furniture(&s.project).iter().any(|(f, _)| f.id == id && (!f.holes.is_empty() || f.cut.is_some())) {
         return None;
     }
     let mut there = Session::new(s.project.clone());
@@ -2756,7 +2789,7 @@ mod tests {
         s.project.objects.push(design::Object::Furniture(design::Furniture {
             id: 50, name: "Lamp".into(), kind: String::new(), source: String::new(),
             frame: dowel::geom::Frame { origin: [300.0, 38.0, 200.0], ..dowel::geom::Frame::IDENTITY },
-            holes: vec![dowel::panel::WorldHole { pos: [0.0; 3], dir: [0.0, -1.0, 0.0], diameter: 20.0, depth: 10.0 }], lo: [-9.0; 3], hi: [9.0; 3],
+            holes: vec![dowel::panel::WorldHole { pos: [0.0; 3], dir: [0.0, -1.0, 0.0], diameter: 20.0, depth: 10.0 }], lo: [-9.0; 3], hi: [9.0; 3], cut: None,
         }));
         let x = |p: &[Part]| p[0].panel.frame.unwrap().apply(p[0].panel.holes[0].pos)[0];
         assert!(dragged_parts(None, &s, &[1], [40.0, 0.0, 0.0], 3).is_none());

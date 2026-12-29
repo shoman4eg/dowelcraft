@@ -79,6 +79,10 @@ pub fn analyze(p: &Project) -> Result<Vec<Problem>, String> {
     for (name, n) in furniture_lost_holes(p) {
         out.push(Problem { kind: "Hardware", message: format!("“{name}”: {n} holes hit no panel"), parts: Vec::new() });
     }
+    for id in super::cutout::uncut(p) {
+        let name = super::furniture(p).into_iter().find(|(f, _)| f.id == id).map_or(String::new(), |(f, _)| f.name);
+        out.push(Problem { kind: "Hardware", message: format!("“{name}”: its cut-out does not fit where it stands and is not made"), parts: Vec::new() });
+    }
     for (i, part) in parts.iter().enumerate() {
         let name = crate::panel::material_name(&part.panel.material);
         let Some(m) = p.materials.iter().find(|m| m.name == name && m.thickness == part.panel.thickness) else { continue };

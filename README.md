@@ -97,7 +97,7 @@ The macOS archive also has `Dowel Craft.app`.
 - **32 mm system:** spacing between fastener points is a multiple of 32 mm, centred on the joint; shelf supports get spare holes (2 below and 2 above, 32 mm apart) so a shelf can be moved.
 - **Fastener scheme editor:** your own drilling schemes — face and edge holes with a section of the joint, offsets, spacing, article, price, composite fasteners.
 - **Hinges and drawer runners** come with doors and drawers, with their own drilling.
-- **Bazis hardware models** (`.fr3d`: baskets, hinges, handles, sockets) — a folder library with previews; their holes are drilled into the panels they touch; round socket openings are cut right through.
+- **Bazis hardware models** (`.fr3d`: baskets, hinges, handles, sockets) — a folder library with previews; their holes are drilled into the panels they touch; round socket openings are cut right through, and any model can be let into its panel with one button.
 - **Automatic hinges and handles:** select a door and a side panel (or a front) and press “Place” — a `.fr3d` hinge or handle is put where it belongs and drilled into both parts; doubtful cases are refused with a reason.
 - **Drilling scheme** on the part drawings, with hole coordinates.
 

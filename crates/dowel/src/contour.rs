@@ -310,6 +310,11 @@ fn inside(p: [f64; 2], poly: &[[f64; 2]]) -> bool {
     c
 }
 
+/// Whether a point is inside a single closed contour.
+pub fn holds(ring: &[Seg], p: [f64; 2]) -> bool {
+    rings(ring).is_ok_and(|r| r.iter().any(|r| inside(p, r)))
+}
+
 /// The contour with one more cutout; `None` if it does not fit: over the edge, across another cutout, in or around one.
 pub fn with_cutout(segs: &[Seg], cutout: &[Seg]) -> Option<Vec<Seg>> {
     let all = [segs, cutout].concat();

@@ -148,7 +148,7 @@ impl App {
             if tool(ui, editable, Icon::DimensionAll, "Cabinet dimensions: width, height, depth, sections and the height of the fronts of the selected cabinets, of all if nothing is selected", false).clicked() {
                 pick = Some(Pick::DimensionAll);
             }
-            if tool(ui, editable, Icon::Guides, "Guide line (Shift+G): click a part edge in the front view or in 3D from the front, left or top, move the mouse or type the offset (-50 — to the other side), click or Enter places it; drag a line to move it; right click or Esc — cancel. Parts snap to them", self.guiding.is_some()).clicked() {
+            if tool(ui, editable, Icon::Guides, "Guide line (Shift+G): click a part edge in a straight view (from the front, a side, the back, the top), move the mouse or type the offset (-50 — to the other side), click or Enter places it; drag a line to move it; right click or Esc — cancel. Parts snap to them", self.guiding.is_some()).clicked() {
                 pick = Some(Pick::Guides);
             }
         });
@@ -215,7 +215,7 @@ impl App {
         self.guiding = on.then(crate::GuideTool::default);
         // A line placed now must be seen.
         self.settings.hide_guides &= !on;
-        // Placed in 3D looking from the front, left or top: a turned view turns to the front.
+        // Placed in a straight view: a turned one goes to the nearest.
         if self.guiding.is_some() {
             self.show_3d_front(true);
         }
@@ -374,12 +374,14 @@ impl App {
         }
     }
 
-    /// The 3D view, turned to look from the front unless it already does (or, with `flat`, looks from the front, left
-    /// or top); "4 views" already have a front one.
+    /// The 3D view, turned to look from the front unless it already does; with `flat` any straight look will do, the
+    /// nearest one. "4 views" already have them.
     pub(crate) fn show_3d_front(&mut self, flat: bool) {
         self.show_pane(Pane::Model);
-        let ok = if flat { self.viewport.flat() } else { self.viewport.front() };
-        if !self.quad && !ok {
+        if self.quad {
+        } else if flat {
+            self.viewport.straighten();
+        } else if !self.viewport.front() {
             self.viewport.set_view(0.0, 0.0);
         }
     }
@@ -779,7 +781,7 @@ impl App {
             return "Move: the mouse, or X, Y, Z for an axis and a number; a click or Enter puts it down, Esc cancels".into();
         }
         if self.guiding.is_some() {
-            return "Guide lines: click in the front view — a vertical line, with Shift — a horizontal one; drag a line to move it. A Z line — by number on the left. Esc exits.".into();
+            return "Guide line: click a part edge, then the mouse or a number, a click or Enter places it. Works from the front, a side, the back and the top. Esc exits.".into();
         }
         if self.fastening {
             return "Fasteners: select a cabinet or panels (Ctrl for several) and press “Apply to selection”. Esc exits.".into();

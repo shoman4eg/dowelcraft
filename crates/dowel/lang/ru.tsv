@@ -850,7 +850,7 @@ remove every guide line	убрать все направляющие
 guide: {}	направляющая: {}
 no guide {}	нет направляющей {}
 axis must be x, y or z, not “{}”	ось должна быть x, y или z, а не «{}»
-Guide line (Shift+G): click a part edge in the front view or in 3D from the front, left or top, move the mouse or type the offset (-50 — to the other side), click or Enter places it; drag a line to move it; right click or Esc — cancel. Parts snap to them	Направляющая (Shift+G): щелчок по краю детали на виде спереди или в 3D при виде спереди, слева, сверху, затем ведите мышь или наберите смещение (-50 — в другую сторону), щелчок или Enter ставит её; линию можно перетащить; правая кнопка или Esc — отмена. Детали к ним прилипают
+Guide line (Shift+G): click a part edge in a straight view (from the front, a side, the back, the top), move the mouse or type the offset (-50 — to the other side), click or Enter places it; drag a line to move it; right click or Esc — cancel. Parts snap to them	Направляющая (Shift+G): щелчок по краю детали на прямом виде (спереди, сбоку, сзади, сверху), затем ведите мышь или наберите смещение (-50 — в другую сторону), щелчок или Enter ставит её; линию можно перетащить; правая кнопка или Esc — отмена. Детали к ним прилипают
 Guide lines	Направляющие
 Guides	Направляющие
 Add	Добавить
@@ -864,7 +864,7 @@ Bottom edge	Нижний край
 Top edge	Верхний край
 Back edge	Задний край
 Front edge	Передний край
-Guide lines: click in the front view — a vertical line, with Shift — a horizontal one; drag a line to move it. A Z line — by number on the left. Esc exits.	Направляющие: щелчок на виде спереди — вертикальная линия, с Shift — горизонтальная; линию можно перетащить. Линия по Z — числом слева. Esc — выход.
+Guide line: click a part edge, then the mouse or a number, a click or Enter places it. Works from the front, a side, the back and the top. Esc exits.	Направляющая: щёлкните край детали, затем мышь или число, щелчок или Enter — поставить. Работает спереди, сбоку, сзади и сверху. Esc — выход.
 Interface scale	Масштаб интерфейса
 or type a number	или наберите число
 click a part edge	щёлкните по краю детали
@@ -1194,3 +1194,13 @@ Placed beside the model. To put it on a part, select one part first	Постав
 Move the selection	Переместить выделенное
 Select what to move first, then G. Guide lines are Shift+G	Сначала выделите, что двигать, потом G. Направляющие — Shift+G
 Move: the mouse, or X, Y, Z for an axis and a number; a click or Enter puts it down, Esc cancels	Перемещение: мышью, или X, Y, Z — ось и число; щелчок или Enter — поставить, Esc — отмена
+Cut-out	Вырез
+Let into the panel	Врезать в деталь
+Let the model into the panel it stands on: a through opening for its body, which goes along with it	Врезать модель в деталь, на которой она стоит: сквозной вырез под корпус, он двигается вместе с ней
+Remove the cut-out	Убрать вырез
+The cut-out does not fit here and is not made: move the model away from the edge or from another cut-out.	Вырез здесь не помещается и не сделан: отодвиньте модель от края или от другого выреза.
+the cut-out does not fit: it goes over the edge of the panel, meets another cut-out, or the opening is there already	вырез не помещается: выходит за край детали, задевает другой вырез или такой вырез уже есть
+the model does not go through any panel: put it on the panel first	модель не проходит ни через одну деталь: сначала поставьте её на деталь
+the model has no body inside the panel: it cannot be let in	у модели нет корпуса внутри детали: такую врезать нельзя
+“{}”: its cut-out does not fit where it stands and is not made	«{}»: вырез не помещается на этом месте и не сделан
+{id, size?: [w, h], round?: bool — a circle as wide as w, remove?: true} → {size, round}. Lets a placed model (a socket) into the panel it stands on: a through cut-out for its body with 1 mm around, or of the given size; it moves and goes away with the model	{id, size?: [w, h], round?: bool — круг шириной w, remove?: true} → {size, round}. Врезает поставленную модель (розетку) в деталь, на которой она стоит: сквозной вырез под корпус с зазором 1 мм или заданного размера; двигается и удаляется вместе с моделью

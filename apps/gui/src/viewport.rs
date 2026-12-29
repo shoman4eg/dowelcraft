@@ -1231,11 +1231,6 @@ impl Viewport {
         Some([axis(r)?, axis(u)?])
     }
 
-    /// Whether the view looks straight along an axis (front, left, top): guide lines are drawn and placed there.
-    pub fn flat(&self) -> bool {
-        self.screen_axes().is_some()
-    }
-
     /// Whether the view looks from the front (the "into opening" tool works there).
     pub fn front(&self) -> bool {
         self.screen_axes() == Some([0, 1])
@@ -1372,6 +1367,12 @@ impl Viewport {
     /// How far the selection is shown from its place, mm.
     pub fn drag_offset(&self) -> [f64; 3] {
         self.dragging.map_or(self.shift, |d| self.mouse_mm(d, None))
+    }
+
+    /// Turns to the straight look nearest to the view: front, back, a side, top or bottom.
+    pub fn straighten(&mut self) {
+        self.turn(Vec2::ZERO, true);
+        self.turning = None;
     }
 
     /// Turns the view with the mouse; with `snap` (Alt) it looks straight along an axis, the nearest one: front, back, a
@@ -2091,7 +2092,7 @@ mod tests {
             far[depth] += 2000.0;
             assert_eq!(near, v.to_screen(far), "view {yaw},{pitch}");
         }
-        assert!(!Viewport::with_view(3.0, 0.0, "View").flat());
+        assert!(Viewport::with_view(3.0, 0.0, "View").screen_axes().is_none());
     }
 
     /// Turned with Alt, the view goes from one straight look to the next, and turns on freely from there.
@@ -2108,9 +2109,9 @@ mod tests {
         for _ in 0..10 {
             v.turn(Vec2::new(0.0, 6.0), true);
         }
-        assert!(v.flat() && v.camera.pitch > 1.5, "the top");
+        assert!(v.screen_axes().is_some() && v.camera.pitch > 1.5, "the top");
         v.turn(Vec2::new(0.0, -30.0), false);
-        assert!((v.camera.pitch - 1.27).abs() < 0.01 && !v.flat(), "without Alt it goes on from what is shown");
+        assert!((v.camera.pitch - 1.27).abs() < 0.01 && v.screen_axes().is_none(), "without Alt it goes on from what is shown");
     }
 
     /// In the front, left and top views a guide line is drawn where a click on it reads back its own position;
@@ -2118,8 +2119,11 @@ mod tests {
     #[test]
     fn guide_lines_in_flat_views() {
         let rect = egui::Rect::from_min_size(egui::Pos2::new(10.0, 20.0), Vec2::new(800.0, 600.0));
-        for (yaw, pitch) in [(0.0, 0.0), (90.0, 0.0), (0.0, 89.9)] {
+        // From the back, the right and below too; from a turned view — the nearest of them.
+        for (yaw, pitch) in [(0.0, 0.0), (90.0, 0.0), (0.0, 89.9), (180.0, 0.0), (-90.0, 0.0), (0.0, -89.9), (25.0, 70.0), (110.0, 20.0)] {
             let mut v = Viewport::with_view(yaw, pitch, "View");
+            v.straighten();
+            assert_eq!(pitch.abs() > 45.0, v.camera.pitch.abs() > 1.5);
             v.camera.target = [500.0, 400.0, 300.0];
             let axes = v.screen_axes().expect("a flat view");
             for axis in axes {
@@ -2127,7 +2131,7 @@ mod tests {
                 assert!((v.mm_at(rect, axes, axis, line[0]) - 650.0).abs() < 0.5, "view {yaw},{pitch} axis {axis}");
             }
         }
-        assert!(!Viewport::default().flat());
+        assert!(Viewport::default().screen_axes().is_none());
     }
 
     /// A rectangle drawn from the front, top and left becomes a front, horizontal and vertical panel of that size.

@@ -73,6 +73,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("fastener.def", "{name, holes: [{panel: a|b, at, at_t?, at_tb?, dir, diameter, depth, depth_t?}], offset, step, min, max, grid?: 32 — spacing a multiple of it, centred, rows?: [below, above] — spare holes in A, rename_from?} — save a fastener scheme; rename_from: old name — renames a custom scheme and moves the model's references to the new name"),
     ("fastener.def_remove", "{name} — delete an unused custom scheme or restore a modified built-in scheme"),
     ("furniture.place", "{path, hosts: {front: PartRef} | {door, body: PartRef}, layout?} → {id, count, ...}; a PartRef is `ref` from “parts”. {front} — a door or drawer front gets a handle; layout: {orientation?: auto|horizontal|vertical, anchor?: {horizontal?: center|left|right|auto, horizontal_offset?: 50, vertical?: center|top|bottom, vertical_offset?: 50}}: offsets run from the front's edge to the middle of the screws, auto — opposite the hinges. {door, body} — an overlay door gets hinges on a side, top or bottom panel at its edge; layout: {count? | count_rules?: [{max_span, count}], end_offset?: 100, system32?, grid_origin?: 0 from the panel's end}. Refused when the model is not recognised or a hole would land wrong"),
+    ("furniture.cut", "{id, size?: [w, h], round?: bool — a circle as wide as w, remove?: true} → {size, round}. Lets a placed model (a socket) into the panel it stands on: a through cut-out for its body with 1 mm around, or of the given size; it moves and goes away with the model"),
     ("furniture.relink", "{map: [{from, to}]} → {changed} — another file for placed hardware models; refused if the new model lacks their holes"),
     ("panel.set", "{id, name?, material?, frame?: {origin, x, y, z}, ...fields} — a panel of the object tree"),
     ("panel.turn_texture", "{ids: panels or blocks} → {turned}. Turns the grain of the panels by 90°: in 3D, in the parts list and in cutting"),
@@ -460,11 +461,12 @@ fn apply(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String> {
             }
             let id = pr.next_id();
             let name = p.get("name").and_then(Value::as_str).map_or(m.name.clone(), str::to_string);
-            pr.objects.push(Object::Furniture(Furniture { id, name, kind: m.kind, source: path.to_string(), frame, holes: m.holes, lo: m.lo, hi: m.hi }));
+            pr.objects.push(Object::Furniture(Furniture { id, name, kind: m.kind, source: path.to_string(), frame, holes: m.holes, lo: m.lo, hi: m.hi, cut: None }));
             return Ok(json!({ "id": id }));
         }
         "furniture.place" => return crate::hardware::place_fr3d(pr, p),
         "fastener.add" | "fastener.remove" | "fastener.set" | "fastener.auto" | "fastener.def" | "fastener.def_remove" => return fastener_cmd(pr, cmd, p),
+        "furniture.cut" => return super::cutout::command(pr, p),
         "furniture.relink" => return furniture_relink(pr, p),
         "panel.contour" | "panel.corner" | "panel.cutout" | "panel.resize" | "panel.box" => return shape::command(pr, cmd, p),
         "object.move" | "object.rotate" | "object.mirror" | "object.copy" | "object.remove" | "object.reparent" | "block.create" | "block.explode" => return actions::command(pr, cmd, p),

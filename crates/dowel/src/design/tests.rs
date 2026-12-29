@@ -595,7 +595,7 @@ fn furniture_drills_panels() {
     s.project.objects.push(Object::Furniture(Furniture {
         id: 50, name: "Runner".into(), kind: "Drawer".into(), source: String::new(),
         frame: Frame { origin: [16.0, 100.0, 0.0], ..Frame::IDENTITY },
-        holes: vec![hole(37.0), hole(261.0)], lo: [0.0; 3], hi: [12.0, 45.0, 300.0],
+        holes: vec![hole(37.0), hole(261.0)], lo: [0.0; 3], hi: [12.0, 45.0, 300.0], cut: None,
     }));
     let parts = build(&s.project).unwrap();
     let p = parts.iter().find(|p| p.id == side).unwrap();
@@ -1149,7 +1149,7 @@ fn furniture_relink_checks_the_holes() {
     let (drilled, empty) = (model("drilled", true), model("empty", false));
     let holes = crate::library::read(std::path::Path::new(&drilled)).unwrap().holes;
     assert!(!holes.is_empty());
-    let furniture = |id| crate::design::Furniture { id, name: "Handle".into(), kind: "Handle".into(), source: "old/H.fr3d".into(), frame: Frame::IDENTITY, holes: holes.clone(), lo: [0.0; 3], hi: [0.0; 3] };
+    let furniture = |id| crate::design::Furniture { id, name: "Handle".into(), kind: "Handle".into(), source: "old/H.fr3d".into(), frame: Frame::IDENTITY, holes: holes.clone(), lo: [0.0; 3], hi: [0.0; 3], cut: None };
     let mut s = Session::new(Project::new("Relink"));
     s.project.objects.push(Object::Block(Block { id: 10, name: "Group".into(), frame: Frame::IDENTITY, children: vec![Object::Furniture(furniture(11))] }));
     s.project.objects.push(Object::Furniture(furniture(12)));
@@ -1467,7 +1467,7 @@ fn a_socket_cuts_the_worktop_through() {
         id, name: "Socket".into(), kind: String::new(), source: String::new(),
         frame: Frame { origin: [300.0, 838.0, 200.0], ..Frame::IDENTITY },
         holes: vec![crate::panel::WorldHole { pos: [0.0; 3], dir: [0.0, -1.0, 0.0], diameter, depth: 18.0 }],
-        lo: [-70.0, low, -70.0], hi: [70.0, 3.0, 70.0],
+        lo: [-70.0, low, -70.0], hi: [70.0, 3.0, 70.0], cut: None,
     });
     let look = |s: &Session| {
         let p = build(&s.project).unwrap().remove(0).panel;

@@ -169,7 +169,7 @@ mod tests {
             std::fs::create_dir_all(base.join(dir)).unwrap();
             let file = base.join(dir).join("handle.fr3d");
             dowel::write(&file, dowel::export::b3d(&Project::new(dir)).unwrap()).unwrap();
-            project.objects.push(Object::Furniture(Furniture { id: 2 + i as u32, name: "Handle".into(), kind: "Handle".into(), source: file.display().to_string(), frame: Default::default(), holes: Vec::new(), lo: [0.0; 3], hi: [0.0; 3] }));
+            project.objects.push(Object::Furniture(Furniture { id: 2 + i as u32, name: "Handle".into(), kind: "Handle".into(), source: file.display().to_string(), frame: Default::default(), holes: Vec::new(), lo: [0.0; 3], hi: [0.0; 3], cut: None }));
         }
         std::fs::create_dir_all(base.join("one")).unwrap();
         std::fs::create_dir_all(base.join("other")).unwrap();
