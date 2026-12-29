@@ -33,12 +33,14 @@ pub(crate) struct FastenerEditor {
     /// What waits for "Discard unsaved changes?".
     pending: Option<Action>,
     confirm_delete: bool,
+    /// A field had the focus last frame: egui drops it on Escape before the window is drawn.
+    typing: bool,
 }
 
 impl FastenerEditor {
     /// Editor for a catalogue scheme, or for a new one.
     pub(crate) fn new(def: Option<Def>) -> Self {
-        let mut e = Self { original: None, draft: blank_def(), saved: blank_def(), selected_hole: 0, search: String::new(), error: None, pending: None, confirm_delete: false };
+        let mut e = Self { original: None, draft: blank_def(), saved: blank_def(), selected_hole: 0, search: String::new(), error: None, pending: None, confirm_delete: false, typing: false };
         e.load(def);
         e
     }
@@ -51,7 +53,7 @@ impl FastenerEditor {
         (self.selected_hole, self.error, self.pending, self.confirm_delete) = (0, None, None, false);
     }
 
-    fn dirty(&self) -> bool {
+    pub(crate) fn dirty(&self) -> bool {
         self.draft != self.saved
     }
 
@@ -103,8 +105,8 @@ impl App {
         let catalog = project.defs();
         let now = editor.original.as_ref().and_then(|n| catalog.iter().find(|d| d.is(n)));
         editor.follow(now);
-        // Escape typed into a field or an open list is theirs; checked before the window handles it.
-        let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !ctx.text_edit_focused() && !egui::Popup::is_any_open(ctx);
+        // Escape typed into a field or an open list is theirs.
+        let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !editor.typing && !egui::Popup::is_any_open(ctx);
         let mut open = true;
         let mut action = None;
         let mut discard_confirmed = false;
@@ -135,6 +137,7 @@ impl App {
                     });
                 });
             });
+        editor.typing = ctx.text_edit_focused();
         if escape && editor.pending.take().is_none() || !open {
             action = Some(Action::Close);
         }
@@ -207,7 +210,7 @@ const WARN: Color32 = Color32::from_rgb(240, 180, 70);
 /// Schemes of the project with a search; "New" and "Duplicate".
 fn catalogue(ui: &mut egui::Ui, catalog: &[Def], editor: &mut FastenerEditor, action: &mut Option<Action>) {
     ui.strong(t("Catalogue"));
-    ui.add(egui::TextEdit::singleline(&mut editor.search).hint_text(t("Search schemes")).desired_width(180.0));
+    ui.add(egui::TextEdit::singleline(&mut editor.search).id(egui::Id::new("fastener_search")).hint_text(t("Search schemes")).desired_width(180.0));
     ui.add_space(6.0);
     let query = editor.search.to_lowercase();
     for name in catalog.iter().map(Def::short_name) {
@@ -646,5 +649,39 @@ mod tests {
         assert!(editor.dirty() && editor.draft.price == 5.0 && editor.error.is_some());
         editor.follow(None);
         assert!(editor.original.is_none(), "removed: saved as a new one");
+    }
+
+    /// Escape leaves a text field first; the next one closes the editor, or asks if there are unsaved edits.
+    #[test]
+    fn escape_leaves_the_field_first() {
+        let mut app = App { session: Some(dowel::design::Session::new(Project::new("Escape"))), ..App::default() };
+        app.fastener_editor = Some(FastenerEditor::new(Some(dowel::fasteners::library().remove(0))));
+        let ctx = egui::Context::default();
+        let frame = |app: &mut App, escape: bool, focus: bool| {
+            let mut input = egui::RawInput::default();
+            if escape {
+                input.events.push(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+            }
+            let mut out = ctx.run_ui(input, |ui| {
+                if focus {
+                    ui.ctx().memory_mut(|m| m.request_focus(egui::Id::new("fastener_search")));
+                }
+                app.fastener_editor_window(&ui.ctx().clone());
+            });
+            out.textures_delta.clear();
+        };
+        frame(&mut app, false, false);
+        frame(&mut app, false, true);
+        frame(&mut app, false, false);
+        frame(&mut app, true, false);
+        assert!(app.fastener_editor.is_some(), "Escape belongs to the search field");
+        if let Some(e) = &mut app.fastener_editor {
+            e.draft.offset += 1.0;
+        }
+        assert!(!app.current_is_blank(), "a file opens in a new tab, the edits stay here");
+        frame(&mut app, true, false);
+        assert!(app.fastener_editor.as_ref().is_some_and(|e| e.pending.is_some()), "asks about unsaved edits");
+        frame(&mut app, true, false);
+        assert!(app.fastener_editor.as_ref().is_some_and(|e| e.pending.is_none()), "Escape keeps editing");
     }
 }

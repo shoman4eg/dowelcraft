@@ -78,7 +78,7 @@ impl App {
 
     /// The current document is empty and unsaved, so a file being opened can replace it.
     pub(crate) fn current_is_blank(&self) -> bool {
-        !self.dirty && self.path.is_none() && self.session.as_ref().is_some_and(|s| s.project.materials.is_empty() && s.project.objects.is_empty() && s.project.cabinets.is_empty() && s.project.corners.is_empty() && s.project.countertops.is_empty())
+        !self.dirty && !self.fastener_editor.as_ref().is_some_and(|e| e.dirty()) && self.path.is_none() && self.session.as_ref().is_some_and(|s| s.project.materials.is_empty() && s.project.objects.is_empty() && s.project.cabinets.is_empty() && s.project.corners.is_empty() && s.project.countertops.is_empty())
     }
 
     /// Close tab `i` (without asking); closing the last one leaves an empty project.
