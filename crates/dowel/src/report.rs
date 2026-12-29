@@ -287,7 +287,7 @@ pub fn production_html(order: &str, rows: &[SpecRow], number: impl Fn(&SpecRow) 
             let r = &rows[i];
             let (l, w) = r.panel.cut_size();
             // Grooves: width × depth of each.
-            let grooves = r.panel.grooves.iter().map(|g| format!("{}×{}", num(g.across[1] - g.across[0]), num(g.z[1] - g.z[0]))).collect::<Vec<_>>().join(", ");
+            let grooves = r.panel.grooves.iter().map(|g| format!("{}×{}", num(g.across[1] - g.across[0]), num(g.z[1] - g.z[0]))).chain(r.panel.millings.iter().map(|m| m.label())).collect::<Vec<_>>().join(", ");
             let cells = [number(r), r.panel.name.clone(), num(l), num(w), num(r.panel.thickness), grooves];
             match lines.iter_mut().find(|(c, _)| *c == cells) {
                 Some((_, n)) => *n += r.count,

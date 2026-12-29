@@ -4,7 +4,7 @@ use std::fmt::{self, Write};
 
 use super::{End, Format, Grooves, Op, Program, n};
 
-pub(super) static FORMAT: Format = Format { ext: "tcn", label: "TpaCAD (TCN)", write, grooves: Grooves::Line, outline: true, windows: false };
+pub(super) static FORMAT: Format = Format { ext: "tcn", label: "TpaCAD (TCN)", write, grooves: Grooves::Line, outline: true, pockets: false, windows: false };
 
 fn write(s: &mut String, p: &Program, _name: &str) -> fmt::Result {
     let [l, b, h] = p.size;
@@ -24,7 +24,7 @@ fn write(s: &mut String, p: &Program, _name: &str) -> fmt::Result {
                 Op::Edge { end: End::Left, .. } => 6,
                 _ => 1,
             };
-            if on != side {
+            if on != side || matches!(op, Op::Pocket { .. }) {
                 continue;
             }
             ws += 1;
@@ -32,6 +32,7 @@ fn write(s: &mut String, p: &Program, _name: &str) -> fmt::Result {
             match op {
                 Op::Face { x, y, dia, depth, through } => hole(*x, *y, *depth, *dia, *through),
                 Op::Edge { at, z, dia, depth, .. } => hole(*at, *z, *depth, *dia, false),
+                Op::Pocket { .. } => Ok(()),
                 Op::Groove { .. } | Op::Outline { .. } => {
                     let Some((points, depth)) = op.path(h) else { continue };
                     let side = if matches!(op, Op::Outline { .. }) { 2 } else { 0 };

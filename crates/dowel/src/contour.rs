@@ -177,6 +177,26 @@ pub fn ends(s: &Seg) -> ([f64; 2], [f64; 2]) {
     }
 }
 
+/// The smallest distance between two sets of contours.
+pub fn gap(a: &[Seg], b: &[Seg]) -> f64 {
+    let sides = |segs: &[Seg]| -> Vec<[[f64; 2]; 2]> {
+        let one = |s: &Seg| {
+            let mut p = tessellate(s, 0.01);
+            p.push(if let Seg::Circle { .. } = s { p[0] } else { ends(s).1 });
+            p.windows(2).map(|w| [w[0], w[1]]).collect::<Vec<_>>()
+        };
+        segs.iter().flat_map(one).collect()
+    };
+    let far = |q: [f64; 2], [a, b]: [[f64; 2]; 2]| {
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let u = (((q[0] - a[0]) * d[0] + (q[1] - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-12)).clamp(0.0, 1.0);
+        (q[0] - a[0] - d[0] * u).hypot(q[1] - a[1] - d[1] * u)
+    };
+    let (a, b) = (sides(a), sides(b));
+    let from = |x: &[[[f64; 2]; 2]], y: &[[[f64; 2]; 2]]| x.iter().flat_map(|s| y.iter().map(move |t| far(s[0], *t))).fold(f64::MAX, f64::min);
+    from(&a, &b).min(from(&b, &a))
+}
+
 /// The segment moved by `d`.
 pub fn moved(s: &Seg, d: [f64; 2]) -> Seg {
     let m = |p: [f64; 2]| [p[0] + d[0], p[1] + d[1]];

@@ -1147,7 +1147,13 @@ a cup is as deep as the part is thick: not drilled, or it would come out on the 
 a hole in an end comes out of the part: check it	отверстие в торец выходит за деталь: проверьте
 edge banding of the shaped sides is not in the list	кромка фигурных сторон в список не попала
 {}: the groove's width ({} mm) is set by the tool	{}: ширина паза ({} мм) зависит от инструмента
-Bazis “multi-purpose cutouts” are not read, the parts come without them: {}. Add these cutouts and grooves by hand	«Многофункциональные вырезы» Базиса не читаются, детали без них: {}. Добавьте эти вырезы и пазы вручную
+“multi-purpose cutouts” not applied to the panels of the Bazis model: {}. The parts are whole; if they must be cut, press “Apply cutouts to panels” in Bazis and save the model	в модели Базиса есть «многофункциональные вырезы», не применённые к панелям: {}. Детали целые; если их нужно резать, нажмите в Базисе «Применить вырезы к панелям» и сохраните модель
+milling that is not in the programs: {}	фрезеровка, которая не вошла в программы: {}
+milling of the Bazis model not understood, check these parts: {}	не удалось разобрать фрезеровку в модели Базиса, проверьте детали: {}
+{}: pockets are not written, depth {} mm	{}: выемки не записаны, глубина {} мм
+{}, {} mm deep	{}, глубина {} мм
+pocket	выемка
+shaped milling	фигурная фрезеровка
 parts without a program, their contour is not understood: {}	детали без программы, контур не разобран: {}
 unknown CNC format “{}”, there are: {}	неизвестный формат ЧПУ «{}», есть: {}
 Saved programs: {} → {}	Сохранено программ: {} → {}

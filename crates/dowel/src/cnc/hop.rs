@@ -4,7 +4,7 @@ use std::fmt::{self, Write};
 
 use super::{CUP, End, Format, Grooves, Op, Program, n};
 
-pub(super) static FORMAT: Format = Format { ext: "hop", label: "HolzHer — HOPS (HOP)", write, grooves: Grooves::Line, outline: true, windows: true };
+pub(super) static FORMAT: Format = Format { ext: "hop", label: "HolzHer — HOPS (HOP)", write, grooves: Grooves::Line, outline: true, pockets: false, windows: true };
 
 fn write(s: &mut String, p: &Program, name: &str) -> fmt::Result {
     let [l, b, h] = p.size;
@@ -13,6 +13,9 @@ fn write(s: &mut String, p: &Program, name: &str) -> fmt::Result {
     // Drills first, then the router; each tool is called once.
     let mut tool = "";
     for op in &p.ops {
+        if let Op::Pocket { .. } = op {
+            continue;
+        }
         let need = if matches!(op, Op::Face { .. } | Op::Edge { .. }) { "WZB" } else { "WZF" };
         if tool != need {
             tool = need;
@@ -30,6 +33,7 @@ fn write(s: &mut String, p: &Program, name: &str) -> fmt::Result {
                 };
                 writeln!(s, "HorzB ({},{},{},{},{},0,0,{angle},0,0,0,0)", n(x), n(y), n(*z), n(*dia), n(-depth))
             }
+            Op::Pocket { .. } => Ok(()),
             Op::Groove { .. } | Op::Outline { .. } => {
                 let Some((points, depth)) = op.path(h) else { continue };
                 // The cutter runs on the right of an outline and along the middle of a groove.

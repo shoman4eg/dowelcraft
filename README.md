@@ -123,7 +123,7 @@ The macOS archive also has `Dowel Craft.app`.
 - **Model check:** overlapping parts, fasteners missing a panel, hardware without a panel, parts larger than a sheet.
 
 ### Bazis compatibility
-- Open `.b3d` and `.fr3d` models for viewing, cutting and documents; “Make editable” turns a model into your own project. A board glued on a face (a double worktop) becomes a part of its own, “1a”.
+- Open `.b3d` and `.fr3d` models for viewing, cutting and documents; “Make editable” turns a model into your own project. A board glued on a face (a double worktop) becomes a part of its own, “1a”; cutouts, grooves and pockets of the panels are read.
 - Export your project to `.b3d`.
 - Run BAZIS-Script scripts (`.js`) that build and change the model; script dialogs are shown. Details (in Russian): [docs/scripts.md](docs/scripts.md).
 

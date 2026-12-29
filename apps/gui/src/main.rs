@@ -2199,6 +2199,9 @@ impl App {
                     _ => {}
                 }
             }
+            for m in &fp.millings {
+                ui.label(m.label());
+            }
             for (i, g) in fp.grooves.iter().enumerate() {
                 ui.horizontal(|ui| {
                     ui.label(format!("{} {}×{}", g.name, num(g.across[1] - g.across[0]), num(g.z[1] - g.z[0])));

@@ -1,13 +1,13 @@
 //! DXF drawing of the part as it lies on the table; the layers tell what to do and are named as in BAZIS-CNC: S_<thickness> —
 //! the blank, FK_<thickness> — the contour, Z_<diameter>_<depth> — face holes, HO<height> — holes in the ends,
-//! NZ_<depth> — grooves, NAME — the program's name.
+//! NZ_<depth> — grooves and pockets, NAME — the program's name.
 
 use std::fmt::{self, Write};
 
 use super::{Format, Grooves, Op, Program, digits};
 use crate::contour::{self, Seg};
 
-pub(super) static FORMAT: Format = Format { ext: "dxf", label: "DXF", write, grooves: Grooves::Full, outline: true, windows: true };
+pub(super) static FORMAT: Format = Format { ext: "dxf", label: "DXF", write, grooves: Grooves::Full, outline: true, pockets: true, windows: true };
 
 fn n(v: f64) -> String {
     digits(v, 4)
@@ -88,6 +88,10 @@ fn write(s: &mut String, p: &Program, name: &str) -> fmt::Result {
                 let o = [-(b[1] - a[1]) / len * width / 2.0, (b[0] - a[0]) / len * width / 2.0];
                 let corner = |p: &[f64; 2], k: f64| ([p[0] + o[0] * k, p[1] + o[1] * k], 0.0);
                 d.closed(&layer, &[corner(a, -1.0), corner(b, -1.0), corner(b, 1.0), corner(a, 1.0)])?;
+            }
+            Op::Pocket { contour, depth } => {
+                let layer = d.layer(&format!("NZ_{}", n(*depth)), 5);
+                d.closed(&layer, &contour[1..].iter().map(|q| (*q, 0.0)).collect::<Vec<_>>())?;
             }
             // The contour is already drawn.
             Op::Outline { .. } => {}

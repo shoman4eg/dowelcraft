@@ -4,7 +4,7 @@ use std::fmt::{self, Write};
 
 use super::{CUP, EPS, End, Format, Grooves, Op, Program, n};
 
-pub(super) static FORMAT: Format = Format { ext: "bpp", label: "Biesse — BiesseWorks (BPP)", write, grooves: Grooves::LineAlong, outline: true, windows: false };
+pub(super) static FORMAT: Format = Format { ext: "bpp", label: "Biesse — BiesseWorks (BPP)", write, grooves: Grooves::LineAlong, outline: true, pockets: false, windows: false };
 
 /// Drill of a face hole by its use: 0 — ordinary, 10 — through, 11 — cups from ⌀15.
 fn bpp_tool(dia: f64, through: bool) -> u32 {
@@ -38,7 +38,7 @@ fn write(s: &mut String, p: &Program, _name: &str) -> fmt::Result {
                 let tool = if from > EPS || to < l - EPS { 7 } else { 5 };
                 writeln!(s, "CUT_X, \"TDCODE{tool}\", \"\" : 0, \"1\", {}, {}, 0, {}, {}, 0, 0, \"\", YES, 0, NO, NO, 0, 0, 0, 0, 0, 1, \"\"", n(from), n(b - a[1]), n(*depth), n(to - from))
             }
-            Op::Groove { .. } => Ok(()),
+            Op::Groove { .. } | Op::Pocket { .. } => Ok(()),
             Op::Outline { path: pts, .. } => {
                 writeln!(s, "ROUT, \"TDCODE1\", \"\" : \"P1\", 0, \"1\", 0, 0, \"\", YES, 10, rpNO, 0, 0, 5, 5, 50, 0, 45, YES, 0, 0, 0, 0, 0, azrNO, 1, NO, NO, 0, 0, NO, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1")?;
                 for (k, [x, y]) in pts.iter().enumerate() {

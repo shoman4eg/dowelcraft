@@ -4,7 +4,7 @@ use std::fmt::{self, Write};
 
 use super::{End, Format, Grooves, Op, Program, bpp::biesse_side, n};
 
-pub(super) static FORMAT: Format = Format { ext: "cix", label: "Biesse — CIX", write, grooves: Grooves::No, outline: false, windows: false };
+pub(super) static FORMAT: Format = Format { ext: "cix", label: "Biesse — CIX", write, grooves: Grooves::No, outline: false, pockets: false, windows: false };
 
 fn write(s: &mut String, p: &Program, _name: &str) -> fmt::Result {
     let [l, b, h] = p.size;

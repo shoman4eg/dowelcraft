@@ -287,6 +287,9 @@ pub struct FreePanel {
     /// Grooves (from the Bazis model).
     #[serde(default)]
     pub grooves: Vec<crate::panel::Groove>,
+    /// Other milling of the Bazis model: pockets, shaped profiles, curved paths.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub millings: Vec<crate::panel::Milling>,
     /// Purpose — for coloring on views.
     #[serde(default)]
     pub kind: Kind,
@@ -425,9 +428,12 @@ pub struct Project {
     /// Guide lines: parts snap to them when dragged or resized.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guides: Vec<Guide>,
-    /// Cutout objects of the imported Bazis model that were not read: exports remind of them.
+    /// Cutout objects of the imported Bazis model not applied to its panels: exports remind of them.
     #[serde(default, skip_serializing_if = "none_unread")]
     pub unread_cutouts: usize,
+    /// Its milling that was not understood: "part: cut".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread_milling: Vec<String>,
 }
 
 fn none_unread(n: &usize) -> bool {
@@ -491,6 +497,7 @@ impl Project {
             fastener_defs: Vec::new(),
             guides: Vec::new(),
             unread_cutouts: 0,
+            unread_milling: Vec::new(),
         }
     }
 
@@ -709,6 +716,7 @@ pub fn import(name: &str, panels: &[Panel], blocks: &[BlockInfo], panel_block: &
             edges: src.edges.clone(),
             holes: src.holes.clone(),
             grooves: src.grooves.clone(),
+            millings: src.millings.clone(),
             kind: guess_kind(src),
             frame,
         }));
@@ -849,7 +857,7 @@ fn poly(name: &str, mat: &Material, pts: &[[f64; 2]], texture: Texture, edged: &
         edges,
         frame: None,
         holes: Vec::new(),
-        grooves: Vec::new(),
+        grooves: Vec::new(), millings: Vec::new(),
     }
 }
 
@@ -1090,6 +1098,7 @@ fn objects(p: &Project, owner: u32, list: &[Object], parent: &Frame, out: &mut V
                     frame: Some(parent.then(&fp.frame)),
                     holes: fp.holes.clone(),
                     grooves: fp.grooves.clone(),
+                    millings: fp.millings.clone(),
                 };
                 out.push(Part { id: fp.id, ..Part::new(owner, fp.kind, panel)? });
             }

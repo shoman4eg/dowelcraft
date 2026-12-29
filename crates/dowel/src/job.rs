@@ -20,8 +20,10 @@ pub struct Job {
     pub hardware: Vec<(String, usize)>,
     /// Fastener holes of the Bazis model that landed in no panel.
     pub holes_lost: usize,
-    /// Cutout objects of the Bazis model that are not applied to the panels.
+    /// "Multi-purpose cutouts" of the Bazis model not applied to its panels.
     pub cutters: usize,
+    /// Milling of the Bazis model that was not understood: "part: cut".
+    pub unread: Vec<String>,
     /// Our own project, if a `.dcraft` is open: sheet sizes and coefficients come from it.
     pub project: Option<Project>,
     /// Bazis model blocks and each panel's block (in `panels` order) — for import into our project.
@@ -48,6 +50,7 @@ impl Job {
                 hardware: panel::hardware(&file),
                 holes_lost: ex.holes_lost,
                 cutters: panel::cutters(&file),
+                unread: ex.unread,
                 project: None,
                 blocks: ex.blocks,
                 panel_block: ex.panel_block,
@@ -58,17 +61,24 @@ impl Job {
     pub fn from_project(p: Project) -> Job {
         let panels = design::build(&p).map(|parts| parts.into_iter().map(|x| x.panel).collect()).unwrap_or_default();
         let hardware = design::hardware(&p).unwrap_or_default();
-        Job { name: p.name.clone(), panels, skipped: Vec::new(), hardware, holes_lost: 0, cutters: p.unread_cutouts, project: Some(p), blocks: Vec::new(), panel_block: Vec::new() }
+        Job { name: p.name.clone(), panels, skipped: Vec::new(), hardware, holes_lost: 0, cutters: p.unread_cutouts, unread: p.unread_milling.clone(), project: Some(p), blocks: Vec::new(), panel_block: Vec::new() }
     }
 
     /// What of a Bazis model is missing in the parts and would spoil them unnoticed.
     pub fn warning(&self) -> Option<String> {
-        (self.cutters > 0).then(|| crate::i18n::t(format!("Bazis “multi-purpose cutouts” are not read, the parts come without them: {}. Add these cutouts and grooves by hand", self.cutters)))
+        let mut out = Vec::new();
+        if self.cutters > 0 {
+            out.push(crate::i18n::t(format!("“multi-purpose cutouts” not applied to the panels of the Bazis model: {}. The parts are whole; if they must be cut, press “Apply cutouts to panels” in Bazis and save the model", self.cutters)));
+        }
+        if !self.unread.is_empty() {
+            out.push(crate::i18n::t(format!("milling of the Bazis model not understood, check these parts: {}", self.unread.join("; "))));
+        }
+        (!out.is_empty()).then(|| out.join("\n"))
     }
 
     /// Bazis model as our project: panels with exact placement, Bazis blocks as blocks.
     pub fn import(&self) -> Project {
-        Project { unread_cutouts: self.cutters, ..design::import(&self.name, &self.panels, &self.blocks, &self.panel_block) }
+        Project { unread_cutouts: self.cutters, unread_milling: self.unread.clone(), ..design::import(&self.name, &self.panels, &self.blocks, &self.panel_block) }
     }
 
     fn material(&self, full: &str) -> Option<&design::Material> {

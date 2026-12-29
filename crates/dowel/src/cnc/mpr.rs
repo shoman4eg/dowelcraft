@@ -4,10 +4,15 @@ use std::fmt::{self, Write};
 
 use super::{End, Format, Grooves, Op, Program, n};
 
-pub(super) static FORMAT: Format = Format { ext: "mpr", label: "Homag, Weeke — woodWOP (MPR)", write, grooves: Grooves::Line, outline: true, windows: false };
+pub(super) static FORMAT: Format = Format { ext: "mpr", label: "Homag, Weeke — woodWOP (MPR)", write, grooves: Grooves::Line, outline: true, pockets: true, windows: false };
 
-/// Holes from this diameter are milled as round pockets.
+/// Holes from this diameter are milled as round pockets, except hinge cups: every shop has a drill for them.
 const POCKET: f64 = 20.0;
+const HINGE_CUP: f64 = 35.0;
+
+fn milled(dia: f64) -> bool {
+    dia >= POCKET && (dia - HINGE_CUP).abs() > 0.01
+}
 
 fn write(s: &mut String, p: &Program, _name: &str) -> fmt::Result {
     let [l, b, h] = p.size;
@@ -32,10 +37,10 @@ fn write(s: &mut String, p: &Program, _name: &str) -> fmt::Result {
     write!(s, "<100 \\WerkStck\\\nLA=\"{}\"\nBR=\"{}\"\nDI=\"{}\"\nFNX=\"0\"\nFNY=\"0\"\nAX=\"0\"\nAY=\"0\"\n", n(l), n(b), n(h))?;
     // One drill after another; pockets go after the face holes.
     let key = |o: &Op| match *o {
-        Op::Face { dia, depth, .. } => (u8::from(dia >= POCKET), dia, depth),
+        Op::Face { dia, depth, .. } => (u8::from(milled(dia)), dia, depth),
         Op::Outline { .. } => (2, 0.0, 0.0),
         Op::Edge { end, dia, depth, .. } => (3 + end as u8, dia, depth),
-        Op::Groove { .. } => (7, 0.0, 0.0),
+        Op::Groove { .. } | Op::Pocket { .. } => (7, 0.0, 0.0),
     };
     let mut ops: Vec<&Op> = p.ops.iter().collect();
     ops.sort_by(|a, b| {
@@ -45,7 +50,7 @@ fn write(s: &mut String, p: &Program, _name: &str) -> fmt::Result {
     for op in ops {
         s.push_str(" \n");
         match op {
-            Op::Face { x, y, dia, depth, .. } if *dia >= POCKET => {
+            Op::Face { x, y, dia, depth, .. } if milled(*dia) => {
                 write!(s, "<112 \\Tasche\\\nXA=\"{0}\"\nYA=\"{1}\"\nLA=\"{2}\"\nBR=\"{2}\"\nRD=\"{3}\"\nWI=\"0\"\nTI=\"{4}\"\nT_=\"\"\nF_=\"0\"\nDS=\"0\"\n", n(*x), n(*y), n(*dia), n(dia / 2.0), n(*depth))?;
             }
             Op::Face { x, y, dia, depth, through } => {
@@ -61,6 +66,11 @@ fn write(s: &mut String, p: &Program, _name: &str) -> fmt::Result {
                     End::Back => "YM",
                 };
                 write!(s, "<103 \\BohrHoriz\\\nXA=\"{}\"\nYA=\"{}\"\nZA=\"{}\"\nDU=\"{}\"\nTI=\"{}\"\nBM=\"{mode}\"\nAN=\"1\"\nAB=\"0\"\n", n(x), n(y), n(*z), n(*dia), n(*depth))?;
+            }
+            // As in a program from a real Weeke machine; the tool and the feeds are woodWOP's own.
+            Op::Pocket { .. } => {
+                let (contour, _, depth) = declare(s, op)?;
+                write!(s, "<181 \\FreiFormTasche\\\nEA=\"{contour}:0\"\nAD=\"0\"\nTI=\"{}\"\nT_=\"\"\nF_=\"0\"\nDS=\"0\"\n", n(depth))?;
             }
             // The cutter runs on the right of an outline and along the middle of a groove; ZA is what is left under it.
             Op::Groove { .. } | Op::Outline { .. } => {

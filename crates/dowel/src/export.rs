@@ -112,7 +112,18 @@ fn panel_node(p: &Part, id: i32) -> Node {
     c.push(obj("Butts", butts));
     // Grooves as Bazis keeps them (`Cuts/Cut`): a straight trajectory and a rectangular profile, across × through the
     // thickness from the back face — the way `panel::parse` reads them back.
-    if !pl.grooves.is_empty() {
+    if !pl.grooves.is_empty() || !pl.millings.is_empty() {
+        let millings = pl.millings.iter().map(|m| {
+            let mut cut = vec![s("Name", &m.name), s("Sign", ""), leaf("Elem", Value::I32(-1)), f("Thickness", m.depth), leaf("Contour", Value::Blob(contour_blob(&m.profile)))];
+            if m.path.is_empty() {
+                cut.insert(0, leaf("Type", Value::U8(2)));
+                cut.push(leaf("Front", if m.depth < 0.0 { Value::True } else { Value::False }));
+            } else {
+                cut.push(leaf("Trajectory", Value::Blob(contour_blob(&m.path))));
+                cut.push(leaf("Front", Value::True));
+            }
+            obj("Cut", cut)
+        });
         let cuts = pl
             .grooves
             .iter()
@@ -130,6 +141,7 @@ fn panel_node(p: &Part, id: i32) -> Node {
                     leaf("Front", Value::True),
                 ])
             })
+            .chain(millings)
             .collect();
         c.push(obj("Cuts", cuts));
     }
@@ -331,6 +343,33 @@ mod tests {
         let fr = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]);
         let q = quaternion(&fr);
         assert!((q[0] + 0.5f64.sqrt()).abs() < 1e-12 && q[1] == 0.0 && q[2] == 0.0 && (q[3] - 0.5f64.sqrt()).abs() < 1e-12, "{q:?}");
+    }
+
+    /// Pockets and shaped milling come back from `.b3d` as they were; mirrored twice a panel is the same.
+    #[test]
+    fn milling_survives_export_and_mirroring() {
+        use crate::panel::Milling;
+        let line = |a, b| Seg::Line { a, b };
+        let mut s = Session::new(Project::new("Milling"));
+        s.execute("material.add", &json!({"name": "Board", "thickness": 16})).unwrap();
+        let id = s.execute("panel.add", &json!({"material": "Board", "plane": "front", "size": [500, 300]})).unwrap()["id"].clone();
+        let list = vec![
+            Milling { name: "K-TOP".into(), path: Vec::new(), profile: vec![line([400.0, 100.0], [460.0, 100.0]), line([460.0, 100.0], [430.0, 140.0]), line([430.0, 140.0], [400.0, 100.0])], depth: -7.0 },
+            Milling { name: "R3".into(), path: vec![line([0.0, 0.0], [500.0, 0.0])], profile: vec![line([0.0, 13.0], [0.0, 16.0]), line([0.0, 16.0], [3.0, 16.0]), Seg::Arc { a: [3.0, 16.0], b: [0.0, 13.0], c: [3.0, 13.0], ccw: true }], depth: 0.0 },
+        ];
+        let millings = |s: &Session| design::build(&s.project).unwrap()[0].panel.millings.clone();
+        let Some(crate::design::Object::Panel(p)) = s.project.objects.first_mut() else { panic!("a panel") };
+        p.millings = list.clone();
+        let back = crate::panel::panels(&b3d::parse(&b3d(&s.project).unwrap()).unwrap());
+        assert_eq!((&back.panels[0].millings, back.unread.len()), (&list, 0));
+        let mirror = |s: &mut Session| s.execute("object.mirror", &json!({"ids": [id], "axis": "x", "at": 250})).unwrap();
+        mirror(&mut s);
+        let once = millings(&s);
+        assert_eq!(crate::contour::bounds(&once[0].profile), Some(([40.0, 100.0], [100.0, 140.0])));
+        // The path runs back now, so what was on its left is on its right.
+        assert_eq!((once[1].path[0], crate::contour::bounds(&once[1].profile)), (line([500.0, 0.0], [0.0, 0.0]), Some(([-3.0, 13.0], [0.0, 16.0]))));
+        mirror(&mut s);
+        assert_eq!(millings(&s), list);
     }
 
     #[test]

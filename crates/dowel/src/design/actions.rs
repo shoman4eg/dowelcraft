@@ -102,6 +102,15 @@ fn tree_frame(pr: &mut Project, id: u32) -> Result<&mut Frame, String> {
     }
 }
 
+/// A contour segment with its points mirrored by `f`.
+fn flip(s: &Seg, f: impl Fn([f64; 2]) -> [f64; 2]) -> Seg {
+    match *s {
+        Seg::Line { a, b } => Seg::Line { a: f(a), b: f(b) },
+        Seg::Arc { a, b, c, ccw } => Seg::Arc { a: f(a), b: f(b), c: f(c), ccw: !ccw },
+        Seg::Circle { c, r } => Seg::Circle { c: f(c), r },
+    }
+}
+
 /// Mirrors a panel in the plane `axis = at` (parent coordinates). Mirroring flips the handedness,
 /// so the panel contour is mirrored along its own X axis: x → width − x, and the panel X axis is reversed.
 fn mirror_panel(p: &mut FreePanel, axis: usize, at: f64) -> Result<(), String> {
@@ -113,11 +122,7 @@ fn mirror_panel(p: &mut FreePanel, axis: usize, at: f64) -> Result<(), String> {
     origin[axis] = 2.0 * at - origin[axis];
     p.frame = Frame { origin: clean3(std::array::from_fn(|k| origin[k] + mx[k] * w)), x: clean3(mx.map(|v| -v)), y: clean3(my), z: clean3(mz) };
     let fx = |q: [f64; 2]| [clean(w - q[0]), q[1]];
-    p.segs = p.segs.iter().map(|s| match *s {
-        Seg::Line { a, b } => Seg::Line { a: fx(a), b: fx(b) },
-        Seg::Arc { a, b, c, ccw } => Seg::Arc { a: fx(a), b: fx(b), c: fx(c), ccw: !ccw },
-        Seg::Circle { c, r } => Seg::Circle { c: fx(c), r },
-    }).collect();
+    p.segs = p.segs.iter().map(|s| flip(s, fx)).collect();
     for h in &mut p.holes {
         h.pos[0] = clean(w - h.pos[0]);
         h.dir[0] = -h.dir[0];
@@ -126,6 +131,16 @@ fn mirror_panel(p: &mut FreePanel, axis: usize, at: f64) -> Result<(), String> {
     for g in &mut p.grooves {
         let [a, b] = g.path;
         g.path = [[clean(w - b[0]), b[1]], [clean(w - a[0]), a[1]]];
+    }
+    for m in &mut p.millings {
+        let around = matches!(m.path[..], [Seg::Circle { .. }]);
+        // The path keeps its order, so the cross-section changes sides; around a circle inside stays inside.
+        if m.path.is_empty() {
+            m.profile = m.profile.iter().map(|s| flip(s, fx)).collect();
+        } else if !around {
+            m.profile = m.profile.iter().map(|s| flip(s, |q| [-q[0], q[1]])).collect();
+        }
+        m.path = m.path.iter().map(|s| flip(s, fx)).collect();
     }
     Ok(())
 }

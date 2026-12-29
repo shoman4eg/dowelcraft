@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use crate::contour::{self, Seg};
 use crate::i18n::t;
 use crate::job::Job;
-use crate::panel::{Edge, Groove, Hole, Panel, RectSide, material_name};
+use crate::panel::{Edge, Groove, Hole, Milling, Panel, RectSide, material_name};
 
 mod bpp;
 mod cix;
@@ -43,6 +43,8 @@ pub struct Format {
     grooves: Grooves,
     /// Mills the outline of a shaped part.
     outline: bool,
+    /// Mills pockets of any shape.
+    pockets: bool,
     /// Files in the Windows Cyrillic encoding instead of UTF-8.
     windows: bool,
 }
@@ -107,6 +109,8 @@ pub enum Op {
     /// The outline of a shaped part or (`inside`) of its cutout, cut through; from the middle of the longest side back to it.
     /// The outline runs counterclockwise, a cutout clockwise: the cutter is always on the right.
     Outline { path: Vec<[f64; 2]>, inside: bool },
+    /// A blind pocket: its closed contour, all inside is taken out.
+    Pocket { contour: Vec<[f64; 2]>, depth: f64 },
 }
 
 impl Op {
@@ -115,6 +119,7 @@ impl Op {
         match self {
             Op::Groove { a, b, depth, .. } => Some((vec![*a, *b], *depth)),
             Op::Outline { path, .. } => Some((path.clone(), thickness)),
+            Op::Pocket { contour, depth } => Some((contour.clone(), *depth)),
             _ => None,
         }
     }
@@ -236,16 +241,19 @@ impl Lay<'_> {
 
     /// The contour as laid; laying a face down mirrors it, so arcs change direction.
     fn segs(&self) -> Result<Vec<Seg>, String> {
-        let mirrored = self.swap ^ self.flip[0] ^ self.flip[1];
         let segs = self.p.contour_without(|e| missing(e, self.banded))?;
-        Ok(segs
-            .into_iter()
+        Ok(self.lay(segs))
+    }
+
+    fn lay(&self, segs: Vec<Seg>) -> Vec<Seg> {
+        let mirrored = self.swap ^ self.flip[0] ^ self.flip[1];
+        segs.into_iter()
             .map(|s| match s {
                 Seg::Line { a, b } => Seg::Line { a: self.point(a), b: self.point(b) },
                 Seg::Arc { a, b, c, ccw } => Seg::Arc { a: self.point(a), b: self.point(b), c: self.point(c), ccw: ccw != mirrored },
                 Seg::Circle { c, r } => Seg::Circle { c: self.point(c), r: round(r) },
             })
-            .collect())
+            .collect()
     }
 }
 
@@ -386,6 +394,13 @@ fn part(p: &Panel, banded: bool) -> (Vec<Program>, Vec<String>) {
     if SIDES.into_iter().any(uneven) {
         notes.insert(t("a side has different edge banding along it: the whole side is counted by the thickest one"));
     }
+    // A blind pocket is milled, deep to the front if its depth is negative; the rest is not.
+    let blind = |m: &Milling| m.path.is_empty() && m.depth.abs() < p.thickness - EPS && contour::loops(&m.profile).is_ok_and(|l| l.len() == 1);
+    let pockets: Vec<&Milling> = p.millings.iter().filter(|m| blind(m)).collect();
+    if pockets.len() < p.millings.len() {
+        let names: BTreeSet<String> = p.millings.iter().filter(|m| !blind(m)).map(|m| m.label()).collect();
+        notes.insert(t(format!("milling that is not in the programs: {}", names.into_iter().collect::<Vec<_>>().join("; "))));
+    }
     // A groove and the face it is open to: front or back.
     let mut grooves: Vec<(&Groove, [f64; 2], bool)> = Vec::new();
     for g in &p.grooves {
@@ -397,7 +412,7 @@ fn part(p: &Panel, banded: bool) -> (Vec<Program>, Vec<String>) {
             grooves.push((g, z, front));
         }
     }
-    let work = |front: bool| holes.iter().any(|h| vertical(h.dir) && !through(h) && (h.dir[2] < 0.0) == front) || grooves.iter().any(|g| g.2 == front);
+    let work = |front: bool| holes.iter().any(|h| vertical(h.dir) && !through(h) && (h.dir[2] < 0.0) == front) || grooves.iter().any(|g| g.2 == front) || pockets.iter().any(|m| (m.depth < 0.0) == front);
     let main = work(true) || !work(false);
     let mut programs = Vec::new();
     for up in [true, false].into_iter().filter(|&up| up == main || work(up)) {
@@ -473,6 +488,13 @@ fn part(p: &Panel, banded: bool) -> (Vec<Program>, Vec<String>) {
             }
             milled.push(Op::Groove { a, b, width: round((g.across[1] - g.across[0]).abs()), depth: round(z[1] - z[0]) });
         }
+        for m in pockets.iter().filter(|m| (m.depth < 0.0) == up) {
+            let segs = lay.lay(m.profile.clone());
+            let order = contour::loops(&segs).unwrap_or_default().into_iter().flatten();
+            let mut contour: Vec<[f64; 2]> = order.flat_map(|(i, back)| contour::tessellate(&if back { contour::reversed(&segs[i]) } else { segs[i] }, EPS)).collect();
+            contour.extend(contour.first().copied());
+            milled.push(Op::Pocket { contour, depth: round(m.depth.abs()) });
+        }
         let segs = lay.segs().unwrap_or_else(|e| {
             notes.insert(t(e));
             Vec::new()
@@ -530,6 +552,10 @@ fn format_notes(f: &Format, p: &PartPrograms) -> Vec<String> {
     }
     if !f.outline && ops().any(|o| matches!(o, Op::Outline { .. })) {
         out.push(t(format!("{name}: the contour is not milled")));
+    }
+    let deep: BTreeSet<String> = ops().filter_map(|o| if let Op::Pocket { depth, .. } = o { Some(n(*depth)) } else { None }).collect();
+    if !f.pockets && !deep.is_empty() {
+        out.push(t(format!("{name}: pockets are not written, depth {} mm", deep.into_iter().collect::<Vec<_>>().join(", "))));
     }
     out
 }
@@ -838,6 +864,27 @@ mod tests {
         (mpr::FORMAT.write)(&mut text, &programs(&j, false)[0].programs[0], "1").unwrap();
         let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s}"));
         assert!(at("]1\n") < at("]2\n") && at("]2\n") < at("EA=\"1:0\"\nMDA=\"SEN\"") && at("EA=\"1:0\"") < at("EA=\"2:0\"\nMDA=\"TAN\""));
+    }
+
+    /// A pocket goes to the program of its face, formats that cannot make it tell; shaped milling is only told.
+    #[test]
+    fn pockets_and_shaped_milling() {
+        let line = |a, b| Seg::Line { a, b };
+        let pocket = |depth: f64| Milling { name: "K-TOP".into(), path: Vec::new(), profile: vec![line([400.0, 100.0], [460.0, 100.0]), line([460.0, 100.0], [460.0, 120.0]), line([460.0, 120.0], [400.0, 120.0]), line([400.0, 120.0], [400.0, 100.0])], depth };
+        let rounding = Milling { name: "R3".into(), path: vec![line([0.0, 0.0], [500.0, 0.0])], profile: vec![line([0.0, 15.0], [0.0, 18.0]), line([0.0, 18.0], [3.0, 18.0]), line([3.0, 18.0], [0.0, 15.0])], depth: 0.0 };
+        let j = job(|p| p.millings = vec![pocket(7.0), rounding.clone()]);
+        let p = &programs(&j, false)[0];
+        assert_eq!((p.programs.len(), p.programs[0].face), (1, 2));
+        let [Op::Pocket { contour, depth }] = &p.programs[0].ops[..] else { panic!("{:?}", p.programs[0].ops) };
+        assert_eq!((contour[0], contour.len(), contour.first(), *depth), ([100.0, 100.0], 5, contour.last(), 7.0));
+        assert!(p.notes.len() == 1 && p.notes[0].contains("R3") && !p.notes[0].contains("K-TOP"));
+        for f in FORMATS {
+            let mut text = String::new();
+            (f.write)(&mut text, &p.programs[0], "1").unwrap();
+            assert_eq!(text.contains("<181 \\FreiFormTasche\\\nEA=\"1:0\"\nAD=\"0\"\nTI=\"7\"") && text.contains("]1\n$E0"), f.ext == "mpr");
+            assert_eq!(format_notes(f, p).is_empty(), f.pockets, "{}", f.ext);
+        }
+        assert_eq!(programs(&job(|p| p.millings = vec![pocket(-7.0)]), false)[0].programs[0].face, 1);
     }
 
     /// Copies under one number are one program whatever their names are.

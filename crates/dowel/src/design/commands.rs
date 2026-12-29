@@ -472,6 +472,7 @@ fn explode(pr: &mut Project, id: u32) -> Result<Value, String> {
             edges: part.panel.edges,
             holes: part.panel.holes,
             grooves: part.panel.grooves,
+            millings: part.panel.millings,
             kind: part.kind,
             frame: part.panel.frame.ok_or("a part without a position")?,
         }));
@@ -898,7 +899,7 @@ fn panel_add(pr: &mut Project, p: &Value) -> Result<Value, String> {
         texture,
         edges: Vec::new(),
         holes: Vec::new(),
-        grooves: Vec::new(),
+        grooves: Vec::new(), millings: Vec::new(),
         kind: a.kind,
         frame,
     };
