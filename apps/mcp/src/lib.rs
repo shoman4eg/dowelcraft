@@ -92,10 +92,11 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {
              "sheet": {"type": "array", "items": {"type": "number"}, "description": "default sheet [length, width]"},
              "kerf": {"type": "number"}, "trim": {"type": "number"}}}},
-        {"name": "export", "description": "Save a document: cards_html (cutting maps and “Panels for production”), raskroy_xml (a BAZIS-Raskroy project), spec_csv, smeta_csv, b3d (a Bazis-Mebelshchik model from your project), drawings_html (assembly and part drawings with holes), obj (a 3D model for visualisation, with a .mtl next to it).",
+        {"name": "export", "description": "Save a document: cards_html (cutting maps and “Panels for production”), raskroy_xml (a BAZIS-Raskroy project), spec_csv, smeta_csv, b3d (a Bazis-Mebelshchik model from your project), drawings_html (assembly and part drawings with holes), obj (a 3D model for visualisation, with a .mtl next to it), cnc (programs for CNC machines; path is a new or empty folder, formats — which machines, all by default).",
          "inputSchema": {"type": "object", "properties": {
-             "kind": {"type": "string", "enum": ["cards_html", "raskroy_xml", "spec_csv", "smeta_csv", "b3d", "drawings_html", "obj"]},
-             "path": {"type": "string"}}, "required": ["kind", "path"]}},
+             "kind": {"type": "string", "enum": ["cards_html", "raskroy_xml", "spec_csv", "smeta_csv", "b3d", "drawings_html", "obj", "cnc"]},
+             "path": {"type": "string"},
+             "formats": {"type": "array", "items": {"type": "string", "enum": ["mpr", "bpp", "cix", "fmc", "hop", "tcn", "dxf"]}}}, "required": ["kind", "path"]}},
         {"name": "render_iso", "description": "A 3D picture (PNG, axonometric from front-right-top) of the project or a Bazis model.",
          "inputSchema": {"type": "object", "properties": {
              "width": {"type": "integer", "description": "picture width, pixels (900 by default)"},
@@ -310,6 +311,19 @@ impl Server {
                     "smeta_csv" => dowel::report::materials_csv(&job.estimate(1.2)).into_bytes(),
                     "drawings_html" => dowel::report::document_html(&job.name, &dowel::drawing::drawings(&job::parts(job)?, &job.name), "").into_bytes(),
                     "b3d" => dowel::export::b3d(job.project.as_ref().ok_or_else(|| t("b3d is written from your own project: open or import one"))?)?,
+                    // A folder: a program per part side for each machine format.
+                    "cnc" => {
+                        let formats = match a.get("formats").and_then(Value::as_array) {
+                            Some(list) => list.iter().map(|f| f.as_str().and_then(dowel::cnc::Format::parse).ok_or_else(|| t(format!("unknown CNC format “{f}”")))).collect::<Result<Vec<_>, _>>()?,
+                            None => dowel::cnc::Format::ALL.to_vec(),
+                        };
+                        let saved = dowel::cnc::save(job, &formats, &path)?;
+                        let mut out = t(format!("parts {}, programs {} → {}", saved.parts, saved.programs, path.display()));
+                        if !saved.notes.is_empty() {
+                            out += &format!("\n{}\n{}", t("not in the programs:"), saved.notes.join("\n"));
+                        }
+                        return Ok(text(out));
+                    }
                     "obj" => {
                         dowel::obj::save(&path, &job::parts(job)?, job.project.as_ref(), &job.name)?;
                         return Ok(text(t(format!("Saved: {}", path.display()))));

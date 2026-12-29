@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use dowel::b3d::{self, Node};
+use dowel::cnc;
 use dowel::design::{self, Project, Session};
 use dowel::job::{self, Job};
 use dowel::nest::Params;
@@ -24,6 +25,8 @@ A model is a Bazis .b3d file or your own .dcraft project:
                                                      board (m²) and edge banding (m) usage, like the Bazis estimate
   dowel-craft raskroy <model> [-o project.xml] [--sheet 2800x2070]
                                                      a BAZIS-Raskroy project (XML)
+  dowel-craft cnc     <model> [-o folder] [--format mpr,bpp,cix,fmc,hop,tcn,dxf]
+                                                     programs for CNC machines, a file per part side (all formats by default)
   dowel-craft dump    <file.b3d> [depth]              the Bazis model tree
 
 Your own project:
@@ -46,7 +49,7 @@ fn usage() -> String {
 
 /// Commands handled here (the first argument of `dowel-craft`); anything else opens the window.
 pub fn is_command(name: &str) -> bool {
-    matches!(name, "spec" | "cut" | "smeta" | "raskroy" | "dump" | "import" | "b3d" | "obj" | "script" | "check" | "drawings" | "design" | "help" | "--help" | "-h")
+    matches!(name, "spec" | "cut" | "smeta" | "raskroy" | "cnc" | "dump" | "import" | "b3d" | "obj" | "script" | "check" | "drawings" | "design" | "help" | "--help" | "-h")
 }
 
 /// Run a command: `args` without the program name.
@@ -189,6 +192,21 @@ fn run(args: &[String]) -> Result<(), String> {
             dowel::write(&out, xml).map_err(|e| format!("{}: {e}", out.display()))?;
             let holes: usize = job.panels.iter().map(|p| p.holes.len()).sum();
             println!("{}", t(format!("parts {}, drilling holes {holes} → {}", job.panels.len(), out.display())));
+            if job.holes_lost > 0 {
+                eprintln!("  {}", t(format!("fastener holes without a board (not exported): {}", job.holes_lost)));
+            }
+        }
+        "cnc" => {
+            let formats = match opt(args, "--format") {
+                Some(list) => list.split(',').map(|f| cnc::Format::parse(f).ok_or_else(|| format!("unknown CNC format “{f}”"))).collect::<Result<Vec<_>, _>>()?,
+                None => cnc::Format::ALL.to_vec(),
+            };
+            let out = opt(args, "-o").map(PathBuf::from).unwrap_or_else(|| Path::new(path).with_extension("cnc"));
+            let saved = cnc::save(&job, &formats, &out)?;
+            println!("{}", t(format!("parts {}, programs {} → {}", saved.parts, saved.programs, out.display())));
+            if !saved.notes.is_empty() {
+                eprintln!("{}\n  {}", t("not in the programs:"), saved.notes.join("\n  "));
+            }
             if job.holes_lost > 0 {
                 eprintln!("  {}", t(format!("fastener holes without a board (not exported): {}", job.holes_lost)));
             }

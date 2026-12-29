@@ -145,7 +145,7 @@ impl Panel {
     }
 
     /// Parts-list length runs along contour Y: grain is vertical, or without grain Y is longer.
-    fn along_y(&self) -> bool {
+    pub(crate) fn along_y(&self) -> bool {
         match self.texture {
             Texture::Vertical => true,
             Texture::Horizontal => false,

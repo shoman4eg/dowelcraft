@@ -1110,3 +1110,33 @@ a hole is deeper than its panel	отверстие глубже, чем толщ
 {} hinge mounting topologies satisfy the selected hosts; the model needs calibration	модель петли подходит несколькими способами ({}), выбрать сама программа не может
 For a hinge select the door and, with Ctrl, the side panel (top, bottom) it hangs on	Для петли выделите дверь и, с Ctrl, боковину (крышу, дно), на которой она висит
 For a handle select one front only	Для ручки выделите только один фасад
+Programs for CNC machines…	Программы для станков с ЧПУ…
+Programs for CNC machines	Программы для станков с ЧПУ
+A program per part, two when both faces are drilled (A and B). parts.csv lists the parts: how many, which edge banding, which face goes up.	Программа на каждую деталь, две — если сверлить нужно с обеих сторон (A и B). В parts.csv — список деталей: сколько штук, какая кромка, какой стороной вверх.
+Machines	Станки
+Choose a folder and save…	Выбрать папку и сохранить…
+Not in the programs — do it by hand or in the machine's software:	Не вошло в программы — сделайте вручную или в программе станка:
+Check the first part of every kind on the machine: the tools and their numbers are set there.	Проверьте на станке первую деталь каждого вида: инструмент и его номера задаются там.
+Parts: {}, programs: {} → {}	Деталей: {}, программ: {} → {}
+parts {}, programs {} → {}	деталей {}, программ {} → {}
+not in the programs:	не вошло в программы:
+{}: grooves are not written	{}: пазы не записаны
+{}: the contour is not milled	{}: фрезеровка контура не записана
+BPP: only grooves along the part's length are written	BPP: записаны только пазы вдоль детали
+the contour is not closed and is not milled	контур не замкнут, фрезеровки нет
+cutouts are not milled	внутренние вырезы не фрезеруются
+the contour has arcs and is not milled	в контуре есть дуги, он не фрезеруется
+holes at an angle or inside a cutout are not drilled	наклонные отверстия и отверстия в торцах вырезов не сверлятся
+a groove that is not open to one face is not milled	паз, не открытый на одну из сторон, не фрезеруется
+choose at least one CNC format	выберите хотя бы один станок
+no parts to export	нет деталей для выгрузки
+the folder “{}” is not empty: old programs must not mix with new ones	папка «{}» не пустая: старые программы не должны смешаться с новыми
+unknown CNC format “{}”	неизвестный формат ЧПУ «{}»
+Quantity	Количество
+Edge banding left	Кромка слева
+Edge banding right	Кромка справа
+Edge banding front	Кромка снизу
+Edge banding back	Кромка сверху
+Face down	Перевёрнута
+Programs	Файлы
+Not in the programs	Не вошло в программы

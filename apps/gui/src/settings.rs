@@ -25,6 +25,9 @@ pub struct Settings {
     /// Last confirmed placement options for handles and hinges (kept between projects and launches).
     #[serde(deserialize_with = "lenient")]
     pub place: PlaceSettings,
+    /// Machines the CNC programs are written for.
+    #[serde(deserialize_with = "lenient_list")]
+    pub cnc_formats: Vec<dowel::cnc::Format>,
     #[serde(deserialize_with = "lenient")]
     pub autosave: AutosaveSettings,
 }

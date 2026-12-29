@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 
 mod chrome;
+mod cnc;
 mod docs;
 mod autosave;
 mod editors;
@@ -435,9 +436,10 @@ fn num(v: f64) -> String {
 }
 
 /// Export kinds: (what, menu item).
-const EXPORTS: [(&str, &str); 9] = [
+const EXPORTS: [(&str, &str); 10] = [
     ("html", "Cutting maps and production list (HTML)…"),
     ("xml", "BAZIS-Cutting project (XML)…"),
+    ("cnc", "Programs for CNC machines…"),
     ("spec", "Specification (CSV)…"),
     ("smeta", "Material estimate (CSV)…"),
     ("obj", "3D model (OBJ) for visualisation…"),
@@ -520,6 +522,7 @@ struct App {
     recovery_dialog: Option<autosave::SnapshotDialog>,
     backups_dialog: Option<autosave::SnapshotDialog>,
     dependencies_dialog: Option<portability::DependencyDialog>,
+    cnc_dialog: Option<cnc::CncDialog>,
     /// The active project has unsaved changes.
     dirty: bool,
     /// Ask "Save changes?" before closing a tab.
@@ -635,6 +638,7 @@ impl Default for App {
             recovery_dialog,
             backups_dialog: None,
             dependencies_dialog: None,
+            cnc_dialog: None,
             session: Some(Session::new(Project::new(&crate::i18n::t("New project")))),
             job: Job::from_project(Project::new(&crate::i18n::t("New project"))),
             path: None,
@@ -886,6 +890,10 @@ impl App {
     }
 
     fn export(&mut self, what: &str) {
+        if what == "cnc" {
+            self.cnc_dialog = Some(Default::default());
+            return;
+        }
         let (ext, filter) = match what {
             "html" => ("html", "Cutting maps"),
             "xml" => ("xml", "BAZIS-Cutting project"),
@@ -1109,6 +1117,7 @@ impl eframe::App for App {
         self.recovery_window(&ctx);
         self.backups_window(&ctx);
         self.dependencies_window(&ctx);
+        self.cnc_window(&ctx);
         self.typing = ctx.text_edit_focused();
         self.take_screenshot(&ctx);
     }

@@ -115,6 +115,7 @@ The macOS archive also has `Dowel Craft.app`.
   - cutting maps and “Panels for production” (printable HTML, PDF);
   - a BAZIS-Raskroy project (XML, the same as Mebelshchik writes it);
   - an OBJ 3D model for visualisation (Blender, 3ds Max, SketchUp Pro): parts as named objects, hardware meshes, materials with textures in a .mtl, mm;
+  - programs for CNC machines: Homag/Weeke (MPR), Biesse (BPP, CIX), IMA (FMC), HolzHer (HOP), TpaCAD (TCN) and DXF — face and end drilling from both sides, grooves, straight-sided contours, with a list of what is not in them;
   - specification and cost estimate (CSV for Excel): boards in m², edge banding in m, hardware in pcs; with prices (per m² or per sheet, per metre, per piece) — sums, the total cost and the weight of the product (from the weight of 1 m² of each board);
   - assembly and part drawings (A4, HTML or PDF);
   - a model for Bazis-Mebelshchik (`.b3d`).
@@ -190,6 +191,7 @@ A model is a Bazis `.b3d` file or your own `.dcraft` project.
 | `dowel-craft cut <model> [-o maps.html] [--sheet 2800x2070] [--kerf 4] [--trim 10]` | cutting: maps and “Panels for production” |
 | `dowel-craft smeta <model> [-o smeta.csv] [--coef 1.2]` | board, edge banding and hardware usage, like the Bazis estimate, with prices, sums and weight |
 | `dowel-craft raskroy <model> [-o project.xml] [--sheet 2800x2070]` | a BAZIS-Raskroy project |
+| `dowel-craft cnc <model> [-o folder] [--format mpr,bpp,…]` | programs for CNC machines (all formats by default) and `parts.csv` |
 | `dowel-craft drawings <model> [-o drawings.html\|.pdf]` | assembly and part drawings |
 | `dowel-craft check <model>` | model check |
 | `dowel-craft dump <file.b3d> [depth]` | the Bazis model tree (for debugging) |
@@ -288,7 +290,7 @@ Some tests compare results with Bazis sample files kept in local `reference/` an
   - `b3d.rs` — reading and writing `.b3d`; `contour.rs` — contours; `panel.rs` — parts and edge banding;
   - `design/` — your project: cabinets, filling openings, commands, undo, analysis;
   - `fasteners.rs` — fasteners and drilling;
-  - `nest.rs` — sheet cutting; `report.rs` — maps and tables; `raskroy.rs` — Raskroy XML;
+  - `nest.rs` — sheet cutting; `report.rs` — maps and tables; `raskroy.rs` — Raskroy XML; `cnc/` — programs for CNC machines, a file per format;
   - `drawing.rs`, `pdf.rs` — drawings and PDF; `export.rs` — `.b3d` export;
   - `job.rs` — “open → cut → documents” for the CLI and the window;
   - `live.rs` — the MCP link to the open window;
