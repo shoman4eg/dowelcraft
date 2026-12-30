@@ -1,3 +1,6 @@
+//! Fastener scheme editor (Tools → Fasteners → "Scheme editor…"): catalogue, holes with a joint section preview,
+//! spacing along the joint, price and purchased parts. Saves with `fastener.def`, deletes with `fastener.def_remove`.
+
 use dowel::design::Project;
 use dowel::fasteners::{Def, HoleDef};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
@@ -6,14 +9,8 @@ use serde_json::json;
 use crate::App;
 use crate::i18n::t;
 
+/// Panel thickness the preview is drawn for, mm.
 const PREVIEW_THICKNESS: f64 = 16.0;
-
-#[derive(Clone)]
-enum Pending {
-    Select(String),
-    New,
-    Close,
-}
 
 #[derive(Clone)]
 enum Action {
@@ -26,68 +23,84 @@ enum Action {
 }
 
 pub(crate) struct FastenerEditor {
+    /// Catalogue name of the scheme being edited; `None` — a new one.
     original: Option<String>,
     draft: Def,
     saved: Def,
     selected_hole: usize,
     search: String,
     error: Option<String>,
-    pending: Option<Pending>,
+    /// What waits for "Discard unsaved changes?".
+    pending: Option<Action>,
     confirm_delete: bool,
-    maximized: bool,
-    normal_rect: Option<Rect>,
-    restore_rect: Option<Rect>,
+    /// A field had the focus last frame: egui drops it on Escape before the window is drawn.
+    typing: bool,
 }
 
 impl FastenerEditor {
-    pub(crate) fn new_blank() -> Self {
-        let draft = blank_def();
-        Self { original: None, saved: draft.clone(), draft, selected_hole: 0, search: String::new(), error: None, pending: None, confirm_delete: false, maximized: false, normal_rect: None, restore_rect: None }
+    /// Editor for a catalogue scheme, or for a new one.
+    pub(crate) fn new(def: Option<Def>) -> Self {
+        let mut e = Self { original: None, draft: blank_def(), saved: blank_def(), selected_hole: 0, search: String::new(), error: None, pending: None, confirm_delete: false, typing: false };
+        e.load(def);
+        e
     }
 
-    pub(crate) fn from_def(def: Def) -> Self {
-        let original = Some(display_name(&def.name));
-        Self { original, saved: def.clone(), draft: def, selected_hole: 0, search: String::new(), error: None, pending: None, confirm_delete: false, maximized: false, normal_rect: None, restore_rect: None }
+    /// Start editing `def` (or a new scheme); the search stays.
+    fn load(&mut self, def: Option<Def>) {
+        self.original = def.as_ref().map(|d| d.short_name().to_string());
+        self.draft = def.unwrap_or_else(blank_def);
+        self.saved = self.draft.clone();
+        (self.selected_hole, self.error, self.pending, self.confirm_delete) = (0, None, None, false);
     }
 
-    fn dirty(&self) -> bool {
+    pub(crate) fn dirty(&self) -> bool {
         self.draft != self.saved
     }
 
-    fn select(&mut self, def: Def) {
-        let search = self.search.clone();
-        let maximized = self.maximized;
-        let normal_rect = self.normal_rect;
-        *self = Self::from_def(def);
-        self.search = search;
-        self.maximized = maximized;
-        self.normal_rect = normal_rect;
+    /// The project changed under the editor (undo, the tool panel, MCP): `now` is the scheme as it is there.
+    /// An untouched draft follows it; an edited one stays and says so.
+    fn follow(&mut self, now: Option<&Def>) {
+        if self.original.is_none() || now == Some(&self.saved) {
+            return;
+        }
+        if !self.dirty() {
+            let hole = self.selected_hole;
+            self.load(now.cloned());
+            self.selected_hole = hole.min(self.draft.holes.len().saturating_sub(1));
+            return;
+        }
+        match now {
+            Some(d) => self.saved = d.clone(),
+            None => self.original = None,
+        }
+        self.error = Some(t("The scheme was changed or removed outside the editor; saving writes what you see here"));
     }
 
-    fn blank(&mut self) {
-        let search = self.search.clone();
-        let maximized = self.maximized;
-        let normal_rect = self.normal_rect;
-        *self = Self::new_blank();
-        self.search = search;
-        self.maximized = maximized;
-        self.normal_rect = normal_rect;
+    /// The tab is being closed: "Discard unsaved changes?".
+    pub(crate) fn ask_close(&mut self) {
+        self.pending = Some(Action::Close);
     }
 
+    /// A copy under a new name, not saved yet.
     fn duplicate(&mut self) {
         let mut copy = self.draft.clone();
-        copy.name = t(format!("{} copy", display_name(&copy.name)));
-        self.original = None;
-        self.saved = blank_def();
+        copy.name = t(format!("{} copy", copy.short_name()));
+        let hole = self.selected_hole;
+        self.load(None);
         self.draft = copy;
-        self.selected_hole = self.selected_hole.min(self.draft.holes.len().saturating_sub(1));
-        self.error = None;
-        self.pending = None;
-        self.confirm_delete = false;
+        self.selected_hole = hole.min(self.draft.holes.len().saturating_sub(1));
     }
 }
 
 impl App {
+    /// "Scheme editor…": the chosen scheme; unsaved edits of an open editor are asked about first.
+    pub(crate) fn open_fastener_editor(&mut self, project: &Project) {
+        match &mut self.fastener_editor {
+            Some(e) if e.dirty() => e.pending = Some(Action::Select(self.fastener_kind.clone())),
+            e => *e = Some(FastenerEditor::new(project.def(&self.fastener_kind).ok())),
+        }
+    }
+
     pub(crate) fn fastener_editor_window(&mut self, ctx: &egui::Context) {
         let Some(project) = self.session.as_ref().map(|s| s.project.clone()) else {
             self.fastener_editor = None;
@@ -95,155 +108,58 @@ impl App {
         };
         let Some(mut editor) = self.fastener_editor.take() else { return };
         let catalog = project.defs();
+        let now = editor.original.as_ref().and_then(|n| catalog.iter().find(|d| d.is(n)));
+        editor.follow(now);
+        // Escape typed into a field or an open list is theirs.
+        let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !editor.typing && !egui::Popup::is_any_open(ctx);
         let mut open = true;
         let mut action = None;
         let mut discard_confirmed = false;
-        let mut toggle_maximize = false;
-        let screen = ctx.viewport_rect();
-        let restore_rect = editor.restore_rect.take();
-        let mut window = egui::Window::new(t("Fastener schemes"))
-            .id(egui::Id::new("fastener_editor"))
+        egui::Window::new(t("Fastener schemes"))
+            .id(egui::Id::unique("fastener_editor"))
             .open(&mut open)
             .collapsible(false)
             .default_pos([220.0, 70.0])
-            .constrain(false)
-            .vscroll(true);
-        if editor.maximized {
-            window = window.current_pos(screen.min).resizable(false).fixed_size(screen.size());
-        } else if let Some(rect) = restore_rect {
-            window = window.current_pos(rect.min).resizable(false).fixed_size(rect.size());
-        } else {
-            window = window.resizable(true).default_size([940.0, 700.0]).min_size([640.0, 480.0]);
-        }
-        let window_response = window
+            .default_size([940.0, 700.0])
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(190.0);
-                        ui.strong(t("Catalogue"));
-                        ui.add(egui::TextEdit::singleline(&mut editor.search).hint_text(t("Search schemes")).desired_width(180.0));
-                        ui.add_space(6.0);
-                        let query = editor.search.to_lowercase();
-                        for def in &catalog {
-                            let name = display_name(&def.name);
-                            if !query.is_empty() && !t(&name).to_lowercase().contains(&query) && !name.to_lowercase().contains(&query) {
-                                continue;
-                            }
-                            let selected = editor.original.as_deref() == Some(name.as_str());
-                            if ui.selectable_label(selected, t(&name)).clicked() {
-                                action = Some(Action::Select(name));
-                            }
-                        }
-                        ui.add_space(6.0);
-                        if ui.button(t("+ New scheme")).clicked() {
-                            action = Some(Action::New);
-                        }
-                        if ui.button(t("Duplicate current")).clicked() {
-                            action = Some(Action::Duplicate);
-                        }
-                    });
-                    ui.separator();
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.heading(t("Fastener scheme"));
-                            if editor.dirty() {
-                                ui.colored_label(Color32::from_rgb(240, 180, 70), t("Unsaved changes"));
-                            }
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let label = if editor.maximized { "Restore window size" } else { "Maximize window" };
-                                if ui.button(t(label)).on_hover_text(t("You can also drag the bottom-right corner to resize the window")).clicked() {
-                                    toggle_maximize = true;
+                // Questions, errors and buttons stay in sight under the scrolled form.
+                egui::Panel::bottom("fastener_editor_footer").show(ui, |ui| footer(ui, &mut editor, &mut action, &mut discard_confirmed));
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(190.0);
+                            catalogue(ui, &catalog, &mut editor, &mut action);
+                        });
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.heading(t("Fastener scheme"));
+                                if editor.dirty() {
+                                    ui.colored_label(WARN, t("Unsaved changes"));
                                 }
                             });
+                            scheme_form(ui, &project, &catalog, &mut editor);
                         });
-                        scheme_form(ui, &project, &catalog, &mut editor);
-                    });
-                });
-                if let Some(error) = &editor.error {
-                    ui.separator();
-                    ui.colored_label(Color32::from_rgb(230, 90, 80), error);
-                }
-                if editor.confirm_delete {
-                    ui.separator();
-                    ui.horizontal_wrapped(|ui| {
-                        let built_in = editor.original.as_deref().is_some_and(is_built_in);
-                        ui.label(t(if built_in { "Restore the built-in scheme to its default values?" } else { "Delete this scheme from the project catalogue?" }));
-                        if ui.button(t(if built_in { "Restore default" } else { "Delete scheme" })).clicked() {
-                            action = Some(Action::Delete);
-                        }
-                        if ui.button(t("Keep scheme")).clicked() {
-                            editor.confirm_delete = false;
-                        }
-                    });
-                }
-                if let Some(pending) = editor.pending.clone() {
-                    ui.separator();
-                    ui.horizontal_wrapped(|ui| {
-                        ui.colored_label(Color32::from_rgb(240, 180, 70), t("Discard unsaved changes?"));
-                        if ui.button(t("Discard changes")).clicked() {
-                            discard_confirmed = true;
-                            editor.pending = None;
-                            match pending {
-                                Pending::Select(name) => action = Some(Action::Select(name)),
-                                Pending::New => action = Some(Action::New),
-                                Pending::Close => action = Some(Action::Close),
-                            }
-                        }
-                        if ui.button(t("Keep editing")).clicked() {
-                            editor.pending = None;
-                        }
-                    });
-                }
-                ui.separator();
-                ui.horizontal(|ui| {
-                    let validation = validate(&editor.draft).err();
-                    let save = ui.add_enabled(editor.dirty() && validation.is_none(), egui::Button::new(t("Save scheme"))).on_hover_text(t("Save to this project (Ctrl+Z undoes the change)"));
-                    if save.clicked() {
-                        action = Some(Action::Save);
-                    }
-                    if let Some(error) = validation {
-                        ui.weak(error);
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button(t("Close")).clicked() {
-                            action = Some(Action::Close);
-                        }
                     });
                 });
             });
-        if !editor.maximized
-            && let Some(response) = &window_response
-        {
-            editor.normal_rect = Some(response.response.rect);
-        }
-        if toggle_maximize {
-            editor.maximized = !editor.maximized;
-            if !editor.maximized {
-                editor.restore_rect = editor.normal_rect;
-            }
-        }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            action = Some(Action::Close);
-        }
-        if !open {
+        editor.typing = ctx.text_edit_focused();
+        if escape && editor.pending.take().is_none() || !open {
             action = Some(Action::Close);
         }
         match action {
-            Some(Action::Select(name)) if editor.dirty() && !discard_confirmed => editor.pending = Some(Pending::Select(name)),
-            Some(Action::New) if editor.dirty() && !discard_confirmed => editor.pending = Some(Pending::New),
-            Some(Action::Close) if editor.dirty() && !discard_confirmed => editor.pending = Some(Pending::Close),
+            Some(a @ (Action::Select(_) | Action::New | Action::Close)) if editor.dirty() && !discard_confirmed => editor.pending = Some(a),
             Some(Action::Select(name)) => {
-                if let Some(def) = catalog.into_iter().find(|d| display_name(&d.name) == name) {
-                    editor.select(def);
+                if let Some(def) = catalog.into_iter().find(|d| d.is(&name)) {
+                    editor.load(Some(def));
                     self.fastener_kind = name;
                 }
             }
-            Some(Action::New) => editor.blank(),
+            Some(Action::New) => editor.load(None),
             Some(Action::Duplicate) => editor.duplicate(),
             Some(Action::Close) => return,
             Some(Action::Save) => {
-                let name = display_name(&editor.draft.name);
-                if editor.original.is_none() && catalog.iter().any(|d| display_name(&d.name) == name) {
+                let name = editor.draft.short_name().trim().to_string();
+                if editor.original.is_none() && catalog.iter().any(|d| d.is(&name)) {
                     editor.error = Some(t("A scheme with this name already exists"));
                     self.fastener_editor = Some(editor);
                     return;
@@ -254,13 +170,14 @@ impl App {
                 }
                 match self.exec_ret("fastener.def", value) {
                     Some(_) => {
-                        editor.original = Some(name.clone());
-                        editor.saved = editor.draft.clone();
-                        editor.error = None;
+                        // As the project keeps it (spaces around the name are trimmed).
+                        let hole = editor.selected_hole;
+                        editor.load(self.session.as_ref().and_then(|s| s.project.def(&name).ok()));
+                        editor.selected_hole = hole;
                         self.fastener_kind = name;
                         self.status = t("Fastener scheme saved");
                     }
-                    None => editor.error = self.error.clone().or_else(|| Some(t("The scheme was not saved"))),
+                    None => editor.error = Some(self.error.as_ref().map_or_else(|| t("The scheme was not saved"), t)),
                 }
             }
             Some(Action::Delete) => {
@@ -271,20 +188,18 @@ impl App {
                             editor.error = None;
                             let defs = self.session.as_ref().map(|s| s.project.defs()).unwrap_or_default();
                             if result.get("restored").is_some() {
-                                if let Some(def) = defs.into_iter().find(|d| display_name(&d.name) == name) {
-                                    editor.select(def);
-                                }
-                            } else if let Some(def) = defs.into_iter().next() {
-                                let next = display_name(&def.name);
-                                editor.select(def);
-                                self.fastener_kind = next;
+                                editor.load(defs.into_iter().find(|d| d.is(&name)));
                             } else {
-                                editor.blank();
+                                let next = defs.into_iter().next();
+                                if let Some(d) = &next {
+                                    self.fastener_kind = d.short_name().to_string();
+                                }
+                                editor.load(next);
                             }
                         }
                         None => {
                             editor.confirm_delete = false;
-                            editor.error = self.error.clone();
+                            editor.error = self.error.as_ref().map(t);
                         }
                     }
                 }
@@ -293,6 +208,76 @@ impl App {
         }
         self.fastener_editor = Some(editor);
     }
+}
+
+const WARN: Color32 = Color32::from_rgb(240, 180, 70);
+
+/// Schemes of the project with a search; "New" and "Duplicate".
+fn catalogue(ui: &mut egui::Ui, catalog: &[Def], editor: &mut FastenerEditor, action: &mut Option<Action>) {
+    ui.strong(t("Catalogue"));
+    ui.add(egui::TextEdit::singleline(&mut editor.search).id(egui::Id::unique("fastener_search")).hint_text(t("Search schemes")).desired_width(180.0));
+    ui.add_space(6.0);
+    let query = editor.search.to_lowercase();
+    for name in catalog.iter().map(Def::short_name) {
+        if !t(name).to_lowercase().contains(&query) && !name.to_lowercase().contains(&query) {
+            continue;
+        }
+        if ui.selectable_label(editor.original.as_deref() == Some(name), t(name)).clicked() {
+            *action = Some(Action::Select(name.to_string()));
+        }
+    }
+    ui.add_space(6.0);
+    if ui.button(t("+ New scheme")).clicked() {
+        *action = Some(Action::New);
+    }
+    if ui.button(t("Duplicate current")).clicked() {
+        *action = Some(Action::Duplicate);
+    }
+}
+
+fn footer(ui: &mut egui::Ui, editor: &mut FastenerEditor, action: &mut Option<Action>, discard_confirmed: &mut bool) {
+    ui.add_space(4.0);
+    if let Some(error) = &editor.error {
+        ui.colored_label(Color32::from_rgb(230, 90, 80), error);
+    }
+    if editor.confirm_delete {
+        ui.horizontal_wrapped(|ui| {
+            let built_in = editor.original.as_deref().is_some_and(|n| built_in(n).is_some());
+            ui.colored_label(WARN, t(if built_in { "Restore the built-in scheme to its default values?" } else { "Delete this scheme from the project catalogue?" }));
+            if ui.button(t(if built_in { "Restore default" } else { "Delete scheme" })).clicked() {
+                *action = Some(Action::Delete);
+            }
+            if ui.button(t("Keep scheme")).clicked() {
+                editor.confirm_delete = false;
+            }
+        });
+    }
+    if editor.pending.is_some() {
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(WARN, t("Discard unsaved changes?"));
+            if ui.button(t("Discard changes")).clicked() {
+                *discard_confirmed = true;
+                *action = editor.pending.take();
+            }
+            if ui.button(t("Keep editing")).clicked() {
+                editor.pending = None;
+            }
+        });
+    }
+    ui.horizontal(|ui| {
+        let problem = editor.draft.check().err().map(t);
+        if ui.add_enabled(editor.dirty() && problem.is_none(), egui::Button::new(t("Save scheme"))).on_hover_text(t("Save to this project (Ctrl+Z undoes the change)")).clicked() {
+            *action = Some(Action::Save);
+        }
+        if let Some(problem) = problem {
+            ui.weak(problem);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button(t("Close")).clicked() {
+                *action = Some(Action::Close);
+            }
+        });
+    });
 }
 
 fn blank_def() -> Def {
@@ -314,48 +299,40 @@ fn blank_hole() -> HoleDef {
     HoleDef { panel: 'b', at: [0.0; 3], at_t: [0.0; 3], at_tb: [0.0; 3], dir: [1.0, 0.0, 0.0], diameter: 8.0, depth: 20.0, depth_t: 0.0, inward: false }
 }
 
-fn display_name(name: &str) -> String {
-    name.split('\r').next().unwrap_or(name).to_string()
-}
-
 fn article(name: &str) -> String {
     name.split_once('\r').map(|(_, article)| article.to_string()).unwrap_or_default()
 }
 
-fn is_built_in(name: &str) -> bool {
-    dowel::fasteners::library().iter().any(|d| display_name(&d.name) == name)
-}
-
-fn usage_count(project: &Project, name: &str) -> usize {
-    let direct = project.fasteners.iter().filter(|f| f.kind == name).count();
-    let cabinets = project.cabinets.iter().filter(|c| c.fastener.as_deref() == Some(name)).count();
-    let corners = project.corners.iter().filter(|c| c.fastener.as_deref() == Some(name)).count();
-    let composite = project.defs().iter().filter(|d| d.items.iter().any(|(item, _)| item == name)).count();
-    direct + cabinets + corners + composite
+/// The program's own scheme of that name, as it ships.
+fn built_in(name: &str) -> Option<Def> {
+    dowel::fasteners::library().into_iter().find(|d| d.is(name))
 }
 
 fn scheme_form(ui: &mut egui::Ui, project: &Project, catalog: &[Def], editor: &mut FastenerEditor) {
     let original = editor.original.clone();
     ui.horizontal_wrapped(|ui| {
         ui.label(t("Scheme name"));
-        let mut name = display_name(&editor.draft.name);
-        if ui.add(egui::TextEdit::singleline(&mut name).desired_width(220.0).hint_text(t("e.g. Nail 2x30"))).changed() {
+        let mut name = editor.draft.short_name().to_string();
+        let own = original.as_deref().is_none_or(|n| built_in(n).is_none());
+        if ui.add_enabled(own, egui::TextEdit::singleline(&mut name).desired_width(220.0).hint_text(t("e.g. Nail 2x30"))).on_disabled_hover_text(t("A built-in scheme keeps its name; make a copy to rename it")).changed() {
             editor.draft.name = if article(&editor.draft.name).is_empty() { name } else { format!("{name}\r{}", article(&editor.draft.name)) };
         }
         ui.label(t("Article"));
         let mut article = article(&editor.draft.name);
         if ui.add(egui::TextEdit::singleline(&mut article).desired_width(130.0)).changed() {
-            editor.draft.name = if article.trim().is_empty() { display_name(&editor.draft.name) } else { format!("{}\r{}", display_name(&editor.draft.name), article.trim()) };
+            let name = editor.draft.short_name().to_string();
+            editor.draft.name = if article.trim().is_empty() { name } else { format!("{name}\r{}", article.trim()) };
         }
     });
     ui.horizontal_wrapped(|ui| {
         if let Some(name) = &original {
-            let built_in = is_built_in(name);
+            let default = built_in(name);
+            let built_in = default.is_some();
             ui.label(t(if built_in { "Built-in scheme" } else { "Custom scheme" }));
-            let used = usage_count(project, name);
+            let used = project.fastener_uses(name);
             ui.weak(t(format!("Used in the project: {used}")));
             let label = if built_in { "Restore default…" } else { "Delete scheme…" };
-            if ui.add_enabled(used == 0 || built_in, egui::Button::new(t(label))).on_hover_text(t(if used > 0 && !built_in { "Replace this scheme in the model before deleting it" } else { "The operation can be undone" })).clicked() {
+            if ui.add_enabled(default.map_or(used == 0, |d| d != editor.saved), egui::Button::new(t(label))).on_hover_text(t(if used > 0 && !built_in { "Replace this scheme in the model before deleting it" } else { "The operation can be undone" })).clicked() {
                 editor.confirm_delete = true;
             }
         } else {
@@ -381,15 +358,13 @@ fn scheme_form(ui: &mut egui::Ui, project: &Project, catalog: &[Def], editor: &m
                 editor.draft.grid = if grid { dowel::fasteners::GRID } else { 0.0 };
             }
         });
-        let single_a = editor.draft.holes.len() == 1 && editor.draft.holes[0].panel == 'a';
-        if editor.draft.grid > 0.0 && single_a {
+        // Spare holes go into the face panel; without the grid they are not drilled.
+        if editor.draft.grid > 0.0 && editor.draft.holes.iter().any(|h| h.panel == 'a') {
             ui.horizontal_wrapped(|ui| {
                 ui.label(t("Spare holes"));
                 integer(ui, t("Below"), &mut editor.draft.rows[0], 0..=10);
                 integer(ui, t("Above"), &mut editor.draft.rows[1], 0..=10);
             });
-        } else {
-            editor.draft.rows = [0, 0];
         }
     });
     ui.add_space(6.0);
@@ -405,7 +380,7 @@ fn holes_form(ui: &mut egui::Ui, editor: &mut FastenerEditor) {
     let mut swap = None;
     for (i, hole) in editor.draft.holes.iter().enumerate() {
         let selected = editor.selected_hole == i;
-        let label = format!("{}  {}   ⌀{} × {}   {}", i + 1, hole.panel, short(hole.diameter), short(effective_depth(hole)), direction_label(&hole.dir));
+        let label = format!("{}  {}   Ø{} × {}   {}", i + 1, hole.panel.to_ascii_uppercase(), short(hole.diameter), short(effective_depth(hole)), direction_label(&hole.dir));
         if ui.selectable_label(selected, label).clicked() {
             editor.selected_hole = i;
         }
@@ -421,11 +396,11 @@ fn holes_form(ui: &mut egui::Ui, editor: &mut FastenerEditor) {
             editor.draft.holes.insert(editor.selected_hole + 1, hole);
             editor.selected_hole += 1;
         }
-        if ui.small_button("↑").on_hover_text(t("Move up")).clicked() && editor.selected_hole > 0 {
+        if ui.button(t("Move up")).clicked() && editor.selected_hole > 0 {
             swap = Some((editor.selected_hole, editor.selected_hole - 1));
             editor.selected_hole -= 1;
         }
-        if ui.small_button("↓").on_hover_text(t("Move down")).clicked() && editor.selected_hole + 1 < editor.draft.holes.len() {
+        if ui.button(t("Move down")).clicked() && editor.selected_hole + 1 < editor.draft.holes.len() {
             swap = Some((editor.selected_hole, editor.selected_hole + 1));
             editor.selected_hole += 1;
         }
@@ -479,7 +454,7 @@ fn holes_form(ui: &mut egui::Ui, editor: &mut FastenerEditor) {
         vector(ui, &mut hole.at_tb, -2.0..=2.0);
         ui.horizontal_wrapped(|ui| {
             ui.label(t("Depth per thickness of A"));
-            crate::expr::add(ui, &mut hole.depth_t, |d| d.range(-2.0..=2.0).speed(0.05));
+            crate::expr::add(ui, &mut hole.depth_t, |d| d.range(-2.0..=2.0).clamp_existing_to_range(false).speed(0.05));
         });
         ui.checkbox(&mut hole.inward, t("Cam cup towards the carcass"));
     });
@@ -487,8 +462,8 @@ fn holes_form(ui: &mut egui::Ui, editor: &mut FastenerEditor) {
 
 fn components_form(ui: &mut egui::Ui, catalog: &[Def], editor: &mut FastenerEditor) {
     egui::CollapsingHeader::new(t("Purchase and price")).default_open(true).show(ui, |ui| {
-        let own = display_name(&editor.draft.name);
-        let names: Vec<String> = catalog.iter().map(|d| display_name(&d.name)).filter(|name| name != &own).collect();
+        let own = editor.draft.short_name();
+        let names: Vec<String> = catalog.iter().map(|d| d.short_name().to_string()).filter(|name| name != own && editor.original.as_ref() != Some(name)).collect();
         let mut remove = None;
         for (i, (name, count)) in editor.draft.items.iter_mut().enumerate() {
             ui.horizontal_wrapped(|ui| {
@@ -514,7 +489,6 @@ fn components_form(ui: &mut egui::Ui, catalog: &[Def], editor: &mut FastenerEdit
                 number(ui, t("Price per piece"), &mut editor.draft.price, 0.0..=1e6, "");
             });
         } else {
-            editor.draft.price = 0.0;
             ui.weak(t("A composite scheme is priced by its components."));
         }
     });
@@ -523,7 +497,7 @@ fn components_form(ui: &mut egui::Ui, catalog: &[Def], editor: &mut FastenerEdit
 fn number(ui: &mut egui::Ui, label: String, value: &mut f64, range: std::ops::RangeInclusive<f64>, suffix: &str) {
     ui.horizontal(|ui| {
         ui.label(label);
-        crate::expr::add(ui, value, |d| d.range(range).speed(1.0).suffix(t(suffix)));
+        crate::expr::add(ui, value, |d| d.range(range).clamp_existing_to_range(false).speed(1.0).suffix(t(suffix)));
     });
 }
 
@@ -532,7 +506,7 @@ fn integer(ui: &mut egui::Ui, label: String, value: &mut usize, range: std::ops:
     ui.horizontal(|ui| {
         ui.label(label);
         let mut v = *value as i64;
-        let response = crate::expr::add(ui, &mut v, |d| d.range(range).fixed_decimals(0));
+        let response = crate::expr::add(ui, &mut v, |d| d.range(range).clamp_existing_to_range(false).fixed_decimals(0));
         if response.drag_stopped() || (response.changed() && !response.dragged()) {
             *value = v.clamp(lo, hi) as usize;
         }
@@ -541,38 +515,30 @@ fn integer(ui: &mut egui::Ui, label: String, value: &mut usize, range: std::ops:
 
 fn vector(ui: &mut egui::Ui, value: &mut [f64; 3], range: std::ops::RangeInclusive<f64>) {
     for v in value {
-        crate::expr::add(ui, v, |d| d.range(range.clone()).speed(0.5));
+        crate::expr::add(ui, v, |d| d.range(range.clone()).clamp_existing_to_range(false).speed(0.5));
     }
 }
+
+const DIRS: [([f64; 3], &str); 6] = [
+    ([1.0, 0.0, 0.0], "+X"),
+    ([-1.0, 0.0, 0.0], "−X"),
+    ([0.0, 1.0, 0.0], "+Y"),
+    ([0.0, -1.0, 0.0], "−Y"),
+    ([0.0, 0.0, 1.0], "+Z"),
+    ([0.0, 0.0, -1.0], "−Z"),
+];
 
 fn direction_choice(ui: &mut egui::Ui, index: usize, hole: &mut HoleDef) {
-    const DIRS: [([f64; 3], &str); 6] = [
-        ([1.0, 0.0, 0.0], "+X"),
-        ([-1.0, 0.0, 0.0], "−X"),
-        ([0.0, 1.0, 0.0], "+Y"),
-        ([0.0, -1.0, 0.0], "−Y"),
-        ([0.0, 0.0, 1.0], "+Z"),
-        ([0.0, 0.0, -1.0], "−Z"),
-    ];
-    let selected = dir_index(&hole.dir).unwrap_or(0);
-    let mut choice = selected;
-    egui::ComboBox::from_id_salt(("hole_direction", index)).selected_text(DIRS[selected].1).width(70.0).show_ui(ui, |ui| {
-        for (i, (_, label)) in DIRS.iter().enumerate() {
-            ui.selectable_value(&mut choice, i, *label);
+    egui::ComboBox::from_id_salt(("hole_direction", index)).selected_text(direction_label(&hole.dir)).width(70.0).show_ui(ui, |ui| {
+        for (dir, label) in DIRS {
+            ui.selectable_value(&mut hole.dir, dir, label);
         }
     });
-    if choice != selected {
-        hole.dir = DIRS[choice].0;
-    }
 }
 
-fn dir_index(dir: &[f64; 3]) -> Option<usize> {
-    const AXIS: [[f64; 3]; 6] = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
-    (0..6).find(|&i| (0..3).all(|k| (dir[k] - AXIS[i][k]).abs() < 1e-6))
-}
-
+/// Axis name of a direction; "…" for a slanted one.
 fn direction_label(dir: &[f64; 3]) -> &'static str {
-    ["+X", "−X", "+Y", "−Y", "+Z", "−Z"][dir_index(dir).unwrap_or(0)]
+    DIRS.iter().find(|(d, _)| (0..3).all(|k| (dir[k] - d[k]).abs() < 1e-6)).map_or("…", |(_, label)| label)
 }
 
 fn effective_at(hole: &HoleDef) -> [f64; 3] {
@@ -639,29 +605,6 @@ fn preview(ui: &mut egui::Ui, def: &Def, selected: usize) {
     painter.text(rect.left_bottom() + Vec2::new(4.0, -3.0), egui::Align2::LEFT_BOTTOM, t("Section X/Y · preview for 16 mm panels · Z holes shown as circles"), egui::FontId::proportional(11.0), Color32::from_rgb(175, 185, 195));
 }
 
-fn validate(def: &Def) -> Result<(), String> {
-    if display_name(&def.name).trim().is_empty() {
-        return Err(t("Enter a scheme name"));
-    }
-    if def.holes.is_empty() {
-        return Err(t("At least one hole is required"));
-    }
-    if !(def.step.is_finite() && def.step > 0.0 && def.offset.is_finite() && def.offset >= 0.0 && def.min >= 1 && def.max >= def.min) {
-        return Err(t("Check the end offset, spacing and point limits"));
-    }
-    if !def.grid.is_finite() || def.grid < 0.0 || def.rows.iter().any(|&r| r > 10) || !def.price.is_finite() || def.price < 0.0 {
-        return Err(t("Check the grid, spare holes and price"));
-    }
-    for (i, hole) in def.holes.iter().enumerate() {
-        let finite = hole.at.iter().chain(&hole.at_t).chain(&hole.at_tb).chain(&hole.dir).all(|v| v.is_finite());
-        let direction = hole.dir.iter().map(|v| v * v).sum::<f64>();
-        if !matches!(hole.panel, 'a' | 'b') || !finite || !hole.diameter.is_finite() || hole.diameter <= 0.0 || !hole.depth.is_finite() || hole.depth < 0.0 || !hole.depth_t.is_finite() || (direction - 1.0).abs() > 1e-6 {
-            return Err(t(format!("Check hole {}: panel, unit direction, diameter and depth", i + 1)));
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -669,32 +612,81 @@ mod tests {
     #[test]
     fn editor_validates_and_previews_effective_hole_geometry() {
         let mut def = blank_def();
-        assert!(validate(&def).is_err());
+        assert!(def.check().is_err(), "no name");
         def.name = "Nail 2x30".into();
-        assert!(validate(&def).is_ok());
+        assert!(def.check().is_ok());
         def.holes[0].dir = [2.0, 0.0, 0.0];
-        assert!(validate(&def).is_err());
+        assert!(def.check().is_err(), "not a unit direction");
         def.holes[0].dir = [1.0, 0.0, 0.0];
         def.holes[0].diameter = 0.0;
-        assert!(validate(&def).is_err());
+        assert!(def.check().is_err(), "zero diameter");
         def.holes[0] = HoleDef { panel: 'a', at: [0.0; 3], at_t: [-1.0, 0.0, 0.0], at_tb: [0.0; 3], dir: [1.0, 0.0, 0.0], diameter: 2.0, depth: 0.0, depth_t: 1.0, inward: false };
         assert_eq!(effective_at(&def.holes[0]), [-16.0, 0.0, 0.0]);
         assert_eq!(effective_depth(&def.holes[0]), 16.0);
-        assert_eq!(dir_index(&def.holes[0].dir), Some(0));
+        assert_eq!(direction_label(&def.holes[0].dir), "+X");
     }
 
     #[test]
     fn editor_tracks_dirty_state_and_duplicate_names() {
         let def = dowel::fasteners::library().remove(0);
-        let mut editor = FastenerEditor::from_def(def);
+        let mut editor = FastenerEditor::new(Some(def));
         assert!(!editor.dirty());
         editor.draft.offset += 1.0;
         assert!(editor.dirty());
         editor.duplicate();
         assert!(editor.original.is_none());
-        assert!(display_name(&editor.draft.name).contains("copy"));
-        editor.blank();
+        assert!(editor.draft.short_name().contains("copy"));
+        editor.load(None);
         assert!(editor.original.is_none());
         assert!(!editor.dirty());
+    }
+
+    /// Undo or MCP changed the scheme: an untouched draft follows, an edited one is kept.
+    #[test]
+    fn editor_follows_the_project() {
+        let def = dowel::fasteners::library().remove(0);
+        let priced = Def { price: 5.0, ..def.clone() };
+        let mut editor = FastenerEditor::new(Some(def.clone()));
+        editor.follow(Some(&priced));
+        assert!(!editor.dirty() && editor.draft.price == 5.0 && editor.error.is_none());
+        editor.draft.offset += 1.0;
+        editor.follow(Some(&def));
+        assert!(editor.dirty() && editor.draft.price == 5.0 && editor.error.is_some());
+        editor.follow(None);
+        assert!(editor.original.is_none(), "removed: saved as a new one");
+    }
+
+    /// Escape leaves a text field first; the next one closes the editor, or asks if there are unsaved edits.
+    #[test]
+    fn escape_leaves_the_field_first() {
+        let mut app = App { session: Some(dowel::design::Session::new(Project::new("Escape"))), ..App::default() };
+        app.fastener_editor = Some(FastenerEditor::new(Some(dowel::fasteners::library().remove(0))));
+        let ctx = egui::Context::default();
+        let frame = |app: &mut App, escape: bool, focus: bool| {
+            let mut input = egui::RawInput::default();
+            if escape {
+                input.events.push(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+            }
+            let mut out = ctx.run_ui(input, |ui| {
+                if focus {
+                    ui.ctx().memory_mut(|m| m.request_focus(egui::Id::unique("fastener_search")));
+                }
+                app.fastener_editor_window(&ui.ctx().clone());
+            });
+            out.textures_delta.clear();
+        };
+        frame(&mut app, false, false);
+        frame(&mut app, false, true);
+        frame(&mut app, false, false);
+        frame(&mut app, true, false);
+        assert!(app.fastener_editor.is_some(), "Escape belongs to the search field");
+        if let Some(e) = &mut app.fastener_editor {
+            e.draft.offset += 1.0;
+        }
+        assert!(!app.current_is_blank(), "a file opens in a new tab, the edits stay here");
+        frame(&mut app, true, false);
+        assert!(app.fastener_editor.as_ref().is_some_and(|e| e.pending.is_some()), "asks about unsaved edits");
+        frame(&mut app, true, false);
+        assert!(app.fastener_editor.as_ref().is_some_and(|e| e.pending.is_none()), "Escape keeps editing");
     }
 }

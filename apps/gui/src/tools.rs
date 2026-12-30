@@ -42,6 +42,8 @@ enum Pick {
     Analyze,
     Script,
     Ruler,
+    Dimension,
+    DimensionAll,
     Guides,
 }
 
@@ -107,7 +109,7 @@ impl App {
         });
         group(ui, "Modify selection", |ui| {
             for (icon, m, tip) in [
-                (Icon::Move, Modify::Move, "Move by dX, dY, dZ (or drag in the front view)"),
+                (Icon::Move, Modify::Move, "Move by dX, dY, dZ (or drag it in 3D, or G: then X, Y or Z and a number)"),
                 (Icon::Copy, Modify::Copy, "Copy with offset, as an array"),
                 (Icon::Rotate, Modify::Rotate, "Rotate about an axis through the selection centre"),
                 (Icon::Mirror, Modify::Mirror, "Mirror"),
@@ -123,6 +125,9 @@ impl App {
             if tool(ui, editable && explodable, Icon::Explode, "Explode a cabinet, corner unit, countertop or block into separate panels", false).clicked() {
                 pick = Some(Pick::Menu(MenuAct::Explode));
             }
+            if tool(ui, editable && selected, Icon::TurnTexture, "Turn the texture of the selected panels by 90° (T): in 3D and in cutting. A cabinet's own parts — after “Explode”", false).clicked() {
+                pick = Some(Pick::Menu(MenuAct::TurnTexture));
+            }
             if tool(ui, editable && deletable, Icon::Erase, "Delete (Del)", false).clicked() {
                 pick = Some(Pick::Menu(MenuAct::Delete));
             }
@@ -137,7 +142,13 @@ impl App {
             if tool(ui, true, Icon::Ruler, "Ruler (M): click two points for each measurement — part corners and contour points snap; they stay until you leave (Esc or M)", self.ruler.is_some()).clicked() {
                 pick = Some(Pick::Ruler);
             }
-            if tool(ui, editable, Icon::Guides, "Guide line (G): click a part edge in the front view or in 3D from the front, left or top, move the mouse or type the offset (-50 — to the other side), click or Enter places it; drag a line to move it; right click or Esc — cancel. Parts snap to them", self.guiding.is_some()).clicked() {
+            if tool(ui, editable, Icon::Dimension, "Dimension (D): click two part corners, move the line aside and click. It follows the parts and is saved in the project; click it to select, drag to move, Delete removes it", self.dim_tool.is_some()).clicked() {
+                pick = Some(Pick::Dimension);
+            }
+            if tool(ui, editable, Icon::DimensionAll, "Cabinet dimensions: width, height, depth, sections and the height of the fronts of the selected cabinets, of all if nothing is selected", false).clicked() {
+                pick = Some(Pick::DimensionAll);
+            }
+            if tool(ui, editable, Icon::Guides, "Guide line (Shift+G): click a part edge in a straight view (from the front, a side, the back, the top), move the mouse or type the offset (-50 — to the other side), click or Enter places it; drag a line to move it; right click or Esc — cancel. Parts snap to them", self.guiding.is_some()).clicked() {
                 pick = Some(Pick::Guides);
             }
         });
@@ -146,27 +157,30 @@ impl App {
             Some(Pick::Add(kind)) => self.add_object(kind),
             Some(Pick::Fill(plane)) => self.toggle_fill(plane),
             Some(Pick::Modify(m)) => {
-                self.fill = None;
-                self.fastening = false;
-                self.ruler = None;
-                self.guiding = None;
-                self.drawing = None;
-                self.modify = (self.modify != Some(m)).then_some(m);
+                let on = self.modify != Some(m);
+                self.leave_tools();
+                self.modify = on.then_some(m);
             }
             Some(Pick::Menu(a)) => self.menu_apply(a),
             Some(Pick::Library) => self.show_pane(Pane::Library),
             Some(Pick::Fasteners) => {
-                (self.fill, self.modify, self.ruler, self.guiding, self.drawing) = (None, None, None, None, None);
-                self.fastening = !self.fastening;
+                let on = !self.fastening;
+                self.leave_tools();
+                self.fastening = on;
             }
             Some(Pick::Analyze) => self.analyze(),
             Some(Pick::Script) => self.pick_script(),
             Some(Pick::Ruler) => self.toggle_ruler(),
+            Some(Pick::Dimension) => self.toggle_dimension(),
+            Some(Pick::DimensionAll) => self.usual_dimensions(),
             Some(Pick::Guides) => self.toggle_guides(),
             None => {}
         }
         // Parameters of the active tool.
-        if self.drawing.is_some() {
+        if self.dim_tool.is_some() {
+            ui.separator();
+            self.dimension_params(ui);
+        } else if self.drawing.is_some() {
             ui.separator();
             self.draw_params(ui);
         } else if self.fill.is_some() || self.modify.is_some() || self.fastening {
@@ -181,24 +195,34 @@ impl App {
         }
     }
 
+    /// No tool is active.
+    pub(crate) fn leave_tools(&mut self) {
+        (self.fill, self.modify, self.fastening, self.ruler, self.guiding, self.guide_drag, self.drawing, self.dim_tool) = (None, None, false, None, None, None, None, None);
+        self.grab = None;
+    }
+
     /// The ruler on or off; the other tools step aside.
     pub(crate) fn toggle_ruler(&mut self) {
-        (self.fill, self.modify, self.fastening, self.guiding, self.drawing) = (None, None, false, None, None);
-        self.ruler = if self.ruler.is_some() { None } else { Some(crate::viewport::Ruler::default()) };
+        let on = self.ruler.is_none();
+        self.leave_tools();
+        self.ruler = on.then(crate::viewport::Ruler::default);
     }
 
     /// The guide line tool on or off (in the front view, where it is clicked); the other tools step aside.
     pub(crate) fn toggle_guides(&mut self) {
-        (self.fill, self.modify, self.fastening, self.ruler, self.drawing) = (None, None, false, None, None);
-        self.guiding = if self.guiding.is_some() || self.session.is_none() { None } else { Some(crate::GuideTool::default()) };
-        // Placed in 3D looking from the front, left or top: a turned view turns to the front.
+        let on = self.guiding.is_none() && self.session.is_some();
+        self.leave_tools();
+        self.guiding = on.then(crate::GuideTool::default);
+        // A line placed now must be seen.
+        self.settings.hide_guides &= !on;
+        // Placed in a straight view: a turned one goes to the nearest.
         if self.guiding.is_some() {
             self.show_3d_front(true);
         }
     }
 
     /// What the guide line tool did in a view: caught an edge, moved the line in hand, placed it (and the tool is
-    /// done — one line per G).
+    /// done — one line per Shift+G).
     pub(crate) fn guide_click(&mut self, c: crate::viewport::Click) {
         use crate::viewport::Click;
         match c {
@@ -246,7 +270,7 @@ impl App {
         ui.separator();
         if guides.is_empty() {
             self.guide_clear_ask = false;
-            ui.weak(t("No guide lines yet: press G and click a part edge"));
+            ui.weak(t("No guide lines yet: press Shift+G and click a part edge"));
             return;
         }
         let mut cmd = None;
@@ -289,11 +313,9 @@ impl App {
 
     /// Toggle the "into opening" tool and show the front view, where it is clicked.
     pub(crate) fn toggle_fill(&mut self, plane: &'static str) {
-        self.drawing = None;
-        self.modify = None;
-        self.fastening = false;
-        self.ruler = None;
-        self.guiding = None;
+        let fill = self.fill.take();
+        self.leave_tools();
+        self.fill = fill;
         if self.fill.as_ref().is_some_and(|f| f.plane == plane) {
             self.fill = None;
             return;
@@ -317,11 +339,12 @@ impl App {
 
     /// The panel tool on or off: the other tools step aside, the material is the last one used or the first one.
     pub(crate) fn toggle_draw(&mut self) {
-        (self.fill, self.modify, self.fastening, self.ruler, self.guiding) = (None, None, false, None, None);
+        let on = self.drawing.is_none();
+        self.leave_tools();
         let names: Vec<String> = self.session.as_ref().map_or(Vec::new(), |s| s.project.materials.iter().map(|m| m.name.clone()).collect());
         // The last material used, while the project still has it.
         let last = self.draw_material.clone().filter(|m| names.contains(m));
-        self.drawing = if self.drawing.is_some() { None } else { last.or_else(|| names.first().cloned()) };
+        self.drawing = if on { last.or_else(|| names.first().cloned()) } else { None };
         if self.drawing.is_some() {
             self.show_3d_front(true);
         }
@@ -351,12 +374,14 @@ impl App {
         }
     }
 
-    /// The 3D view, turned to look from the front unless it already does (or, with `flat`, looks from the front, left
-    /// or top); "4 views" already have a front one.
+    /// The 3D view, turned to look from the front unless it already does; with `flat` any straight look will do, the
+    /// nearest one. "4 views" already have them.
     pub(crate) fn show_3d_front(&mut self, flat: bool) {
         self.show_pane(Pane::Model);
-        let ok = if flat { self.viewport.flat() } else { self.viewport.front() };
-        if !self.quad && !ok {
+        if self.quad {
+        } else if flat {
+            self.viewport.straighten();
+        } else if !self.viewport.front() {
             self.viewport.set_view(0.0, 0.0);
         }
     }
@@ -396,7 +421,7 @@ impl App {
         self.modify = None;
         // A cabinet is set up in the "New cabinet" window first.
         if matches!(kind, "cabinet" | "wall") {
-            self.new_cabinet = Some(NewCabinet { args, shelves: 1 });
+            self.new_cabinet = Some(NewCabinet { args, shelves: 1, preview: None });
             return;
         }
         if let Some(id) = self.exec_ret(cmd, args).and_then(|v| v.get("id").and_then(Value::as_u64)) {
@@ -419,6 +444,8 @@ impl App {
         let num = |a: &Value, k: &str| a.get(k).and_then(Value::as_f64).unwrap_or(0.0);
         let (mut open, mut create) = (true, false);
         egui::Window::new(t("New cabinet")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+            ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
             crate::editors::props(ui, "new_cabinet", |ui| {
                 for (key, label, min) in [("width", "Width", 100.0), ("height", "Height", 100.0), ("depth", "Depth", 100.0)] {
                     crate::editors::caption(ui, label);
@@ -463,8 +490,24 @@ impl App {
                     ui.end_row();
                 }
             });
-            ui.separator();
+            ui.add_space(6.0);
             create = ui.button(t("Create")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter));
+            });
+            ui.separator();
+            // The cabinet as it would be built, rebuilt only when a parameter or a material changes.
+            let built = with_shelves(project, a.clone(), nc.shelves);
+            let key = json!([built, project.materials]);
+            if nc.preview.as_ref().is_none_or(|(k, _)| *k != key) {
+                nc.preview = Some((key, preview_parts(project, built)));
+            }
+            match &nc.preview {
+                Some((_, Ok(parts))) => draw_preview(ui, parts),
+                Some((_, Err(e))) => {
+                    ui.add_sized([220.0, 280.0], egui::Label::new(egui::RichText::new(t(e)).weak()).wrap());
+                }
+                None => {}
+            }
+            });
         });
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             open = false;
@@ -480,12 +523,9 @@ impl App {
 
     /// Adds the cabinet from the "New cabinet" window with `shelves` shelves spaced evenly inside it — one undo step,
     /// all or nothing — and selects it. A floor cabinet goes to the right of what is there now.
-    fn create_cabinet(&mut self, mut args: Value, shelves: u32) {
+    fn create_cabinet(&mut self, args: Value, shelves: u32) {
         let Some(s) = &self.session else { return };
-        let (space, t) = (shelf_space(&s.project, &args), thickness(&s.project, &args));
-        // Shelf heights are from the inner bottom; the gaps between them are equal.
-        let gap = (space - f64::from(shelves) * t) / f64::from(shelves + 1);
-        args["shelves"] = json!((1..=shelves).map(|i| json!({ "section": 0, "height": (gap * f64::from(i) + t * f64::from(i - 1)).round() })).collect::<Vec<_>>());
+        let mut args = with_shelves(&s.project, args, shelves);
         if args.get("position").and_then(|p| p.get(1)).and_then(Value::as_f64).unwrap_or(0.0) <= 0.0 {
             args["position"][0] = json!(self.free_x());
         }
@@ -689,15 +729,9 @@ impl App {
         if let Some(d) = cmds_def.take() {
             self.exec("fastener.def", serde_json::to_value(d).unwrap_or_default());
         }
-        ui.horizontal(|ui| {
-            if ui.button(crate::i18n::t("Scheme editor…")).on_hover_text(crate::i18n::t("Create, edit, duplicate and delete fastener schemes")).clicked() {
-                let def = self.session.as_ref().and_then(|_| project.def(&self.fastener_kind).ok());
-                self.fastener_editor = Some(def.map_or_else(crate::fastener_editor::FastenerEditor::new_blank, crate::fastener_editor::FastenerEditor::from_def));
-            }
-            if ui.button(crate::i18n::t("+ New scheme")).clicked() {
-                self.fastener_editor = Some(crate::fastener_editor::FastenerEditor::new_blank());
-            }
-        });
+        if ui.button(crate::i18n::t("Scheme editor…")).on_hover_text(crate::i18n::t("Create, edit, duplicate and delete fastener schemes")).clicked() {
+            self.open_fastener_editor(&project);
+        }
         ui.weak(crate::i18n::t("Select a cabinet (click any of its parts) or several free panels (Ctrl+click) and press “Apply”. Holes with coordinates appear on both parts of every joint."));
         let ids = self.targets();
         let go = ui.add_enabled(!ids.is_empty(), egui::Button::new(crate::i18n::t("Apply to selection"))).clicked();
@@ -743,8 +777,11 @@ impl App {
 
     /// Status bar hint: what to do next.
     pub(crate) fn hint(&self) -> String {
+        if self.grab.is_some() {
+            return "Move: the mouse, or X, Y, Z for an axis and a number; a click or Enter puts it down, Esc cancels".into();
+        }
         if self.guiding.is_some() {
-            return "Guide lines: click in the front view — a vertical line, with Shift — a horizontal one; drag a line to move it. A Z line — by number on the left. Esc exits.".into();
+            return "Guide line: click a part edge, then the mouse or a number, a click or Enter places it. Works from the front, a side, the back and the top. Esc exits.".into();
         }
         if self.fastening {
             return "Fasteners: select a cabinet or panels (Ctrl for several) and press “Apply to selection”. Esc exits.".into();
@@ -781,6 +818,55 @@ impl App {
 pub(crate) struct NewCabinet {
     pub args: Value,
     pub shelves: u32,
+    /// The preview's parts (or why there are none) and what they were built from.
+    pub preview: Option<(Value, Result<Vec<design::Part>, String>)>,
+}
+
+/// `cabinet.add` arguments with `shelves` shelves spaced evenly inside (heights from the inner bottom, equal gaps).
+fn with_shelves(p: &design::Project, mut args: Value, shelves: u32) -> Value {
+    let (space, t) = (shelf_space(p, &args), thickness(p, &args));
+    let gap = (space - f64::from(shelves) * t) / f64::from(shelves + 1);
+    args["shelves"] = json!((1..=shelves).map(|i| json!({ "section": 0, "height": (gap * f64::from(i) + t * f64::from(i - 1)).round() })).collect::<Vec<_>>());
+    args
+}
+
+/// The parts of the cabinet `args` would add, built in an empty project with the same materials and edge bandings.
+fn preview_parts(p: &design::Project, mut args: Value) -> Result<Vec<design::Part>, String> {
+    let mut scratch = design::Project::new("preview");
+    (scratch.materials, scratch.edges) = (p.materials.clone(), p.edges.clone());
+    args["position"] = json!([0, 0, 0]);
+    let mut s = design::Session::new(scratch);
+    s.execute("cabinet.add", &args)?;
+    dowel::job::parts(&dowel::job::Job::from_project(s.project))
+}
+
+/// A front view of `parts`, fitted into a box beside the form: the back ones first, fronts see-through over them.
+fn draw_preview(ui: &mut egui::Ui, parts: &[design::Part]) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(220.0, 280.0), egui::Sense::hover());
+    let lo = |k: usize| parts.iter().map(|p| p.origin[k]).fold(f64::MAX, f64::min);
+    let hi = |k: usize| parts.iter().map(|p| p.origin[k] + p.size[k]).fold(f64::MIN, f64::max);
+    // From the floor: a cabinet on legs stands above it.
+    let (x0, x1, y0, y1) = (lo(0), hi(0), lo(1).min(0.0), hi(1));
+    if parts.is_empty() || x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let area = rect.shrink2(egui::vec2(30.0, 20.0));
+    let k = (f64::from(area.width()) / (x1 - x0)).min(f64::from(area.height()) / (y1 - y0));
+    let base = egui::pos2(area.center().x - ((x1 - x0) * k / 2.0) as f32, area.bottom());
+    let at = |x: f64, y: f64| base + egui::vec2(((x - x0) * k) as f32, -((y - y0) * k) as f32);
+    let mut order: Vec<&design::Part> = parts.iter().collect();
+    order.sort_by(|a, b| (a.origin[2] + a.size[2]).total_cmp(&(b.origin[2] + b.size[2])));
+    let painter = ui.painter_at(rect);
+    for p in order {
+        let r = egui::Rect::from_two_pos(at(p.origin[0], p.origin[1]), at(p.origin[0] + p.size[0], p.origin[1] + p.size[1]));
+        let front = matches!(p.kind, design::Kind::Door | design::Kind::Drawer);
+        let fill = if front { Color32::from_rgba_unmultiplied(0xad, 0xcb, 0xe8, 110) } else { Color32::from_rgb(0xed, 0xdc, 0xbf) };
+        painter.rect(r, 0.0, fill, egui::Stroke::new(1.0, Color32::from_rgb(0x55, 0x4a, 0x3c)), egui::StrokeKind::Inside);
+    }
+    let font = egui::FontId::proportional(12.0);
+    let dim = ui.visuals().weak_text_color();
+    painter.text(egui::pos2(base.x + ((x1 - x0) * k / 2.0) as f32, area.top() - 4.0), egui::Align2::CENTER_BOTTOM, crate::num(x1 - x0), font.clone(), dim);
+    painter.text(egui::pos2(base.x - 2.0, area.center().y), egui::Align2::RIGHT_CENTER, crate::num(y1 - y0), font, dim);
 }
 
 /// Board thickness of the cabinet being set up (its material), mm.
@@ -792,4 +878,23 @@ fn thickness(p: &design::Project, args: &Value) -> f64 {
 fn shelf_space(p: &design::Project, args: &Value) -> f64 {
     let get = |k: &str| args.get(k).and_then(Value::as_f64).unwrap_or(0.0);
     get("height") - get("plinth") - 2.0 * thickness(p, args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The preview is built with the project's materials; a cabinet that cannot be built says why.
+    #[test]
+    fn cabinet_preview_parts() {
+        let mut s = design::Session::new(design::Project::new("Preview"));
+        s.execute("material.add", &json!({ "name": "Board", "thickness": 18 })).unwrap();
+        let args = json!({ "width": 600, "height": 720, "depth": 500, "material": "Board", "position": [900, 0, 0] });
+        let parts = preview_parts(&s.project, with_shelves(&s.project, args.clone(), 2)).unwrap();
+        assert!(parts.iter().any(|p| p.size[0] == 18.0) && parts.iter().all(|p| p.origin[0] < 600.0));
+        assert!(s.project.cabinets.is_empty(), "the project itself is not touched");
+        let mut bad = args;
+        bad["material"] = json!("Nothing");
+        assert!(preview_parts(&s.project, bad).is_err());
+    }
 }

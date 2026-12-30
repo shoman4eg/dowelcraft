@@ -20,12 +20,14 @@ pub struct Doc {
     pub card: usize,
     pub dirty: bool,
     pub hidden: std::collections::HashSet<Sel>,
+    /// The scheme editor belongs to its project: another tab has its own.
+    pub fastener_editor: Option<crate::fastener_editor::FastenerEditor>,
     pub machining: crate::MachiningView,
 }
 
 impl Doc {
     pub fn empty() -> Doc {
-        Doc { id: crate::autosave::new_doc_id(), edits: 0, session: Some(Session::new(Project::new(&crate::i18n::t("New project")))), job: Job::from_project(Project::new(&crate::i18n::t("New project"))), path: None, selection: Vec::new(), furniture_sel: None, card: 0, dirty: false, hidden: Default::default(), machining: Default::default() }
+        Doc { id: crate::autosave::new_doc_id(), edits: 0, session: Some(Session::new(Project::new(&crate::i18n::t("New project")))), job: Job::from_project(Project::new(&crate::i18n::t("New project"))), path: None, selection: Vec::new(), furniture_sel: None, card: 0, dirty: false, hidden: Default::default(), fastener_editor: None, machining: Default::default() }
     }
 
     /// Name for the tab.
@@ -53,6 +55,7 @@ impl App {
         std::mem::swap(&mut self.card, &mut doc.card);
         std::mem::swap(&mut self.dirty, &mut doc.dirty);
         std::mem::swap(&mut self.hidden, &mut doc.hidden);
+        std::mem::swap(&mut self.fastener_editor, &mut doc.fastener_editor);
         std::mem::swap(&mut self.machining, &mut doc.machining);
     }
 
@@ -81,7 +84,7 @@ impl App {
 
     /// The current document is empty and unsaved, so a file being opened can replace it.
     pub(crate) fn current_is_blank(&self) -> bool {
-        !self.dirty && self.path.is_none() && self.session.as_ref().is_some_and(|s| s.project.materials.is_empty() && s.project.objects.is_empty() && s.project.cabinets.is_empty() && s.project.corners.is_empty() && s.project.countertops.is_empty())
+        !self.dirty && !self.fastener_editor.as_ref().is_some_and(|e| e.dirty()) && self.path.is_none() && self.session.as_ref().is_some_and(|s| s.project.materials.is_empty() && s.project.objects.is_empty() && s.project.cabinets.is_empty() && s.project.corners.is_empty() && s.project.countertops.is_empty())
     }
 
     /// Close tab `i` (without asking); closing the last one leaves an empty project.
@@ -110,6 +113,15 @@ impl App {
 
     /// Close, asking first if there are unsaved changes.
     pub(crate) fn request_close(&mut self, i: usize) {
+        // Unsaved edits in the tab's scheme editor: it asks about them itself, the tab stays.
+        if self.scheme_dirty(i) {
+            self.switch_doc(i);
+            if let Some(e) = &mut self.fastener_editor {
+                e.ask_close();
+            }
+            self.quitting = false;
+            return;
+        }
         let (dirty, title) = if i == self.active { (self.dirty, self.doc_title()) } else { (self.docs[i].dirty, self.docs[i].title()) };
         if dirty {
             self.close_ask = Some(CloseAsk { index: i, title });
@@ -128,7 +140,10 @@ impl App {
         self.fill = None;
         self.modify = None;
         (self.guiding, self.guide_drag) = (None, None);
-        (self.new_cabinet, self.drawing) = (None, None);
+        (self.new_cabinet, self.drawing, self.grab, self.dragged) = (None, None, None, None);
+        self.dragged_geometry = None;
+        (self.dim_tool, self.dim_sel) = (None, None);
+        self.cnc_dialog = None;
         self.start = false;
         self.refresh();
         self.viewport.refit();
@@ -151,7 +166,7 @@ impl App {
         if !self.quitting || self.close_ask.is_some() {
             return;
         }
-        let next = (0..self.docs.len()).find(|&i| if i == self.active { self.dirty } else { self.docs[i].dirty });
+        let next = (0..self.docs.len()).find(|&i| self.scheme_dirty(i) || if i == self.active { self.dirty } else { self.docs[i].dirty });
         match next {
             Some(i) => {
                 self.switch_doc(i);
@@ -166,7 +181,12 @@ impl App {
     }
 
     fn any_dirty(&self) -> bool {
-        self.dirty || self.docs.iter().enumerate().any(|(i, d)| i != self.active && d.dirty)
+        self.dirty || self.docs.iter().enumerate().any(|(i, d)| i != self.active && d.dirty || self.scheme_dirty(i))
+    }
+
+    fn scheme_dirty(&self, i: usize) -> bool {
+        let editor = if i == self.active { &self.fastener_editor } else { &self.docs[i].fastener_editor };
+        editor.as_ref().is_some_and(|e| e.dirty())
     }
 
     /// The "Save changes?" window before closing a tab.

@@ -6,7 +6,10 @@
 
 use std::path::PathBuf;
 
+mod grab;
 mod chrome;
+mod cnc;
+mod dimension;
 mod docs;
 mod autosave;
 mod editors;
@@ -16,6 +19,8 @@ mod icons;
 mod keys;
 mod library;
 mod live;
+mod place;
+mod portability;
 mod settings;
 mod structure;
 mod textures;
@@ -316,7 +321,7 @@ fn script_control(ui: &mut egui::Ui, c: &Value, ev: &mut Vec<ScriptEvent>) {
 struct Library {
     /// Model folders; one tree per folder. Remembered in settings.
     dirs: Vec<String>,
-    models: Vec<dowel::library::ModelSummary>,
+    models: Vec<dowel::library::ModelInfo>,
     errors: Vec<String>,
     search: String,
     view: library::View,
@@ -324,7 +329,7 @@ struct Library {
     /// Folders already scanned (otherwise scan when the tab is shown).
     scanned: bool,
     /// Background folder scan in progress: the result arrives here (the window doesn't freeze on hundreds of models).
-    pending: Option<std::sync::mpsc::Receiver<(Vec<dowel::library::ModelSummary>, Vec<String>)>>,
+    pending: Option<std::sync::mpsc::Receiver<(Vec<dowel::library::ModelInfo>, Vec<String>)>>,
 }
 
 impl Library {
@@ -337,15 +342,12 @@ impl Library {
 
     /// Rescan all folders on a background thread.
     fn scan(&mut self) {
-        if self.pending.is_some() {
-            return;
-        }
         let dirs = self.dirs.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let (mut models, mut errors) = (Vec::new(), Vec::new());
             for d in &dirs {
-                let (m, e) = dowel::library::scan_summary(std::path::Path::new(d));
+                let (m, e) = dowel::library::scan(std::path::Path::new(d));
                 if m.is_empty() && e.is_empty() {
                     errors.push(format!("no .fr3d models in “{d}”"));
                 }
@@ -460,9 +462,10 @@ fn num(v: f64) -> String {
 }
 
 /// Export kinds: (what, menu item).
-const EXPORTS: [(&str, &str); 9] = [
+const EXPORTS: [(&str, &str); 10] = [
     ("html", "Cutting maps and production list (HTML)…"),
     ("xml", "BAZIS-Cutting project (XML)…"),
+    ("cnc", "Programs for CNC machines…"),
     ("spec", "Specification (CSV)…"),
     ("smeta", "Material estimate (CSV)…"),
     ("obj", "3D model (OBJ) for visualisation…"),
@@ -494,6 +497,8 @@ enum MenuAct {
     Block,
     AddToGroup(u32),
     Explode,
+    /// Turn the grain of the selected panels by 90°.
+    TurnTexture,
     Deselect,
     /// Select every part of the same material as the clicked one.
     SameMaterial,
@@ -545,6 +550,8 @@ struct App {
     autosave: autosave::Store,
     recovery_dialog: Option<autosave::SnapshotDialog>,
     backups_dialog: Option<autosave::SnapshotDialog>,
+    dependencies_dialog: Option<portability::DependencyDialog>,
+    cnc_dialog: Option<cnc::CncDialog>,
     /// The active project has unsaved changes.
     dirty: bool,
     /// Ask "Save changes?" before closing a tab.
@@ -589,6 +596,8 @@ struct App {
     fastener_outside: bool,
     /// The fastener-scheme editor is open while Some.
     fastener_editor: Option<fastener_editor::FastenerEditor>,
+    /// A text field had the focus last frame: egui drops it on Escape before the windows are drawn.
+    typing: bool,
     /// Contour diagram click action and its size (radius, chamfer leg, cutout radius), mm.
     contour_tool: (ContourTool, f64),
     /// New groove: width, depth, offset from the edge (mm), on the front face.
@@ -604,6 +613,7 @@ struct App {
     /// Bumped on every change to parts or their visibility: the model view rebuilds its mesh.
     revision: u64,
     geometry: viewport::GeometryCache,
+    dragged_geometry: Option<viewport::GeometryCache>,
     viewport: viewport::Viewport,
     /// "4 views" (like "Projections" in Bazis): front, left, top, and the main view is axonometric.
     quad: bool,
@@ -618,6 +628,16 @@ struct App {
     open_cache: Option<viewport::Opening>,
     /// The ruler tool is on: its measurements (cleared when it is switched off).
     ruler: Option<viewport::Ruler>,
+    /// The selection being moved from the keyboard (G).
+    grab: Option<grab::Grab>,
+    /// The parts with the dragged hardware where it is now (see `dragged_parts`).
+    dragged: Option<Dragged>,
+    /// The dimension tool is on.
+    dim_tool: Option<dimension::DimTool>,
+    /// The selected dimension (index in the project).
+    dim_sel: Option<usize>,
+    /// How many dimensions the project had last frame.
+    dim_count: usize,
     /// The guide line tool is on: the axis and position of the number form.
     guiding: Option<GuideTool>,
     /// A guide line dragged in the front view: its index and where it is now, mm.
@@ -633,6 +653,8 @@ struct App {
     draw_material: Option<String>,
     /// The "New cabinet" window is open.
     new_cabinet: Option<tools::NewCabinet>,
+    /// The hardware placement settings dialog (a draft of the saved options for this kind).
+    place_dialog: Option<place::PlaceDialog>,
 }
 
 /// The guide line tool: a click in the front view places one; the form adds one by number.
@@ -657,6 +679,8 @@ impl Default for App {
             autosave,
             recovery_dialog,
             backups_dialog: None,
+            dependencies_dialog: None,
+            cnc_dialog: None,
             session: Some(Session::new(Project::new(&crate::i18n::t("New project")))),
             job: Job::from_project(Project::new(&crate::i18n::t("New project"))),
             path: None,
@@ -695,6 +719,7 @@ impl Default for App {
             fastener_kind: dowel::fasteners::library().first().map(|d| d.name.clone()).unwrap_or_default(),
             fastener_outside: false,
             fastener_editor: None,
+            typing: false,
             library: Library::new(settings.library_dirs.clone()),
             script: None,
             problems: None,
@@ -709,17 +734,24 @@ impl Default for App {
             parts: Ok(Vec::new()),
             revision: 0,
             geometry: Default::default(),
+            dragged_geometry: None,
             viewport: viewport::Viewport::default(),
             quad: false,
             quad_max: None,
             key_capture: None,
             ruler: None,
+            grab: None,
+            dragged: None,
+            dim_tool: None,
+            dim_sel: None,
+            dim_count: 0,
             guiding: None,
             guide_drag: None,
             guide_place: None,
             guide_form: GuideTool::default(),
             guide_clear_ask: false,
             new_cabinet: None,
+            place_dialog: None,
             drawing: None,
             draw_material: None,
             open: (false, 0.0),
@@ -751,7 +783,7 @@ impl App {
                 self.start = false;
                 self.show_pane(Pane::Model);
                 self.path = Some(path);
-                self.error = None;
+                self.error = self.job.warning();
                 self.card = 0;
                 self.refresh();
             }
@@ -777,15 +809,20 @@ impl App {
 
     /// Same, returning the command's response (e.g. `{id}` of the new object); `None` on error.
     fn exec_ret(&mut self, cmd: &str, p: Value) -> Option<Value> {
-        if autosave::is_bulk_operation(cmd, &p) {
-            self.backup_before_operation();
-        }
         let Some(s) = &mut self.session else {
             eprintln!("[command] {cmd}: no own project (a Bazis file is open read-only)");
             return None;
         };
+        // A guide line placed or shown now must be seen.
+        if matches!(cmd, "guide.add" | "guide.show_all") || cmd == "guide.set" && p["hidden"] == json!(false) {
+            self.settings.hide_guides = false;
+        }
+        let before = autosave::is_bulk_operation(cmd, &p).then(|| s.project.clone());
         match s.execute(cmd, &p) {
             Ok(r) => {
+                if let Some(before) = before {
+                    self.keep_backup(&before);
+                }
                 eprintln!("[command] {cmd} {p} → {}", if r.is_null() { "ok".into() } else { r.to_string() });
                 if !matches!(cmd, "parts" | "check" | "project.get") {
                     self.dirty = true;
@@ -821,6 +858,11 @@ impl App {
             textures::Target::New => self.new_material.texture = path,
             textures::Target::Material(name) => self.exec("material.set", json!({ "name": name, "texture": path })),
         }
+    }
+
+    /// Escape for a window or tool: not one typed into a field or an open list.
+    fn escape(&self, ctx: &egui::Context) -> bool {
+        ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !self.typing && !egui::Popup::is_any_open(ctx)
     }
 
     /// Make a tab visible (active in its group).
@@ -892,7 +934,7 @@ impl App {
     /// Write our project to a file; it becomes the tab's file.
     fn save_to(&mut self, p: PathBuf) -> Result<(), String> {
         let s = self.session.as_ref().ok_or("The Bazis model is open read-only")?;
-        dowel::write(&p, s.project.save()).map_err(|e| format!("{}: {e}", p.display()))?;
+        dowel::write(&p, s.project.save_for(&p)).map_err(|e| format!("{}: {e}", p.display()))?;
         self.status = format!("Saved: {}", p.display());
         self.dirty = false;
         self.autosave.remove_document(self.doc_id);
@@ -902,6 +944,10 @@ impl App {
     }
 
     fn export(&mut self, what: &str) {
+        if what == "cnc" {
+            self.cnc_dialog = Some(Default::default());
+            return;
+        }
         let (ext, filter) = match what {
             "html" => ("html", "Cutting maps"),
             "xml" => ("xml", "BAZIS-Cutting project"),
@@ -1010,10 +1056,11 @@ impl eframe::App for App {
                 self.guide_click(viewport::Click::GuideAdd(axis, at));
             }
         }
+        self.grab_keys(ui);
         // Esc leaves the tool, and with no tool active, clears the selection.
-        if !ctx.text_edit_focused() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            if self.fill.is_some() || self.modify.is_some() || self.fastening || self.ruler.is_some() || self.guiding.is_some() || self.drawing.is_some() {
-                (self.fill, self.modify, self.fastening, self.ruler, self.guiding, self.guide_drag, self.drawing) = (None, None, false, None, None, None, None);
+        if self.fastener_editor.is_none() && self.escape(&ctx) {
+            if self.fill.is_some() || self.modify.is_some() || self.fastening || self.ruler.is_some() || self.guiding.is_some() || self.drawing.is_some() || self.dim_tool.is_some() || self.grab.is_some() {
+                self.leave_tools();
             } else {
                 self.menu_apply(MenuAct::Deselect);
             }
@@ -1073,7 +1120,7 @@ impl eframe::App for App {
             (style.background, style.tab_background, style.active_background) = (t.panel, t.chrome, t.tab_active);
             (style.text, style.inactive_text, style.accent) = (t.text, t.text_dim, t.accent);
             style.border = Stroke::new(1.0, t.border);
-            let out = DockArea::new(egui::Id::new("dock")).show(ui, &layout, &style, |p| i18n::t(p.label()), permissions, |ui, pane| match pane {
+            let out = DockArea::new(egui::Id::unique("dock")).show(ui, &layout, &style, |p| i18n::t(p.label()), permissions, |ui, pane| match pane {
                 Pane::Tools => side(ui, "tools", |ui| self.tools_panel(ui)),
                 // Canvas: the view chosen in the top bar.
                 Pane::Model | Pane::Parts | Pane::Cut => match self.view {
@@ -1096,16 +1143,39 @@ impl eframe::App for App {
         }
         // Grid settings go to all model views.
         let g = self.settings.grid;
-        let guides = self.session.as_ref().map(|s| s.project.guides.clone()).unwrap_or_default();
+        // Hidden ones are not there for the views: nothing snaps to them.
+        let guides = self.session.as_ref().filter(|_| !self.settings.hide_guides).map(|s| s.project.guides.clone()).unwrap_or_default();
         let fill = self.fill.as_ref().map(|t| viewport::FillGhost {
             plane: t.plane,
             thickness: self.session.as_ref().and_then(|s| s.project.material(&t.material).ok()).map_or(16.0, |m| m.thickness),
             gaps: t.gaps,
         });
         let dims: Vec<([f64; 3], [f64; 3])> = self.session.as_ref().map_or(Vec::new(), |s| s.project.cabinets.iter().map(|c| (c.position, [c.position[0] + c.width, c.position[1] + c.height, c.position[2] + c.depth])).collect());
+        let dimensions: Vec<_> = match (&self.session, &self.parts) {
+            (Some(s), Ok(parts)) if !self.settings.hide_dimensions => s.project.dimensions.iter().enumerate().filter_map(|(i, d)| Some((i, d.axis, d.place(parts)?))).collect(),
+            _ => Vec::new(),
+        };
+        // Corners are picked where the parts belong, not where the open fronts are.
+        if self.dim_tool.is_some() {
+            self.open.0 = false;
+        }
+        // Something else was selected, or dimensions came and went (the index is another one's now).
+        let count = self.session.as_ref().map_or(0, |s| s.project.dimensions.len());
+        if count != std::mem::replace(&mut self.dim_count, count) || !self.selection.is_empty() || self.furniture_sel.is_some() {
+            self.dim_sel = None;
+        }
+        // What the mouse or a position field moves: the objects, not only the boards that were clicked.
+        let shift = editors::shown_shift(&ctx);
+        let moving = shift.map_or_else(|| self.delete_targets(), |(id, _)| vec![id]);
         for v in std::iter::once(&mut self.viewport).chain(self.views.iter_mut()) {
             v.grid = viewport::Grid { on: g.on, step: g.step, major: g.major };
             v.ruler = self.ruler.clone();
+            v.dim_tool = self.dim_tool.clone();
+            v.dimensions = dimensions.clone();
+            v.dim_sel = self.dim_sel;
+            v.grab = self.grab.clone();
+            v.shift = shift.map_or_else(|| self.grab.as_ref().map_or([0.0; 3], grab::Grab::shift), |s| s.1);
+            v.moving = moving.clone();
             v.guides = guides.clone();
             v.guiding = self.guiding.is_some();
             v.placing = self.guide_place.clone();
@@ -1118,11 +1188,15 @@ impl eframe::App for App {
         self.close_window(&ctx);
         self.texture_window(&ctx);
         self.cabinet_window(&ctx);
+        self.place_window(&ctx);
         self.script_window(&ctx);
         self.problems_window(&ctx);
         self.fastener_editor_window(&ctx);
         self.recovery_window(&ctx);
         self.backups_window(&ctx);
+        self.dependencies_window(&ctx);
+        self.cnc_window(&ctx);
+        self.typing = ctx.text_edit_focused();
         self.take_screenshot(&ctx);
     }
 }
@@ -1210,11 +1284,17 @@ impl App {
         match id {
             "save" => self.save(false),
             "ruler" => self.toggle_ruler(),
+            "move" => self.start_grab(),
             "guide" => self.toggle_guides(),
+            "dimension" => self.toggle_dimension(),
+            "texture" => self.menu_apply(MenuAct::TurnTexture),
             "open" => self.open.0 = !self.open.0,
             "undo" if undo => self.exec("undo", json!({})),
             "redo" if redo => self.exec("redo", json!({})),
-            "delete" => self.menu_apply(MenuAct::Delete),
+            "delete" => match self.dim_sel.take() {
+                Some(i) => self.exec("dimension.remove", json!({ "index": i })),
+                None => self.menu_apply(MenuAct::Delete),
+            },
             "grid" => {
                 self.settings.grid.on = !self.settings.grid.on;
                 self.settings.save();
@@ -1336,6 +1416,14 @@ impl App {
                             }
                             ui.end_row();
                         }
+                        if m.texture.is_some() {
+                            editors::caption(ui, "Picture");
+                            let mut turned = m.texture_turned;
+                            if ui.checkbox(&mut turned, i18n::t("turned by 90°")).on_hover_text(i18n::t("For a picture whose grain runs from left to right")).changed() {
+                                cmds.push(("material.set", json!({ "name": m.name, "texture_turned": turned })));
+                            }
+                            ui.end_row();
+                        }
                         // Empty means the general cutting parameters from the "Cutting" tab.
                         for (key, label, value, general) in [("trim", "Trim, mm", m.trim, self.params.trim), ("kerf", "Kerf, mm", m.kerf, self.params.kerf)] {
                             editors::caption(ui, label);
@@ -1378,7 +1466,7 @@ impl App {
                 });
             }
             let nm = &mut self.new_material;
-            let name_id = egui::Id::new("new_material_name");
+            let name_id = egui::Id::unique("new_material_name");
             let names: Vec<&str> = project.materials.iter().map(|m| m.name.as_str()).collect();
             // While not being edited the name is the first free one in this project ("Chipboard 16", else "Chipboard 16 (2)"…):
             // the form is shared by all tabs.
@@ -1461,7 +1549,7 @@ impl App {
                 });
             }
             let (n, t, w) = &mut self.new_edge;
-            let name_id = egui::Id::new("new_edge_name");
+            let name_id = egui::Id::unique("new_edge_name");
             let names: Vec<&str> = project.edges.iter().map(|e| e.name.as_str()).collect();
             if !ui.memory(|m| m.has_focus(name_id)) {
                 let free = free_name(n, &names);
@@ -1526,6 +1614,7 @@ impl App {
     /// Select a part (or clear the selection). With Ctrl, add it to or remove it from the selection.
     fn select(&mut self, part: Option<usize>) {
         let add = self.ctx_ctrl;
+        self.dim_sel = None;
         let Ok(parts) = &self.parts else { return };
         let sel = part.filter(|&i| i < parts.len()).map(|i| Sel::of(parts, i));
         match (sel, add) {
@@ -1556,6 +1645,70 @@ impl App {
     fn selected_all(&self) -> Vec<usize> {
         let Ok(parts) = &self.parts else { return Vec::new() };
         self.selection.iter().filter_map(|s| s.find(parts)).collect()
+    }
+
+    /// How "Place" puts a model of this type (`FurnType`) on the selected parts; `None` — like any other hardware. A model
+    /// without a type is judged by its name.
+    fn place_hosts(&self, kind: &str, name: &str) -> Result<Option<(place::PlaceKind, Value)>, &'static str> {
+        use place::PlaceKind::{Handle, Hinge};
+        let hinge = self.hinge_selection().map(|(door, body)| (Hinge, json!({ "door": door, "body": body })));
+        let handle = self.front_selection().map(|front| (Handle, json!({ "front": front })));
+        match dowel::hardware::category_of(kind, name) {
+            Some("hinge") if hinge.is_none() && handle.is_some() => Err("For a hinge select the door and, with Ctrl, the side panel (top, bottom) it hangs on"),
+            Some("handle") if handle.is_none() && hinge.is_some() => Err("For a handle select one front only"),
+            Some("hinge") => Ok(hinge),
+            Some("handle") => Ok(handle),
+            _ => Ok(None),
+        }
+    }
+
+    /// "Place" for hardware without rules of its own (a lock, a socket): on the selected part, else into the project.
+    fn place_plain(&mut self, path: &std::path::Path, right: f64) {
+        let on = match (&self.selection[..], &self.parts) {
+            ([one], Ok(parts)) => one.find(parts).map(|i| {
+                let p = &parts[i];
+                let nth = parts[..i].iter().filter(|q| q.owner == p.owner && q.id == p.id).count();
+                json!({ "owner": p.owner, "id": p.id, "nth": nth })
+            }),
+            _ => None,
+        };
+        let placed = on.is_some();
+        let Some(r) = self.exec_ret("furniture.add", json!({ "path": path, "position": [right, 0, 0], "on": on })) else { return };
+        // Selected at once: it can be dragged to its place.
+        self.selection.clear();
+        self.furniture_sel = r["id"].as_u64().map(|id| id as u32);
+        self.status = i18n::t(if placed { "Placed on the selected part: drag it to its place or type the numbers in “Properties”" } else { "Placed beside the model. To put it on a part, select one part first" });
+    }
+
+    /// A door and a carcass panel selected together: hinges go between them.
+    fn hinge_selection(&self) -> Option<(dowel::hardware::PartRef, dowel::hardware::PartRef)> {
+        let parts = self.parts.as_ref().ok()?;
+        if self.selection.len() != 2 || self.furniture_sel.is_some() {
+            return None;
+        }
+        let mut door = None;
+        let mut body = None;
+        for sel in &self.selection {
+            let i = sel.find(parts)?;
+            let part = dowel::hardware::PartRef { owner: sel.owner, id: sel.id, nth: sel.nth };
+            match parts[i].kind {
+                design::Kind::Door if door.is_none() => door = Some(part),
+                design::Kind::Body if body.is_none() => body = Some(part),
+                _ => return None,
+            }
+        }
+        Some((door?, body?))
+    }
+
+    /// One door or drawer front selected: a handle goes on it.
+    fn front_selection(&self) -> Option<dowel::hardware::PartRef> {
+        let parts = self.parts.as_ref().ok()?;
+        if self.selection.len() != 1 || self.furniture_sel.is_some() {
+            return None;
+        }
+        let sel = &self.selection[0];
+        let i = sel.find(parts)?;
+        matches!(parts[i].kind, design::Kind::Door | design::Kind::Drawer).then_some(dowel::hardware::PartRef { owner: sel.owner, id: sel.id, nth: sel.nth })
     }
 
     /// Objects to act on: a tree panel itself, a template part means the whole template.
@@ -1625,7 +1778,7 @@ impl App {
         }
     }
 
-    /// Objects that Delete removes: selected parts or the selected furniture.
+    /// Objects that Delete removes and the mouse drags: selected parts or the selected furniture.
     fn delete_targets(&self) -> Vec<u32> {
         let ids = self.targets();
         if ids.is_empty() { self.furniture_sel.into_iter().collect() } else { ids }
@@ -1663,6 +1816,9 @@ impl App {
         let explodable = ids.iter().any(|&id| self.explode_cmd(id).is_some());
         if ui.add_enabled(editable && explodable, egui::Button::new(crate::i18n::t("Explode"))).on_hover_text(crate::i18n::t("Block — contents to the project root; cabinet, corner unit, countertop — into separate panels")).clicked() {
             act = Some(MenuAct::Explode);
+        }
+        if ui.add_enabled(editable && !ids.is_empty(), egui::Button::new(crate::i18n::t("Turn the texture by 90°")).shortcut_text(self.settings.key_label("texture"))).clicked() {
+            act = Some(MenuAct::TurnTexture);
         }
         ui.menu_button(crate::i18n::t("Guide line at the edge"), |ui| {
             for (axis, high, label) in [(0, false, "Left edge"), (0, true, "Right edge"), (1, false, "Bottom edge"), (1, true, "Top edge"), (2, false, "Back edge"), (2, true, "Front edge")] {
@@ -1714,9 +1870,16 @@ impl App {
                 }
                 self.selection.clear();
             }
+            MenuAct::TurnTexture => {
+                let ids = self.targets();
+                if !ids.is_empty() && self.exec_ret("panel.turn_texture", json!({ "ids": ids })).is_some() {
+                    self.status = i18n::t("The texture is turned; cutting follows the new direction");
+                }
+            }
             MenuAct::Deselect => {
                 self.selection.clear();
                 self.furniture_sel = None;
+                self.dim_sel = None;
             }
             MenuAct::Guide(axis, high) => {
                 let Some((lo, hi)) = self.selection_bounds() else { return };
@@ -1789,10 +1952,19 @@ impl App {
         } else {
             let Some(s) = &mut self.session else { return };
             let r = rt.finish(s);
+            self.script_changed(&r);
             ScriptWin { name, rt: None, done: Some(r) }
         };
         self.script = Some(win);
         self.refresh();
+    }
+
+    /// A script's changes are unsaved edits like any other.
+    fn script_changed(&mut self, r: &script::Run) {
+        if r.error.is_none() && r.changes > 0 {
+            self.dirty = true;
+            self.edits = self.edits.saturating_add(1);
+        }
     }
 
     /// Script window: its forms, messages, "Apply" / "Cancel".
@@ -1841,7 +2013,11 @@ impl App {
             }
         }
         if apply && let (Some(rt), Some(s)) = (win.rt.take(), &mut self.session) {
-            win.done = Some(rt.finish(s));
+            let r = rt.finish(s);
+            self.script_changed(&r);
+            if let Some(win) = &mut self.script {
+                win.done = Some(r);
+            }
             self.refresh();
             return;
         }
@@ -1898,7 +2074,7 @@ impl App {
         for e in &self.library.errors {
             ui.colored_label(Color32::from_rgb(200, 40, 40), e);
         }
-        let editable = self.session.is_some();
+        let editable = self.session.is_some() && self.place_dialog.is_none();
         let right = self.free_x();
         if loading {
             ui.horizontal(|ui| {
@@ -1911,7 +2087,12 @@ impl App {
         let roots: Vec<PathBuf> = self.library.dirs.iter().map(PathBuf::from).collect();
         let place = library::show(ui, &roots, &self.library.models, &mut self.library.view, editable, &self.library.search, self.library.generation);
         if let Some(p) = place {
-            self.exec("furniture.add", json!({ "path": p, "position": [right, 0, 0] }));
+            let (kind, name) = self.library.models.iter().find(|m| m.path == p).map(|m| (m.kind.clone(), m.name.clone())).unwrap_or_default();
+            match self.place_hosts(&kind, &name) {
+                Ok(Some((kind, hosts))) => self.open_place_dialog(p, kind, hosts),
+                Ok(None) => self.place_plain(&p, right),
+                Err(e) => self.error = Some(e.into()),
+            }
         }
     }
 
@@ -1922,7 +2103,8 @@ impl App {
             self.furniture_sel = None;
             return;
         };
-        let lost = design::furniture_lost_holes(&s.project).into_iter().find(|(n, _)| *n == f.name).map_or(0, |x| x.1);
+        let (lost, uncut) = design::furniture_troubles(&s.project);
+        let lost = lost.into_iter().find(|(n, _)| *n == f.name).map_or(0, |x| x.1);
         let mut cmds: Cmds = Vec::new();
         ui.heading(crate::i18n::t(format!("Hardware “{}”", f.name)));
         editors::props(ui, "furn", |ui| {
@@ -1939,12 +2121,52 @@ impl App {
             editors::value_box(ui, format!("{} (missed panels: {lost})", f.holes.len()));
             ui.end_row();
             editors::caption(ui, "Origin X, Y, Z");
-            if let Some(o) = editors::position_editor(ui, fr.origin) {
+            if let Some(o) = editors::position_editor(ui, id, fr.origin) {
                 let d: [f64; 3] = std::array::from_fn(|k| o[k] - fr.origin[k]);
                 cmds.push(("object.move", json!({ "ids": [id], "d": d })));
             }
             ui.end_row();
+            if f.cut.is_some() || !f.source.is_empty() {
+                editors::caption(ui, "Cut-out");
+                ui.horizontal(|ui| match f.cut {
+                    None => {
+                        let tip = "Let the model into the panel it stands on: a through opening for its body, which goes along with it";
+                        if ui.button(i18n::t("Let into the panel")).on_hover_text(i18n::t(tip)).clicked() {
+                            cmds.push(("furniture.cut", json!({ "id": id })));
+                        }
+                    }
+                    Some(cut) => {
+                        let mut size = cut.size;
+                        let mut done = false;
+                        if cut.round {
+                            ui.label("⌀");
+                        }
+                        for v in &mut size[..if cut.round { 1 } else { 2 }] {
+                            let r = expr::add(ui, v, |d| d.range(1.0..=3000.0).speed(1.0));
+                            done |= r.drag_stopped() || r.changed() && !r.dragged();
+                        }
+                        if done && size != cut.size {
+                            cmds.push(("furniture.cut", json!({ "id": id, "size": size })));
+                        }
+                        if !cut.round {
+                            let mut radius = cut.radius;
+                            let r = expr::add(ui, &mut radius, |d| d.range(0.0..=cut.max_radius()).speed(0.5).prefix("R "));
+                            if (r.drag_stopped() || r.changed() && !r.dragged()) && radius != cut.radius {
+                                cmds.push(("furniture.cut", json!({ "id": id, "radius": radius })));
+                            }
+                            r.on_hover_text(i18n::t("Corner radius"));
+                        }
+                        if ui.button("×").on_hover_text(i18n::t("Remove the cut-out")).clicked() {
+                            cmds.push(("furniture.cut", json!({ "id": id, "remove": true })));
+                        }
+                    }
+                });
+                ui.end_row();
+            }
         });
+        if uncut.contains(&id) {
+            ui.colored_label(Color32::from_rgb(200, 40, 40), i18n::t("The cut-out does not fit here and is not made: move the model away from the edge or from another cut-out."));
+        }
         if lost > 0 {
             ui.colored_label(Color32::from_rgb(200, 40, 40), crate::i18n::t("Some holes hang in the air: push the model against a panel."));
         }
@@ -2093,6 +2315,11 @@ impl App {
             ui.heading(crate::i18n::t("Panel"));
             let vars = vec![(["L", bazis("alias.L")], p.size.0, "length"), (["W", bazis("alias.W")], p.size.1, "width"), (["T", bazis("alias.T")], p.thickness, "thickness")];
             expr::with_vars(vars, || editors::panel_editor(ui, &project, fp, (p.size.0, p.size.1, p.thickness), &mut cmds));
+            // Its position is in its block, which may be turned.
+            if let Some(world) = p.frame {
+                let home = fp.frame.origin;
+                editors::turn_shift(ui.ctx(), |d| world.dir(fp.frame.local(std::array::from_fn(|k| home[k] + d[k]))));
+            }
             ui.separator();
             ui.heading(crate::i18n::t("Edge facing"));
             let names: Vec<String> = project.edges.iter().map(|e| e.name.clone()).collect();
@@ -2138,7 +2365,7 @@ impl App {
                 ContourTool::Round | ContourTool::Chamfer => "Click a vertex to fillet or chamfer the corner.",
                 ContourTool::Hole => "Click inside the panel for a round cut-out centred there.",
             }));
-            if fp.segs.len() == 4 {
+            if p.rect_outline() {
                 ui.horizontal(|ui| {
                     ui.label(crate::i18n::t("Size:"));
                     let (mut a, mut b) = (p.size.0, p.size.1);
@@ -2177,6 +2404,9 @@ impl App {
                     }
                     _ => {}
                 }
+            }
+            for m in &fp.millings {
+                ui.label(m.label());
             }
             for (i, g) in fp.grooves.iter().enumerate() {
                 ui.horizontal(|ui| {
@@ -2259,6 +2489,7 @@ impl App {
 
     fn iso_view(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
         ui.add_space(4.0);
+        let mut toggled = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             ui.add_space(8.0);
@@ -2273,7 +2504,20 @@ impl App {
                 self.revision += 1;
             }
             self.open_toggle(ui);
+            if self.session.is_some() {
+                ui.separator();
+                let st = &mut self.settings;
+                for (icon, tip, hidden) in [(icons::Icon::Dimension, "Dimensions: show or hide", &mut st.hide_dimensions), (icons::Icon::Guides, "Guide lines: show or hide", &mut st.hide_guides)] {
+                    if icons::button(ui, icon, 26.0, tip, !*hidden).clicked() {
+                        *hidden = !*hidden;
+                        toggled = true;
+                    }
+                }
+            }
         });
+        if toggled {
+            self.settings.save();
+        }
         // Shared mode, furniture boxes and "Show all" for all views.
         let list = self.session.as_ref().map(|s| design::furniture(&s.project)).unwrap_or_default();
         let boxes: Vec<viewport::FurnView> = list
@@ -2291,10 +2535,10 @@ impl App {
             .collect();
         let refit = self.viewport.needs_fit();
         // Material textures: full name "Name\rArticle" → image and tile.
-        let textures: Vec<(String, String, [f64; 2])> = self.session.as_ref().map(|s| {
+        let textures: Vec<(String, String, [f64; 2], bool)> = self.session.as_ref().map(|s| {
             s.project.materials.iter().filter_map(|m| {
                 let full = if m.article.is_empty() { m.name.clone() } else { format!("{}\r{}", m.name, m.article) };
-                Some((full, m.texture.clone()?, m.texture_size.unwrap_or([1000.0, 1000.0])))
+                Some((full, m.texture.clone()?, m.texture_size.unwrap_or([1000.0, 1000.0]), m.texture_turned))
             }).collect()
         }).unwrap_or_default();
         self.viewport.textures = textures.clone();
@@ -2317,17 +2561,40 @@ impl App {
         let doors = self.show_doors;
         let selected = self.selected_all();
         // Parts hidden with the eye icon, by address in the list (the closure receives the part itself).
-        let hidden: std::collections::HashSet<*const Part> = self.hidden_parts().into_iter().map(|i| &parts[i] as *const Part).collect();
+        let hidden = self.hidden_parts();
+        // Dragged hardware takes its holes and openings along: the views that show it moved get the parts drilled there.
+        let offset = std::iter::once(&self.viewport).chain(&self.views).map(|v| v.drag_offset()).find(|d| *d != [0.0; 3]);
+        let dragged = offset.and_then(|d| dragged_parts(self.dragged.take(), self.session.as_ref()?, &self.viewport.moving, d, self.revision));
+        let hidden: std::collections::HashSet<*const Part> = std::iter::once(parts).chain(dragged.as_ref().map(|d| &d.parts)).flat_map(|list| hidden.iter().filter_map(move |&i| list.get(i).map(std::ptr::from_ref))).collect();
         let skip = |p: &Part| hidden.contains(&(p as *const Part)) || (!doors && matches!(p.kind, design::Kind::Door | design::Kind::Drawer));
-        let mesh = self.geometry.visible_mesh(parts, self.revision, skip, |i| {
-            if self.machining.off {
+        let machining = &self.machining;
+        let visibility = |parts: &[Part], i| {
+            if machining.off {
                 viewport::Machining::NONE
-            } else if self.machining.overrides.is_empty() {
+            } else if machining.overrides.is_empty() {
                 viewport::Machining::ALL
             } else {
-                self.machining.get(Sel::of(parts, i))
+                machining.get(Sel::of(parts, i))
             }
-        });
+        };
+        let mesh = self.geometry.visible_mesh(parts, self.revision, skip, |i| visibility(parts, i));
+        let dragged_mesh = if let Some(d) = &dragged {
+            Some(self.dragged_geometry.get_or_insert_default().visible_mesh(&d.parts, d.shown_as, skip, |i| visibility(&d.parts, i)))
+        } else {
+            self.dragged_geometry = None;
+            None
+        };
+        let shown = |v: &viewport::Viewport| match (&dragged, dragged_mesh) {
+            (Some(d), Some(mesh)) if v.drag_offset() == d.offset => (&d.parts, d.shown_as, mesh),
+            _ => (parts, self.revision, mesh),
+        };
+        // Dimensions of hidden parts are hidden with them.
+        if let Some(pr) = self.session.as_ref().map(|s| &s.project) {
+            let seen = |i: usize| pr.dimensions.get(i).and_then(|d| d.parts(parts)).is_some_and(|q| q.iter().all(|&k| !skip(&parts[k])));
+            for v in std::iter::once(&mut self.viewport).chain(self.views.iter_mut()) {
+                v.dimensions.retain(|d| seen(d.0));
+            }
+        }
         let mut clicks = Vec::new();
         if self.quad {
             // As in Bazis: front | left, top | axonometric.
@@ -2340,11 +2607,17 @@ impl App {
             };
             for (v, c) in self.views.iter_mut().zip(cells) {
                 if let Some(c) = c {
-                    clicks.push(ui.scope_builder(egui::UiBuilder::new().max_rect(c), |ui| v.show(ui, frame, parts, self.revision, &selected, skip, mesh)).inner);
+                    clicks.push(ui.scope_builder(egui::UiBuilder::new().max_rect(c), |ui| {
+                        let (parts, revision, mesh) = shown(v);
+                        v.show(ui, frame, parts, revision, &selected, skip, mesh)
+                    }).inner);
                 }
             }
             if let Some(c) = cells[3] {
-                clicks.push(ui.scope_builder(egui::UiBuilder::new().max_rect(c), |ui| self.viewport.show(ui, frame, parts, self.revision, &selected, skip, mesh)).inner);
+                clicks.push(ui.scope_builder(egui::UiBuilder::new().max_rect(c), |ui| {
+                    let (parts, revision, mesh) = shown(&self.viewport);
+                    self.viewport.show(ui, frame, parts, revision, &selected, skip, mesh)
+                }).inner);
             }
             // Button in the view corner: maximize to the whole area / restore the four views.
             for (i, c) in cells.iter().enumerate() {
@@ -2357,8 +2630,10 @@ impl App {
             }
             ui.allocate_rect(r, egui::Sense::hover());
         } else {
-            clicks.push(self.viewport.show(ui, frame, parts, self.revision, &selected, skip, mesh));
+            let (parts, revision, mesh) = shown(&self.viewport);
+            clicks.push(self.viewport.show(ui, frame, parts, revision, &selected, skip, mesh));
         }
+        self.dragged = dragged;
         let mut act = None;
         for (c, mut resp) in clicks {
             // The right click that turned the guide tool off doesn't open the menu as well.
@@ -2369,7 +2644,14 @@ impl App {
                 viewport::Click::Part(i) => self.select(Some(i)),
                 viewport::Click::Empty => self.select(None),
                 viewport::Click::Menu(hit) => self.menu_pick(hit),
+                viewport::Click::Point(p) if self.dim_tool.is_some() => self.dimension_point(p),
                 viewport::Click::Point(p) => self.ruler_point(p, false),
+                viewport::Click::DimPlace(s) => self.dimension_place(s),
+                viewport::Click::Dim(i) => {
+                    self.menu_apply(MenuAct::Deselect);
+                    self.dim_sel = Some(i);
+                }
+                viewport::Click::DimMove(i, offset) => self.exec("dimension.set", json!({ "index": i, "offset": offset })),
                 viewport::Click::Frame(found, add) => {
                     // Ctrl+Shift adds to the selection, Shift alone replaces it.
                     let Ok(parts) = &self.parts else { continue };
@@ -2390,11 +2672,17 @@ impl App {
                     }
                 }
                 viewport::Click::Move(d) => {
-                    let ids = self.targets();
+                    let ids = self.delete_targets();
                     if !ids.is_empty() {
                         self.exec("object.move", json!({ "ids": ids, "d": d }));
                     }
                 }
+                viewport::Click::Grab(d) => {
+                    if let Some(g) = &mut self.grab {
+                        g.mouse = d;
+                    }
+                }
+                viewport::Click::PutDown => self.put_down(),
                 viewport::Click::Furniture(id, right) => {
                     // A cabinet's leg carries the cabinet's id: the click selects the whole cabinet.
                     // Never as hardware: Delete would then remove the whole cabinet.
@@ -2411,7 +2699,10 @@ impl App {
                 }
                 c @ (viewport::Click::GuideAdd(..) | viewport::Click::GuideCatch(_) | viewport::Click::GuideAt(..)) => self.guide_click(c),
                 viewport::Click::GuideSet(i, at) => self.exec("guide.set", json!({ "index": i, "at": at })),
-                viewport::Click::ToolCancel => (self.guiding, self.guide_drag, self.guide_place, self.fill, self.drawing) = (None, None, None, None, None),
+                viewport::Click::ToolCancel => {
+                    self.leave_tools();
+                    self.guide_place = None;
+                }
                 viewport::Click::Fill(at) => self.fill_at(at),
                 viewport::Click::Draw(plane, size, position) => self.draw_at(plane, size, position),
                 viewport::Click::None => {}
@@ -2522,19 +2813,13 @@ impl App {
         let Some(path) = self.screenshot.clone() else { return };
         self.frames += 1;
         if self.frames == self.shot_frames {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
-        }
-        let image = ctx.input(|i| {
-            i.events.iter().find_map(|e| match e {
-                egui::Event::Screenshot { image, .. } => Some(image.clone()),
-                _ => None,
-            })
-        });
-        if let Some(img) = image {
-            if let Err(e) = save_png(&path, &img) {
-                eprintln!("screenshot: {e}");
-            }
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            let window = ctx.clone();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
+                if let Err(e) = save_png(&path, &img) {
+                    eprintln!("screenshot: {e}");
+                }
+                window.send_viewport_cmd(egui::ViewportCommand::Close);
+            })));
         }
         ctx.request_repaint();
     }
@@ -2542,18 +2827,86 @@ impl App {
 
 fn save_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String> {
     let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
-    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), img.size[0] as u32, img.size[1] as u32);
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), img.width() as u32, img.height() as u32);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
     let mut w = enc.write_header().map_err(|e| e.to_string())?;
-    let data: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+    let data: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_array()).collect();
     w.write_image_data(&data).map_err(|e| e.to_string())
+}
+
+/// The parts drilled for hardware that is being dragged.
+struct Dragged {
+    id: u32,
+    offset: [f64; 3],
+    /// Of the parts it was made from, and the one the views know it by.
+    revision: u64,
+    shown_as: u64,
+    parts: Vec<Part>,
+}
+
+/// The parts as they will be with the hardware `moving` put down `offset` away; `was` — the last answer. `None` when
+/// something else is dragged: its holes go along by themselves.
+fn dragged_parts(was: Option<Dragged>, s: &Session, moving: &[u32], offset: [f64; 3], revision: u64) -> Option<Dragged> {
+    let &[id] = moving else { return None };
+    // Counted down from the top, away from the real ones.
+    let shown_as = was.as_ref().map_or(u64::MAX, |w| w.shown_as.wrapping_sub(1).max(u64::MAX / 2));
+    if was.as_ref().is_some_and(|w| (w.id, w.offset, w.revision) == (id, offset, revision)) {
+        return was;
+    }
+    if !design::furniture(&s.project).iter().any(|(f, _)| f.id == id && (!f.holes.is_empty() || f.cut.is_some())) {
+        return None;
+    }
+    let mut there = Session::new(s.project.clone());
+    there.execute("object.move", &json!({ "ids": [id], "d": offset })).ok()?;
+    Some(Dragged { id, offset, revision, shown_as, parts: design::build(&there.project).ok()? })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{App, MenuAct, Sel, free_name};
-    use serde_json::json;
+    use super::*;
+
+    /// "Place" goes by what the model is and says what is missing in the selection.
+    #[test]
+    fn place_goes_by_the_model() {
+        let mut app = App { session: Some(Session::new(Project::new("Place"))), ..App::default() };
+        app.exec("material.add", json!({ "name": "Board", "thickness": 16 }));
+        app.exec("cabinet.add", json!({ "width": 600, "height": 720, "depth": 500, "material": "Board", "doors": 1 }));
+        let kind = |app: &App, k: &str| app.place_hosts(k, "model").map(|h| h.map(|(kind, _)| kind == place::PlaceKind::Hinge));
+        assert_eq!(kind(&app, "Hinge"), Ok(None), "nothing selected: just into the project");
+        let (side, door) = (Sel { owner: 1, id: 0, nth: 0 }, Sel { owner: 1, id: 0, nth: 4 });
+        app.selection = vec![door];
+        assert!(kind(&app, "Hinge").is_err(), "the side panel is missing");
+        assert_eq!((kind(&app, "Handle"), kind(&app, ""), kind(&app, "Basket")), (Ok(Some(false)), Ok(None), Ok(None)));
+        // Without a type the name tells: a lock is not a handle.
+        let named = |n: &str| app.place_hosts("", n).map(|h| h.is_some());
+        assert_eq!((named("Handle 128"), named("Lock with a handle")), (Ok(true), Ok(false)));
+        app.selection = vec![door, side];
+        assert!(kind(&app, "Handle").is_err());
+        assert_eq!((kind(&app, "Hinge"), kind(&app, "")), (Ok(Some(true)), Ok(None)));
+    }
+
+    /// Dragged hardware is shown with its hole under it; boards take their holes along themselves.
+    #[test]
+    fn holes_go_with_dragged_hardware() {
+        let mut s = Session::new(Project::new("Drag"));
+        s.execute("material.add", &json!({ "name": "Top", "thickness": 38 })).unwrap();
+        s.execute("countertop.add", &json!({ "material": "Top", "length": 1000, "depth": 600 })).unwrap();
+        s.project.objects.push(design::Object::Furniture(design::Furniture {
+            id: 50, name: "Lamp".into(), kind: String::new(), source: String::new(),
+            frame: dowel::geom::Frame { origin: [300.0, 38.0, 200.0], ..dowel::geom::Frame::IDENTITY },
+            holes: vec![dowel::panel::WorldHole { pos: [0.0; 3], dir: [0.0, -1.0, 0.0], diameter: 20.0, depth: 10.0 }], lo: [-9.0; 3], hi: [9.0; 3], cut: None,
+        }));
+        let x = |p: &[Part]| p[0].panel.frame.unwrap().apply(p[0].panel.holes[0].pos)[0];
+        assert!(dragged_parts(None, &s, &[1], [40.0, 0.0, 0.0], 3).is_none());
+        let a = dragged_parts(None, &s, &[50], [40.0, 0.0, 0.0], 3).unwrap();
+        assert!((x(&a.parts) - 340.0).abs() < 1e-6 && a.shown_as != 3);
+        let first = a.shown_as;
+        let a = dragged_parts(Some(a), &s, &[50], [40.0, 0.0, 0.0], 3).unwrap();
+        assert_eq!(a.shown_as, first, "nothing changed: the picture is kept");
+        let a = dragged_parts(Some(a), &s, &[50], [41.0, 0.0, 0.0], 3).unwrap();
+        assert!((x(&a.parts) - 341.0).abs() < 1e-6 && a.shown_as != first);
+    }
 
     #[test]
     fn free_name_skips_taken() {

@@ -55,7 +55,7 @@ pub fn analyze(p: &Project) -> Result<Vec<Problem>, String> {
             let Some((lo, hi)) = overlap(&parts[i], &parts[j]) else { continue };
             // A part in another's groove (back panel in a side panel groove) is not an intersection: the whole overlap is in the groove.
             let corners: Vec<[f64; 3]> = (0..8).map(|c| std::array::from_fn(|k| if c >> k & 1 == 0 { lo[k] } else { hi[k] })).collect();
-            let in_groove = |p: &Part| p.panel.frame.is_some_and(|f| p.panel.grooves.iter().any(|g| corners.iter().all(|&c| g.contains(f.local(c), 0.01))));
+            let in_groove = |p: &Part| p.panel.frame.is_some_and(|f| p.panel.grooves.iter().cloned().chain(p.panel.millings.iter().flat_map(|m| m.envelopes(p.panel.thickness))).any(|g| corners.iter().all(|&c| g.contains(f.local(c), 0.01))));
             if in_groove(&parts[i]) || in_groove(&parts[j]) {
                 continue;
             }
@@ -78,6 +78,10 @@ pub fn analyze(p: &Project) -> Result<Vec<Problem>, String> {
     }
     for (name, n) in furniture_lost_holes(p) {
         out.push(Problem { kind: "Hardware", message: format!("“{name}”: {n} holes hit no panel"), parts: Vec::new() });
+    }
+    for id in super::cutout::uncut(p) {
+        let name = super::furniture(p).into_iter().find(|(f, _)| f.id == id).map_or(String::new(), |(f, _)| f.name);
+        out.push(Problem { kind: "Hardware", message: format!("“{name}”: its cut-out does not fit where it stands and is not made"), parts: Vec::new() });
     }
     for (i, part) in parts.iter().enumerate() {
         let name = crate::panel::material_name(&part.panel.material);

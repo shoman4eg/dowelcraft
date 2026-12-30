@@ -614,7 +614,7 @@ fn furniture_drills_panels() {
     s.project.objects.push(Object::Furniture(Furniture {
         id: 50, name: "Runner".into(), kind: "Drawer".into(), source: String::new(),
         frame: Frame { origin: [16.0, 100.0, 0.0], ..Frame::IDENTITY },
-        holes: vec![hole(37.0), hole(261.0)], lo: [0.0; 3], hi: [12.0, 45.0, 300.0],
+        holes: vec![hole(37.0), hole(261.0)], lo: [0.0; 3], hi: [12.0, 45.0, 300.0], cut: None,
     }));
     let parts = build(&s.project).unwrap();
     let p = parts.iter().find(|p| p.id == side).unwrap();
@@ -1017,6 +1017,43 @@ fn doors_and_drawers_open() {
     assert!(clashes(&parts, &motions(&parts, &[])).is_empty());
 }
 
+#[test]
+fn up_and_down_doors_open() {
+    use super::motion::{Motion, clashes, moved, motions, turned};
+    let mut s = Session::new(Project::new("Horizontal hinges"));
+    s.execute("material.add", &json!({"name": "Chipboard 16", "thickness": 16})).unwrap();
+    s.execute("cabinet.add", &json!({"width": 600, "height": 720, "depth": 500, "material": "Chipboard 16", "plinth": 0, "doors": 1})).unwrap();
+    let parts = build(&s.project).unwrap();
+    let door = (0..parts.len()).find(|&i| parts[i].kind == Kind::Door).unwrap();
+    let d = &parts[door];
+    let (bottom, top, front) = (d.origin[1], d.origin[1] + d.size[1], d.origin[2] + d.size[2]);
+    let top_hinge = [d.origin[0] + 100.0, top - 14.0, d.origin[2]];
+    let bottom_hinge = [d.origin[0] + 100.0, bottom + 14.0, d.origin[2]];
+    let top_motion = motions(&parts, &[top_hinge])[door].unwrap();
+    let bottom_motion = motions(&parts, &[bottom_hinge])[door].unwrap();
+    assert!(matches!(top_motion, Motion::SwingX { y, z, side } if y == top && z == front && side == -1.0));
+    assert!(matches!(bottom_motion, Motion::SwingX { y, z, side } if y == bottom && z == front && side == 1.0));
+    let f = 90.0 / super::motion::DOOR_ANGLE;
+    let top_far = moved(top_motion, f, [d.origin[0], bottom, d.origin[2]]);
+    let bottom_far = moved(bottom_motion, f, [d.origin[0], top, d.origin[2]]);
+    assert!((top_far[1] - (top - d.size[2])).abs() < 1e-6 && (top_far[2] - (front + d.size[1])).abs() < 1e-6, "{top_far:?}");
+    assert!((bottom_far[1] - (bottom + d.size[2])).abs() < 1e-6 && (bottom_far[2] - (front + d.size[1])).abs() < 1e-6, "{bottom_far:?}");
+    assert_eq!(moved(top_motion, f, [d.origin[0], top, front]), [d.origin[0], top, front]);
+    assert_eq!(moved(bottom_motion, f, [d.origin[0], bottom, front]), [d.origin[0], bottom, front]);
+    let top_normal = turned(top_motion, f, [0.0, 0.0, 1.0]);
+    let bottom_normal = turned(bottom_motion, f, [0.0, 0.0, 1.0]);
+    assert!((top_normal[1] - 1.0).abs() < 1e-6 && top_normal[2].abs() < 1e-6);
+    assert!((bottom_normal[1] + 1.0).abs() < 1e-6 && bottom_normal[2].abs() < 1e-6);
+    let mut obstacle = d.clone();
+    obstacle.kind = Kind::Body;
+    obstacle.origin = [d.origin[0], top, front + 100.0];
+    obstacle.size = [d.size[0], 100.0, 100.0];
+    let pair = vec![d.clone(), obstacle];
+    let hit = clashes(&pair, &motions(&pair, &[top_hinge]));
+    assert_eq!(hit, [0, 1]);
+    assert!(clashes(&pair, &motions(&pair, &[bottom_hinge])).is_empty());
+}
+
 /// Guide lines: added (the same place twice is one line), moved, removed, saved in the file as "x"/"y"/"z", undone.
 #[test]
 fn guide_lines() {
@@ -1090,6 +1127,10 @@ fn fastener_scheme_editor_commands_are_atomic() {
     let before = s.project.clone();
     assert!(s.execute("fastener.def_remove", &json!({"name": "Nail 2x30 zinc"})).unwrap_err().contains("in use"));
     assert_eq!(s.project, before);
+    // A reference written with the article counts as well.
+    s.project.cabinets[0].fastener = Some("Nail 2x30 zinc\rA-1".into());
+    assert!(s.execute("fastener.def_remove", &json!({"name": "Nail 2x30 zinc"})).unwrap_err().contains("in use"));
+    s.project = before.clone();
     let mut conflict = renamed.clone();
     conflict["name"] = json!("Confirmat 7x50");
     assert!(s.execute("fastener.def", &conflict).is_err());
@@ -1109,4 +1150,404 @@ fn fastener_scheme_editor_commands_are_atomic() {
     assert_eq!(s.project.def("Confirmat 7x50").unwrap().price, 0.0);
     s.execute("undo", &json!({})).unwrap();
     assert_eq!(s.project.def("Confirmat 7x50").unwrap().price, 12.5);
+}
+
+/// Built-in schemes keep their names (cabinet shelves look “Shelf support 5” up) and can be restored in a fresh project.
+#[test]
+fn builtin_fastener_schemes() {
+    let mut s = Session::new(Project::new("Built-in"));
+    s.execute("fastener.def_remove", &json!({"name": "Confirmat 7x50"})).unwrap();
+    let mut d = serde_json::to_value(s.project.def("Shelf support 5").unwrap()).unwrap();
+    d["name"] = json!("Pin 5");
+    d["rename_from"] = json!("Shelf support 5");
+    assert!(s.execute("fastener.def", &d).unwrap_err().contains("cannot be renamed"));
+    // A composite scheme cannot contain itself, also under its old name.
+    d["name"] = json!("Set");
+    d.as_object_mut().unwrap().remove("rename_from");
+    d["items"] = json!([["Dowel 8x30", 2]]);
+    s.execute("fastener.def", &d).unwrap();
+    d["name"] = json!("Set 2");
+    d["rename_from"] = json!("Set");
+    d["items"] = json!([["Set", 1]]);
+    let before = s.project.clone();
+    assert!(s.execute("fastener.def", &d).is_err());
+    assert_eq!(s.project, before);
+}
+
+/// Placed models take another file only if it has the holes they were placed with.
+#[test]
+fn furniture_relink_checks_the_holes() {
+    let dir = std::env::temp_dir().join(format!("dowel-relink-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Two models: a drilled panel and an empty one.
+    let model = |name: &str, holes: bool| {
+        let mut m = Session::new(Project::new(name));
+        m.execute("material.add", &json!({"name": "Board", "thickness": 16})).unwrap();
+        m.execute("cabinet.add", &json!({"width": 600, "height": 720, "depth": 500, "material": "Board", "fastener": if holes { json!("Confirmat 7x50") } else { json!(null) }})).unwrap();
+        let path = dir.join(format!("{name}.fr3d"));
+        crate::write(&path, crate::export::b3d(&m.project).unwrap()).unwrap();
+        path.display().to_string()
+    };
+    let (drilled, empty) = (model("drilled", true), model("empty", false));
+    let holes = crate::library::read(std::path::Path::new(&drilled)).unwrap().holes;
+    assert!(!holes.is_empty());
+    let furniture = |id| crate::design::Furniture { id, name: "Handle".into(), kind: "Handle".into(), source: "old/H.fr3d".into(), frame: Frame::IDENTITY, holes: holes.clone(), lo: [0.0; 3], hi: [0.0; 3], cut: None };
+    let mut s = Session::new(Project::new("Relink"));
+    s.project.objects.push(Object::Block(Block { id: 10, name: "Group".into(), frame: Frame::IDENTITY, children: vec![Object::Furniture(furniture(11))] }));
+    s.project.objects.push(Object::Furniture(furniture(12)));
+    let before = s.project.clone();
+    assert!(s.execute("furniture.relink", &json!({"map": [{"from": "old/H.fr3d", "to": empty}]})).unwrap_err().contains("other holes"));
+    assert!(s.execute("furniture.relink", &json!({"map": [{"from": "old/H.fr3d", "to": "missing.fr3d"}]})).is_err());
+    assert_eq!(s.project, before);
+    assert_eq!(s.execute("furniture.relink", &json!({"map": [{"from": "old/H.fr3d", "to": drilled}]})).unwrap(), json!({"changed": 2}));
+    assert_eq!(furniture_sources(&s.project), vec![drilled.clone(), drilled]);
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(s.project, before);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn furniture_sources(project: &Project) -> Vec<String> {
+    fn walk(list: &[Object], out: &mut Vec<String>) {
+        for object in list {
+            match object {
+                Object::Furniture(furniture) => out.push(furniture.source.clone()),
+                Object::Block(block) => walk(&block.children, out),
+                Object::Panel(_) => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&project.objects, &mut out);
+    out
+}
+
+/// Dimensions hold on to part corners through moves, resizing, exploding and undo, and go away with their part.
+#[test]
+fn dimensions_follow_the_parts() {
+    let mut s = Session::new(Project::new("Dimensions"));
+    s.execute("material.add", &json!({"name": "Board", "thickness": 16})).unwrap();
+    let mut cabinet = |x: f64| {
+        let id = s.execute("cabinet.add", &json!({"width": 600, "height": 700, "depth": 500, "material": "Board", "plinth": 0, "position": [x, 0, 0]})).unwrap()["id"].clone();
+        s.execute("shelf.add", &json!({"cabinet": id, "height": 300})).unwrap();
+        id
+    };
+    cabinet(0.0);
+    let two = cabinet(600.0);
+    let shown = |s: &Session| {
+        let parts = build(&s.project).unwrap();
+        s.project.dimensions.iter().map(|d| d.place(&parts).unwrap()).collect::<Vec<_>>()
+    };
+    let lengths = |s: &Session| shown(s).iter().map(|p| p.length().round()).collect::<Vec<_>>();
+    let parts = build(&s.project).unwrap();
+    // Outer top corners of the sides at the front.
+    let top = |owner: &Value, name: &str, right: bool| {
+        let p = parts.iter().find(|p| json!(p.owner) == *owner && p.panel.name == name).unwrap();
+        [p.origin[0] + if right { p.size[0] } else { 0.0 }, p.origin[1] + p.size[1], p.origin[2] + p.size[2]]
+    };
+    let (left, right) = (top(&two, "Left side", false), top(&two, "Right side", true));
+    // The left corner is shared with the neighbour's right side: both ends go to one cabinet.
+    s.execute("dimension.add", &json!({"a": left, "b": right, "axis": "x", "offset": [0, 100, 0]})).unwrap();
+    let floor = [left[0], left[1] - 700.0, left[2]];
+    assert!(s.execute("dimension.add", &json!({"a": left, "b": [1.0, 2.0, 3.0]})).unwrap_err().contains("no part corner"));
+    assert!(s.execute("dimension.add", &json!({"a": left, "b": right, "axis": "y"})).is_err());
+    s.execute("dimension.add", &json!({"a": floor, "b": right})).unwrap();
+    assert_eq!(lengths(&s), [600.0, 922.0]);
+    assert_eq!(shown(&s)[0].line[0], [left[0], left[1] + 100.0, left[2]]);
+
+    s.execute("object.move", &json!({"ids": [two], "d": [50, 0, 0]})).unwrap();
+    assert_eq!((lengths(&s), shown(&s)[0].a[0]), (vec![600.0, 922.0], left[0] + 50.0));
+    s.execute("cabinet.set", &json!({"id": two, "width": 800})).unwrap();
+    assert_eq!(lengths(&s)[0], 800.0);
+
+    // A shelf under another one: the dimension stays on its own.
+    let shelf = build(&s.project).unwrap().into_iter().find(|p| json!(p.owner) == two && p.panel.name == "Shelf").unwrap();
+    let hi: [f64; 3] = std::array::from_fn(|k| shelf.origin[k] + shelf.size[k]);
+    s.execute("dimension.add", &json!({"a": [hi[0], shelf.origin[1], hi[2]], "b": hi, "axis": "y"})).unwrap();
+    s.execute("shelf.add", &json!({"cabinet": two, "height": 100})).unwrap();
+    assert_eq!(shown(&s)[2].b, hi);
+
+    // Saved and read back; exploded into panels.
+    assert_eq!(Project::load(&s.project.save()).unwrap().dimensions, s.project.dimensions);
+    s.execute("cabinet.explode", &json!({"id": two})).unwrap();
+    assert_eq!(lengths(&s)[..2], [800.0, 1063.0]);
+    assert!(s.project.dimensions.iter().all(|d| d.a.id != 0 && d.b.id != 0));
+    s.execute("dimension.set", &json!({"index": 0, "offset": [0, 0, 40]})).unwrap();
+    assert_eq!(shown(&s)[0].line[0][2], left[2] + 40.0);
+
+    let id = s.project.dimensions[0].b.id;
+    s.execute("object.remove", &json!({"ids": [id]})).unwrap();
+    assert_eq!(s.project.dimensions.len(), 1, "only the shelf's own is left");
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(s.project.dimensions.len(), 3);
+    s.execute("dimension.remove", &json!({"index": 1})).unwrap();
+    s.execute("dimension.clear", &json!({})).unwrap();
+    assert!(s.project.dimensions.is_empty());
+}
+
+/// A removed shelf takes its dimension along, a neighbour's stays; a shelf where another one stood is not taken for it.
+#[test]
+fn dimensions_do_not_jump_to_other_parts() {
+    let mut s = Session::new(Project::new("Jump"));
+    s.execute("material.add", &json!({"name": "Board", "thickness": 16})).unwrap();
+    let id = s.execute("cabinet.add", &json!({"width": 600, "height": 900, "depth": 500, "material": "Board", "plinth": 0})).unwrap()["id"].clone();
+    for h in [300, 600] {
+        s.execute("shelf.add", &json!({"cabinet": id, "height": h})).unwrap();
+    }
+    let shelves = |s: &Session| build(&s.project).unwrap().into_iter().filter(|p| p.panel.name == "Shelf").collect::<Vec<_>>();
+    for p in shelves(&s) {
+        let hi: [f64; 3] = std::array::from_fn(|k| p.origin[k] + p.size[k]);
+        s.execute("dimension.add", &json!({"a": p.origin, "b": [hi[0], p.origin[1], p.origin[2]], "axis": "x"})).unwrap();
+    }
+    let at = |s: &Session| s.project.dimensions.iter().map(|d| d.place(&build(&s.project).unwrap()).unwrap().a[1]).collect::<Vec<_>>();
+    let before = at(&s);
+    let step = before[1] - before[0];
+    // Moved by the shelf spacing.
+    s.execute("object.move", &json!({"ids": [id], "d": [0, step, 0]})).unwrap();
+    assert_eq!(at(&s), [before[1], before[1] + step]);
+    s.execute("shelf.remove", &json!({"cabinet": id, "index": 0})).unwrap();
+    assert_eq!(at(&s), [before[1] + step]);
+    // A plinth comes and the other parts move up at once.
+    let bottom = build(&s.project).unwrap().into_iter().find(|p| p.panel.name == "Bottom").unwrap();
+    s.execute("dimension.add", &json!({"a": bottom.origin, "b": [bottom.origin[0] + bottom.size[0], bottom.origin[1], bottom.origin[2]], "axis": "x"})).unwrap();
+    s.execute("cabinet.set", &json!({"id": id, "plinth": 100})).unwrap();
+    assert_eq!(s.project.dimensions.len(), 2);
+    assert_eq!(at(&s)[1], build(&s.project).unwrap().into_iter().find(|p| p.panel.name == "Bottom").unwrap().origin[1]);
+}
+
+/// Mirrored and turned panels keep their dimensions between the same corners.
+#[test]
+fn dimensions_turn_with_their_panels() {
+    let mut s = Session::new(Project::new("Turn"));
+    s.execute("material.add", &json!({"name": "Board", "thickness": 16})).unwrap();
+    let mut panel = |x: f64| s.execute("panel.add", &json!({"material": "Board", "plane": "front", "size": [300, 200], "position": [x, 0, 0]})).unwrap()["id"].clone();
+    let (one, two) = (panel(0.0), panel(400.0));
+    s.execute("dimension.add", &json!({"a": [300, 0, 0], "b": [400, 0, 0], "axis": "x", "offset": [0, -50, 0]})).unwrap();
+    let shown = |s: &Session| s.project.dimensions[0].place(&build(&s.project).unwrap()).unwrap();
+    // The gap stays the gap.
+    s.execute("object.mirror", &json!({"ids": [one, two], "axis": "x", "at": 0})).unwrap();
+    assert_eq!((shown(&s).length().round(), shown(&s).a[0].round(), shown(&s).b[0].round()), (100.0, -300.0, -400.0));
+    s.execute("object.rotate", &json!({"ids": [one, two], "axis": "z", "angle": 90, "center": [0, 0, 0]})).unwrap();
+    assert_eq!((s.project.dimensions[0].axis, shown(&s).length().round()), (Some(1), 100.0));
+    s.execute("object.rotate", &json!({"ids": [one, two], "axis": "z", "angle": 30, "center": [0, 0, 0]})).unwrap();
+    assert_eq!((s.project.dimensions[0].axis, shown(&s).length().round()), (None, 100.0));
+    // A width between corners at different heights is not a straight line: turned, it goes.
+    s.execute("undo", &json!({})).unwrap();
+    s.execute("dimension.add", &json!({"a": s.project.dimensions[0].place(&build(&s.project).unwrap()).unwrap().a, "b": s.project.dimensions[0].place(&build(&s.project).unwrap()).unwrap().b})).unwrap();
+    let p = build(&s.project).unwrap().remove(0);
+    let hi: [f64; 3] = std::array::from_fn(|k| p.origin[k] + p.size[k]);
+    s.execute("dimension.add", &json!({"a": p.origin, "b": [hi[0], hi[1], p.origin[2]], "axis": "x"})).unwrap();
+    s.execute("object.rotate", &json!({"ids": [one, two], "axis": "z", "angle": 30, "center": [0, 0, 0]})).unwrap();
+    assert_eq!(s.project.dimensions.len(), 2);
+    for _ in 0..3 {
+        s.execute("undo", &json!({})).unwrap();
+    }
+    // One of them mirrored in place: its far side becomes the measured one.
+    s.execute("undo", &json!({})).unwrap();
+    s.execute("undo", &json!({})).unwrap();
+    s.execute("object.mirror", &json!({"ids": [one], "axis": "x", "at": 150})).unwrap();
+    assert_eq!(shown(&s).length().round(), 400.0);
+}
+
+/// Width, height, depth, sections and front heights by one command; a second time adds nothing.
+#[test]
+fn usual_dimensions_of_cabinets() {
+    let mut s = Session::new(Project::new("Usual"));
+    s.execute("material.add", &json!({"name": "Board", "thickness": 16})).unwrap();
+    let mut cabinet = |x: f64, height: f64| s.execute("cabinet.add", &json!({"width": 600, "height": height, "depth": 500, "material": "Board", "plinth": 0, "position": [x, 0, 0]})).unwrap()["id"].clone();
+    let (one, two, high) = (cabinet(0.0, 700.0), cabinet(600.0, 700.0), cabinet(1200.0, 2000.0));
+    s.execute("partition.add", &json!({"cabinet": two, "x": 200})).unwrap();
+    s.execute("door.add", &json!({"at": [300, 300], "material": "Board", "double": true})).unwrap();
+    let sizes = |s: &Session| {
+        let parts = build(&s.project).unwrap();
+        let mut v: Vec<(usize, f64)> = s.project.dimensions.iter().map(|d| (d.axis.unwrap(), d.place(&parts).unwrap().length().round())).collect();
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v
+    };
+    s.execute("dimension.usual", &json!({"ids": [one]})).unwrap();
+    let door = build(&s.project).unwrap().iter().find(|p| p.kind == Kind::Door).unwrap().size[1].round();
+    // Two leaves have one height.
+    assert_eq!(sizes(&s), [(0, 600.0), (1, door), (1, 700.0), (2, 500.0)]);
+    s.execute("dimension.usual", &json!({})).unwrap();
+    // The first one had its depth already, the last of the row gets one; equal neighbours have one height.
+    let all = sizes(&s);
+    let of = |axis: usize| all.iter().filter(|d| d.0 == axis).map(|d| d.1).collect::<Vec<_>>();
+    assert_eq!((of(1), of(2)), (vec![door, 700.0, 2000.0], vec![500.0, 500.0]));
+    let widths = of(0);
+    assert_eq!((widths.len(), widths[0] + widths[1] + 3.0 * 16.0, &widths[2..]), (5, 600.0, &[600.0, 600.0, 600.0][..]));
+    assert_eq!(s.execute("dimension.usual", &json!({"ids": [high]})).unwrap()["added"], 0);
+    assert_eq!(sizes(&s), all);
+}
+
+/// Drawer boxes are not partitions, a shelf put in the opening is not a cabinet, loose boards that touch are one.
+#[test]
+fn usual_dimensions_of_other_units() {
+    let new = || {
+        let mut s = Session::new(Project::new("Other"));
+        s.execute("material.add", &json!({"name": "Board", "thickness": 16})).unwrap();
+        s
+    };
+    let sizes = |s: &mut Session| {
+        s.execute("dimension.usual", &json!({})).unwrap();
+        let parts = build(&s.project).unwrap();
+        let mut v: Vec<(usize, f64)> = s.project.dimensions.iter().map(|d| (d.axis.unwrap(), d.place(&parts).unwrap().length().round())).collect();
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v
+    };
+    let mut s = new();
+    s.execute("cabinet.add", &json!({"width": 600, "height": 700, "depth": 500, "material": "Board", "plinth": 0, "drawers": [0, 0, 0]})).unwrap();
+    let got = sizes(&mut s);
+    assert_eq!((got.iter().filter(|d| d.0 == 0).count(), got.iter().filter(|d| d.0 == 1).count()), (1, 4), "{got:?}");
+
+    // One tall drawer: its sides are higher than half of the cabinet.
+    let mut s = new();
+    s.execute("cabinet.add", &json!({"width": 600, "height": 700, "depth": 500, "material": "Board", "plinth": 0, "drawers": [0]})).unwrap();
+    assert_eq!(sizes(&mut s).iter().filter(|d| d.0 == 0).count(), 1);
+
+    // Doors and drawers of the second cabinet are its own, not the first one's.
+    let mut s = new();
+    for x in [0, 600] {
+        s.execute("cabinet.add", &json!({"width": 600, "height": 700, "depth": 500, "material": "Board", "plinth": 0, "position": [x, 0, 0]})).unwrap();
+    }
+    s.execute("partition.add", &json!({"cabinet": 2, "x": 300})).unwrap();
+    s.execute("drawers.add", &json!({"at": [750, 100], "material": "Board", "heights": [0, 0], "mount": "half"})).unwrap();
+    s.execute("door.add", &json!({"at": [1050, 100], "material": "Board", "mount": "half"})).unwrap();
+    let parts = build(&s.project).unwrap();
+    let list = crate::design::dimension::usual(&parts, &[2], &[]);
+    let heights = list.iter().filter(|d| d.axis == Some(1)).count();
+    assert_eq!((heights, list.iter().filter(|d| d.axis == Some(0)).count()), (4, 3), "its height, two drawers and the door; its width and two sections");
+
+    let mut s = new();
+    s.execute("cabinet.add", &json!({"width": 600, "height": 700, "depth": 500, "material": "Board", "plinth": 0})).unwrap();
+    s.execute("panel.fill", &json!({"material": "Board", "plane": "horizontal", "at": [300, 300]})).unwrap();
+    assert_eq!(sizes(&mut s), [(0, 600.0), (1, 700.0), (2, 500.0)]);
+
+    // Two sides, a top and a bottom drawn one by one, and a board aside.
+    let mut s = new();
+    for (plane, size, at) in [("vertical", [500, 700], [0, 0, 0]), ("vertical", [500, 700], [784, 0, 0]), ("horizontal", [768, 500], [16, 0, 0]), ("horizontal", [768, 500], [16, 684, 0]), ("front", [300, 300], [2000, 0, 0])] {
+        s.execute("panel.add", &json!({"material": "Board", "plane": plane, "size": size, "position": at})).unwrap();
+    }
+    assert_eq!(sizes(&mut s), [(0, 800.0), (1, 700.0), (2, 500.0)]);
+}
+
+/// The grain turns for panels and whole blocks; the cut size turns with it.
+#[test]
+fn texture_turns_by_a_right_angle() {
+    let mut s = Session::new(Project::new("Grain"));
+    s.execute("material.add", &json!({"name": "Board", "thickness": 16})).unwrap();
+    let id = s.execute("panel.add", &json!({"material": "Board", "plane": "front", "size": [300, 700], "texture": "Default"})).unwrap()["id"].clone();
+    let block = s.execute("block.create", &json!({"ids": [id]})).unwrap()["id"].clone();
+    let look = |s: &Session| { let p = build(&s.project).unwrap().remove(0).panel; (p.texture, p.cut_size()) };
+    assert_eq!(look(&s), (Texture::Default, (700.0, 300.0)));
+    assert_eq!(s.execute("panel.turn_texture", &json!({"ids": [block]})).unwrap()["turned"], 1);
+    assert_eq!(look(&s), (Texture::Horizontal, (300.0, 700.0)));
+    s.execute("panel.turn_texture", &json!({"ids": [id]})).unwrap();
+    assert_eq!(look(&s), (Texture::Vertical, (700.0, 300.0)));
+    let cabinet = s.execute("cabinet.add", &json!({"width": 600, "height": 700, "depth": 500, "material": "Board"})).unwrap()["id"].clone();
+    assert!(s.execute("panel.turn_texture", &json!({"ids": [cabinet]})).unwrap_err().contains("Explode"));
+}
+
+/// A lock on a door, a socket in a worktop, a plate on a side: turned by their holes, in the middle of the face.
+#[test]
+fn hardware_goes_on_the_selected_part() {
+    use crate::hardware::put_on;
+    let mut s = Session::new(Project::new("On"));
+    s.execute("material.add", &json!({"name": "Board", "thickness": 16})).unwrap();
+    s.execute("cabinet.add", &json!({"width": 600, "height": 700, "depth": 500, "material": "Board", "plinth": 0, "doors": 1})).unwrap();
+    let parts = build(&s.project).unwrap();
+    let part = |name: &str| parts.iter().find(|p| p.panel.name == name).unwrap();
+    let model = |into: [f64; 3], at: [f64; 3]| crate::library::ModelInfo {
+        path: Default::default(),
+        name: String::new(),
+        kind: String::new(),
+        thumbnail: None,
+        holes: vec![crate::panel::WorldHole { pos: at, dir: into, diameter: 3.0, depth: 5.0 }],
+        lo: [-50.0; 3],
+        hi: [50.0; 3],
+        mesh: Vec::new(),
+    };
+    for (name, middle, outside) in [("Door", 300.0, [0.0, 0.0, 1.0]), ("Bottom", 300.0, [0.0, 1.0, 0.0]), ("Left side", 300.0, [-1.0, 0.0, 0.0]), ("Right side", 300.0, [1.0, 0.0, 0.0])] {
+        let p = part(name);
+        for (into, at) in [([0.0, 0.0, -1.0], [10.0, 20.0, 0.0]), ([0.0, -1.0, 0.0], [0.0, -5.0, 3.0]), ([-1.0, 0.0, 0.0], [2.0, 0.0, 0.0])] {
+            let f = put_on(&model(into, at), p, middle).unwrap();
+            let (got, hole) = (f.dir(into), f.apply(at));
+            for k in 0..3 {
+                assert!((got[k] + outside[k]).abs() < 1e-9, "{name} {into:?}: drilled along {got:?}");
+                let face = p.origin[k] + if outside[k] > 0.0 { p.size[k] } else if outside[k] < 0.0 { 0.0 } else { p.size[k] / 2.0 };
+                assert!((hole[k] - face).abs() < 1e-6, "{name} {into:?}: the hole at {hole:?}");
+            }
+        }
+    }
+    // Drawn upright, a lock stays upright on a door.
+    let f = put_on(&model([0.0, 0.0, -1.0], [0.0; 3]), part("Door"), 300.0).unwrap();
+    assert_eq!((f.x, f.y), ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]));
+}
+
+/// In a turned block an object goes where it is moved, not along the block's own axes.
+#[test]
+fn moving_inside_a_turned_block() {
+    let mut s = Session::new(Project::new("Turned block"));
+    s.execute("material.add", &json!({"name": "Board", "thickness": 16})).unwrap();
+    let id = s.execute("panel.add", &json!({"material": "Board", "plane": "front", "size": [300, 200]})).unwrap()["id"].clone();
+    let block = s.execute("block.create", &json!({"ids": [id]})).unwrap()["id"].clone();
+    s.execute("object.rotate", &json!({"ids": [block], "axis": "y", "angle": 90, "center": [0, 0, 0]})).unwrap();
+    let at = |s: &Session| build(&s.project).unwrap()[0].origin;
+    let before = at(&s);
+    s.execute("object.move", &json!({"ids": [id], "d": [100, 20, 5]})).unwrap();
+    let after = at(&s);
+    assert!((0..3).all(|k| (after[k] - before[k] - [100.0, 20.0, 5.0][k]).abs() < 1e-6), "{before:?} → {after:?}");
+}
+
+/// The round opening of a socket is a cutout through a worktop of any thickness; it goes with the socket, also after
+/// the worktop is exploded, and stays a plain hole over the edge.
+#[test]
+fn a_socket_cuts_the_worktop_through() {
+    use crate::contour::Seg;
+    let mut s = Session::new(Project::new("Socket"));
+    s.execute("material.add", &json!({"name": "Worktop 38", "thickness": 38})).unwrap();
+    let top = s.execute("countertop.add", &json!({"material": "Worktop 38", "length": 1000, "depth": 600, "position": [0, 800, 0]})).unwrap()["id"].as_u64().unwrap() as u32;
+    let socket = |id: u32, diameter: f64, low: f64| Object::Furniture(Furniture {
+        id, name: "Socket".into(), kind: String::new(), source: String::new(),
+        frame: Frame { origin: [300.0, 838.0, 200.0], ..Frame::IDENTITY },
+        holes: vec![crate::panel::WorldHole { pos: [0.0; 3], dir: [0.0, -1.0, 0.0], diameter, depth: 18.0 }],
+        lo: [-70.0, low, -70.0], hi: [70.0, 3.0, 70.0], cut: None,
+    });
+    let look = |s: &Session| {
+        let p = build(&s.project).unwrap().remove(0).panel;
+        let circles: Vec<_> = p.segs.iter().filter_map(|q| if let Seg::Circle { c, r } = *q { Some((p.frame.unwrap().apply([c[0], c[1], 0.0]), r)) } else { None }).collect();
+        (circles, p.holes.len())
+    };
+    // The model ends inside the board, or it is a hinge cup: a hole.
+    for (diameter, low) in [(120.0, -30.0), (35.0, -100.0)] {
+        s.project.objects = vec![socket(50, diameter, low)];
+        assert_eq!((look(&s).0.len(), look(&s).1), (0, 1), "{diameter} {low}");
+    }
+    s.project.objects = vec![socket(50, 120.0, -100.0)];
+    let at = |s: &Session, x: f64| {
+        let (c, holes) = look(s);
+        assert_eq!((c.len(), holes), (1, 0));
+        assert!((c[0].0[0] - x).abs() < 1e-6 && (c[0].0[2] - 200.0).abs() < 1e-6 && c[0].1 == 60.0, "{c:?}");
+    };
+    at(&s, 300.0);
+    s.execute("object.move", &json!({"ids": [50], "d": [100, 0, 0]})).unwrap();
+    at(&s, 400.0);
+    // A second one on the same spot adds nothing to the contour.
+    s.project.objects.push(socket(51, 120.0, -100.0));
+    s.execute("object.move", &json!({"ids": [51], "d": [100, 0, 0]})).unwrap();
+    assert_eq!((look(&s).0.len(), look(&s).1), (1, 1));
+    s.execute("object.remove", &json!({"ids": [51]})).unwrap();
+    // Exploded: still one opening, and it is the socket's.
+    s.execute("countertop.explode", &json!({"id": top})).unwrap();
+    at(&s, 400.0);
+    s.execute("object.move", &json!({"ids": [50], "d": [50, 0, 0]})).unwrap();
+    at(&s, 450.0);
+    // A panel with cutouts of its own is resized around them, but not across them.
+    let id = build(&s.project).unwrap()[0].id;
+    s.execute("panel.cutout", &json!({"id": id, "center": [800, 300], "radius": 50})).unwrap();
+    s.execute("panel.resize", &json!({"id": id, "size": [900, 600]})).unwrap();
+    assert!(s.execute("panel.resize", &json!({"id": id, "size": [820, 600]})).is_err());
+    s.execute("panel.box", &json!({"id": id, "lo": [0, 800, 0], "hi": [950, 838, 600]})).unwrap();
+    assert_eq!(look(&s).0.len(), 2, "the size handles keep the cutouts too");
+    let d = 940.0 - look(&s).0.iter().find(|c| c.1 == 60.0).unwrap().0[0];
+    s.execute("object.move", &json!({"ids": [50], "d": [d, 0, 0]})).unwrap();
+    assert!(look(&s).0.iter().all(|c| c.1 != 60.0), "over the edge it is not a cutout");
 }

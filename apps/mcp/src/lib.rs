@@ -92,10 +92,12 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {
              "sheet": {"type": "array", "items": {"type": "number"}, "description": "default sheet [length, width]"},
              "kerf": {"type": "number"}, "trim": {"type": "number"}}}},
-        {"name": "export", "description": "Save a document: cards_html (cutting maps and “Panels for production”), raskroy_xml (a BAZIS-Raskroy project), spec_csv, smeta_csv, b3d (a Bazis-Mebelshchik model from your project), drawings_html (assembly and part drawings with holes), obj (a 3D model for visualisation, with a .mtl next to it).",
+        {"name": "export", "description": "Save a document: cards_html (cutting maps and “Panels for production”), raskroy_xml (a BAZIS-Raskroy project), spec_csv, smeta_csv, b3d (a Bazis-Mebelshchik model from your project), drawings_html (assembly and part drawings with holes), obj (a 3D model for visualisation, with a .mtl next to it), cnc (programs for CNC machines; path is a new or empty folder, formats — which machines, all by default, banded — parts come to the machine already edge-banded, false by default).",
          "inputSchema": {"type": "object", "properties": {
-             "kind": {"type": "string", "enum": ["cards_html", "raskroy_xml", "spec_csv", "smeta_csv", "b3d", "drawings_html", "obj"]},
-             "path": {"type": "string"}}, "required": ["kind", "path"]}},
+             "kind": {"type": "string", "enum": ["cards_html", "raskroy_xml", "spec_csv", "smeta_csv", "b3d", "drawings_html", "obj", "cnc"]},
+             "path": {"type": "string"},
+             "formats": {"type": "array", "items": {"type": "string", "enum": dowel::cnc::FORMATS.map(|f| f.ext)}},
+             "banded": {"type": "boolean"}}, "required": ["kind", "path"]}},
         {"name": "render_iso", "description": "A 3D picture (PNG, axonometric from front-right-top) of the project or a Bazis model.",
          "inputSchema": {"type": "object", "properties": {
              "width": {"type": "integer", "description": "picture width, pixels (900 by default)"},
@@ -230,7 +232,7 @@ impl Server {
                     path.display(),
                     job.panels.len(),
                     if self.session.is_some() { "" } else { " (a Bazis model, read-only)" }
-                );
+                ) + &job.warning().map(|w| format!("\n{w}")).unwrap_or_default();
                 self.job = job;
                 self.path = Some(path);
                 Ok(text(msg))
@@ -239,7 +241,7 @@ impl Server {
                 let path = PathBuf::from(str_arg("path")?);
                 let job = Job::open(&path)?;
                 let p = job.import();
-                let msg = t(format!("Imported parts: {}, materials: {}. Save it with project_save and a .dcraft path.", p.panels().len(), p.materials.len()));
+                let msg = t(format!("Imported parts: {}, materials: {}. Save it with project_save and a .dcraft path.", p.panels().len(), p.materials.len())) + &job.warning().map(|w| format!("\n{w}")).unwrap_or_default();
                 self.session = Some(Session::new(p));
                 self.path = None;
                 self.refresh();
@@ -251,7 +253,7 @@ impl Server {
                     Some(p) => PathBuf::from(p),
                     None => self.path.clone().filter(|p| dowel::design::is_project_file(p)).ok_or_else(|| t("give a path"))?,
                 };
-                dowel::write(&path, s.project.save()).map_err(|e| format!("{}: {e}", path.display()))?;
+                dowel::write(&path, s.project.save_for(&path)).map_err(|e| format!("{}: {e}", path.display()))?;
                 self.path = Some(path.clone());
                 Ok(text(t(format!("Saved: {}", path.display()))))
             }
@@ -310,6 +312,17 @@ impl Server {
                     "smeta_csv" => dowel::report::materials_csv(&job.estimate(1.2)).into_bytes(),
                     "drawings_html" => dowel::report::document_html(&job.name, &dowel::drawing::drawings(&job::parts(job)?, &job.name), "").into_bytes(),
                     "b3d" => dowel::export::b3d(job.project.as_ref().ok_or_else(|| t("b3d is written from your own project: open or import one"))?)?,
+                    // A folder: a program per part side for each machine format.
+                    "cnc" => {
+                        let names: Vec<&str> = a.get("formats").and_then(Value::as_array).map(|l| l.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+                        let formats = dowel::cnc::formats(&names).map_err(t)?;
+                        let saved = dowel::cnc::save(job, &formats, a.get("banded").and_then(Value::as_bool).unwrap_or(false), &path)?;
+                        let mut out = t(format!("parts {}, programs {} → {}", saved.parts, saved.programs, path.display()));
+                        if !saved.notes.is_empty() {
+                            out += &format!("\n{}\n{}", t("not in the programs:"), saved.notes.join("\n"));
+                        }
+                        return Ok(text(out));
+                    }
                     "obj" => {
                         dowel::obj::save(&path, &job::parts(job)?, job.project.as_ref(), &job.name)?;
                         return Ok(text(t(format!("Saved: {}", path.display()))));

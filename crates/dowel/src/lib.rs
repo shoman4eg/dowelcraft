@@ -1,12 +1,14 @@
 //! dowel-craft core: reading Bazis-Mebelshchik models, parts list, sheet cutting.
 
 pub mod b3d;
+pub mod cnc;
 pub mod contour;
 pub mod design;
 pub mod drawing;
 pub mod export;
 pub mod fasteners;
 pub mod geom;
+pub mod hardware;
 pub mod job;
 pub mod library;
 pub mod i18n;

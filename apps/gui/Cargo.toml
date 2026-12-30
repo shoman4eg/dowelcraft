@@ -18,9 +18,9 @@ dowel-craft-cli = { path = "../cli" }
 dowel-craft-mcp = { path = "../mcp" }
 serde = { workspace = true }
 serde_json = { workspace = true }
-eframe = "0.36"
-egui = "0.36"
-craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "15ed713b8fc622302a7f2920f710cec7d261fa9a" }
+eframe = "0.38"
+egui = "0.38"
+craft-ui = { path = "../../crates/craft-ui" }
 rfd = "0.17"
 png = "0.17"
 boolmesh = "0.2.3"

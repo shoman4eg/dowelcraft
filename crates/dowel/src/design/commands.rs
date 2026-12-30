@@ -19,6 +19,11 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("guide.clear", "remove every guide line"),
     ("guide.hide_all", "hide every guide line (they stay in the project)"),
     ("guide.show_all", "show every guide line"),
+    ("dimension.add", "{a: [x,y,z], b: [x,y,z], axis?: x|y|z, offset?: [dx,dy,dz]} → {index}. A dimension between two part corners, along an axis or straight without it; offset — where its line is, from the first corner. It follows the parts and goes away with them"),
+    ("dimension.set", "{index, offset: [dx,dy,dz]} — move a dimension's line"),
+    ("dimension.remove", "{index}"),
+    ("dimension.usual", "{ids?: objects, all by default} → {added}. The usual dimensions of cabinets: width, height, depth, sections, the height of the fronts; those already there are not repeated"),
+    ("dimension.clear", "remove every dimension"),
     ("material.add", "{name, thickness, article?, sheet?: [length, width], coef?, trim?: edge trim, kerf?: saw kerf, price?: per m², price_per_sheet?: true — show the price per sheet, weight?: kg per m²}"),
     ("material.set", "{name, ...fields} — change a material"),
     ("material.replace", "{from, to, ids?} → {changed} — replace a material everywhere (carcass, doors, back panels, countertops, panels) or only in objects ids; changed counts template fields and panels"),
@@ -64,15 +69,19 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("fastener.remove", "{id}"),
     ("door.add", "{at: [x, y] a point in the opening in the front view, material, mount?: overlay|half|inset (overlay by default), double?: true, gap?: 2, edge?, hinges?: left|right|none} → {block id}. A door with hinges: a ⌀35 cup in the door, the plate in the side; the number of hinges depends on height"),
     ("drawers.add", "{at, material, heights: [fronts, bottom up; 0 — auto, sharing the rest of the opening], mount?: overlay|half|inset, gap?: 2, depth?: runner length, bottom?: bottom material, edge?} → {block id}. Drawers into an opening: boxes, fronts, runners with drilling in the sides"),
-    ("furniture.add", "{path: a .fr3d file, position?: [x,y,z] min corner of the box, name?} → {id}. A hardware model: its holes go into the panels it touches; move it with object.move/rotate"),
-    ("fastener.def", "{name, holes: [{panel: a|b, at, at_t?, at_tb?, dir, diameter, depth, depth_t?}], offset, step, min, max, grid?: 32 — spacing a multiple of it, centred, rows?: [below, above] — spare holes in A, rename_from?} — save a fastener scheme; rename_from atomically renames it and updates model references"),
+    ("furniture.add", "{path: a .fr3d file, position?: [x,y,z] min corner of the box, on?: PartRef — screwed to the middle of this part's face, name?} → {id}. A hardware model: its holes go into the panels it touches; move it with object.move/rotate"),
+    ("fastener.def", "{name, holes: [{panel: a|b, at, at_t?, at_tb?, dir, diameter, depth, depth_t?}], offset, step, min, max, grid?: 32 — spacing a multiple of it, centred, rows?: [below, above] — spare holes in A, rename_from?} — save a fastener scheme; rename_from: old name — renames a custom scheme and moves the model's references to the new name"),
     ("fastener.def_remove", "{name} — delete an unused custom scheme or restore a modified built-in scheme"),
+    ("furniture.place", "{path, hosts: {front: PartRef} | {door, body: PartRef}, layout?} → {id, count, ...}; a PartRef is `ref` from “parts”. {front} — a door or drawer front gets a handle; layout: {orientation?: auto|horizontal|vertical, anchor?: {horizontal?: center|left|right|auto, horizontal_offset?: 50, vertical?: center|top|bottom, vertical_offset?: 50}}: offsets run from the front's edge to the middle of the screws, auto — opposite the hinges. {door, body} — an overlay door gets hinges on a side, top or bottom panel at its edge; layout: {count? | count_rules?: [{max_span, count}], end_offset?: 100, system32?, grid_origin?: 0 from the panel's end}. Refused when the model is not recognised or a hole would land wrong"),
+    ("furniture.cut", "{id, size?: [w, h], radius?: of the corners, round?: bool — a circle as wide as w, remove?: true} → {size, radius, round}. Lets a placed model (a socket) into the panel it stands on: a through cut-out for its body with 1 mm around, or of the given size; it moves and goes away with the model"),
+    ("furniture.relink", "{map: [{from, to}]} → {changed} — another file for placed hardware models; refused if the new model lacks their holes"),
     ("panel.set", "{id, name?, material?, frame?: {origin, x, y, z}, ...fields} — a panel of the object tree"),
+    ("panel.turn_texture", "{ids: panels or blocks} → {turned}. Turns the grain of the panels by 90°: in 3D, in the parts list and in cutting"),
     ("panel.remove", "{id}"),
     ("block.set", "{id, name?, frame?} — a block of the object tree"),
     ("block.remove", "{id} — a block with all its contents"),
     ("cabinet.explode", "{id} — explode a cabinet: its parts become panels of a block with the same number (likewise corner.explode, countertop.explode)"),
-    ("parts", "the parts list: name, material, length, width, thickness, cabinet"),
+    ("parts", "the parts list: ref {owner,id,nth}, name, kind, material, length, width, thickness, origin, size, cabinet"),
     ("check", "model check: overlapping panels, fasteners and hardware without a panel, parts larger than a sheet → [{kind, message, parts}]"),
     ("undo", "undo the last change"),
     ("redo", "redo what was undone"),
@@ -135,10 +144,14 @@ impl Session {
                 return Ok(Value::Array(
                     parts
                         .iter()
-                        .map(|part| {
+                        .enumerate()
+                        .map(|(i, part)| {
+                            let nth = parts[..i].iter().filter(|p| p.owner == part.owner && p.id == part.id).count();
                             let (l, w) = part.panel.cut_size();
                             json!({
+                                "ref": {"owner": part.owner, "id": part.id, "nth": nth},
                                 "pos": part.panel.pos, "name": part.panel.name, "owner": part.owner,
+                                "kind": part.kind, "origin": part.origin, "size": part.size,
                                 "material": crate::panel::material_name(&part.panel.material),
                                 "length": l, "width": w, "thickness": part.panel.thickness,
                             })
@@ -156,7 +169,10 @@ impl Session {
         }
         let mut next = self.project.clone();
         let out = apply(&mut next, cmd, p)?;
-        build(&next)?;
+        let parts = build(&next)?;
+        if !next.dimensions.is_empty() && next != self.project {
+            super::dimension::follow(&mut next.dimensions, &build(&self.project).unwrap_or_default(), &parts);
+        }
         // Nothing changed (a guide line where one already is): no empty undo step.
         if next != self.project {
             self.undo.push(std::mem::replace(&mut self.project, next));
@@ -219,6 +235,38 @@ fn item<T: Item>(list: &mut Vec<T>, next_id: u32, cmd: &str, p: &Value, what: &s
 fn apply(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String> {
     match cmd {
         "project.rename" => pr.name = s(p, "name")?.into(),
+        "dimension.add" => {
+            let point = |k: &str| p.get(k).cloned().and_then(|v| serde_json::from_value::<[f64; 3]>(v).ok()).filter(|v| v.iter().all(|c| c.is_finite()));
+            let (a, b) = (point("a").ok_or("a: [x, y, z]")?, point("b").ok_or("b: [x, y, z]")?);
+            let axis = match p.get("axis").filter(|v| !v.is_null()) {
+                None => None,
+                Some(v) => Some(["x", "y", "z"].iter().position(|n| v.as_str() == Some(n)).ok_or("axis: x, y or z")?),
+            };
+            let offset = if p.get("offset").is_some() { point("offset").ok_or("offset: [dx, dy, dz]")? } else { [0.0; 3] };
+            if super::dimension::Placed::new(a, b, axis, offset).length() < 0.1 {
+                return Err("the two corners are at the same place along this axis".into());
+            }
+            let (a, b) = super::dimension::anchors(&build(pr)?, a, b)?;
+            pr.dimensions.push(super::dimension::Dimension { a, b, axis, offset });
+            return Ok(json!({ "index": pr.dimensions.len() - 1 }));
+        }
+        "dimension.set" | "dimension.remove" => {
+            let i = idx(p, "index")?;
+            let d = pr.dimensions.get_mut(i).ok_or_else(|| format!("no dimension {i}"))?;
+            if cmd == "dimension.remove" {
+                pr.dimensions.remove(i);
+            } else {
+                d.offset = p.get("offset").cloned().and_then(|v| serde_json::from_value::<[f64; 3]>(v).ok()).filter(|v| v.iter().all(|c| c.is_finite())).ok_or("offset: [dx, dy, dz]")?;
+            }
+        }
+        "dimension.usual" => {
+            let ids: Vec<u32> = p.get("ids").filter(|v| !v.is_null()).map_or(Ok(Vec::new()), |v| serde_json::from_value(v.clone()).map_err(|e| format!("ids: {e}")))?;
+            let new = super::dimension::usual(&build(pr)?, &ids, &pr.dimensions);
+            let added = new.len();
+            pr.dimensions.extend(new);
+            return Ok(json!({ "added": added }));
+        }
+        "dimension.clear" => pr.dimensions.clear(),
         "guide.add" => {
             let g: Guide = serde_json::from_value(p.clone()).map_err(|e| format!("guide: {e}"))?;
             if let Some(i) = pr.guides.iter().position(|o| o.axis == g.axis && (o.at - g.at).abs() < 0.5) {
@@ -399,14 +447,27 @@ fn apply(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String> {
                 Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("position: {e}"))?,
                 None => [0.0; 3],
             };
+            // The model's bounding box min corner lands at `position`.
+            let mut frame = Frame { origin: std::array::from_fn(|k| position[k] - m.lo[k]), ..Frame::IDENTITY };
+            if let Some(on) = p.get("on").filter(|v| !v.is_null()) {
+                let on: crate::hardware::PartRef = serde_json::from_value(on.clone()).map_err(|e| format!("on: {e}"))?;
+                let parts = build(pr)?;
+                let part = on.resolve(&parts)?;
+                let same = parts.iter().filter(|q| q.owner == part.owner);
+                let (lo, hi) = same.fold((f64::MAX, f64::MIN), |(lo, hi), q| (lo.min(q.origin[0]), hi.max(q.origin[0] + q.size[0])));
+                // A door is an object of its own: outside is away from the middle of the whole model.
+                let (lo, hi) = if hi - lo > 100.0 { (lo, hi) } else { parts.iter().fold((lo, hi), |(lo, hi), q| (lo.min(q.origin[0]), hi.max(q.origin[0] + q.size[0]))) };
+                frame = crate::hardware::put_on(&m, part, (lo + hi) / 2.0)?;
+            }
             let id = pr.next_id();
             let name = p.get("name").and_then(Value::as_str).map_or(m.name.clone(), str::to_string);
-            // The model's bounding box min corner lands at `position`.
-            let origin = std::array::from_fn(|k| position[k] - m.lo[k]);
-            pr.objects.push(Object::Furniture(Furniture { id, name, kind: m.kind, source: path.to_string(), frame: Frame { origin, ..Frame::IDENTITY }, holes: m.holes, lo: m.lo, hi: m.hi }));
+            pr.objects.push(Object::Furniture(Furniture { id, name, kind: m.kind, source: path.to_string(), frame, holes: m.holes, lo: m.lo, hi: m.hi, cut: None }));
             return Ok(json!({ "id": id }));
         }
+        "furniture.place" => return crate::hardware::place_fr3d(pr, p),
         "fastener.add" | "fastener.remove" | "fastener.set" | "fastener.auto" | "fastener.def" | "fastener.def_remove" => return fastener_cmd(pr, cmd, p),
+        "furniture.cut" => return super::cutout::command(pr, p),
+        "furniture.relink" => return furniture_relink(pr, p),
         "panel.contour" | "panel.corner" | "panel.cutout" | "panel.resize" | "panel.box" => return shape::command(pr, cmd, p),
         "object.move" | "object.rotate" | "object.mirror" | "object.copy" | "object.remove" | "object.reparent" | "block.create" | "block.explode" => return actions::command(pr, cmd, p),
         "cabinet.explode" | "corner.explode" | "countertop.explode" => return explode(pr, idx(p, "id")? as u32),
@@ -421,6 +482,31 @@ fn apply(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String> {
                 }
                 _ => return Err(format!("no {} {id}", if cmd == "panel.set" { "part" } else { "block" })),
             }
+        }
+        "panel.turn_texture" => {
+            let ids: Vec<u32> = serde_json::from_value(field(p, "ids")?.clone()).map_err(|e| format!("ids: {e}"))?;
+            fn turn(list: &mut [Object], ids: &[u32], inside: bool) -> usize {
+                let one = |o: &mut Object| {
+                    let here = inside || ids.contains(&o.id());
+                    match o {
+                        Object::Block(b) => turn(&mut b.children, ids, here),
+                        Object::Panel(x) if here => {
+                            // Without a direction it looks as if along the longer side.
+                            let (w, h) = crate::contour::bounds(&x.segs).map_or((0.0, 0.0), |(lo, hi)| (hi[0] - lo[0], hi[1] - lo[1]));
+                            let up = x.texture == Texture::Vertical || x.texture == Texture::Default && h > w;
+                            x.texture = if up { Texture::Horizontal } else { Texture::Vertical };
+                            1
+                        }
+                        _ => 0,
+                    }
+                };
+                list.iter_mut().map(one).sum()
+            }
+            let turned = turn(&mut pr.objects, &ids, false);
+            if turned == 0 {
+                return Err("only separate panels can be turned: a cabinet's own parts after “Explode”".into());
+            }
+            return Ok(json!({ "turned": turned }));
         }
         "panel.remove" | "block.remove" => {
             let id = idx(p, "id")? as u32;
@@ -444,7 +530,18 @@ fn explode(pr: &mut Project, id: u32) -> Result<Value, String> {
         .or_else(|| pr.corners.iter().find(|c| c.id == id).map(|c| c.name.clone()))
         .or_else(|| pr.countertops.iter().find(|c| c.id == id).map(|c| c.name.clone()))
         .ok_or_else(|| format!("no cabinet, corner unit or countertop {id}"))?;
-    let parts: Vec<Part> = build(pr)?.into_iter().filter(|p| p.owner == id).collect();
+    // Without the hardware: it stays in the project and goes on drilling and cutting the panels itself.
+    fn bare(list: &mut Vec<Object>) {
+        list.retain_mut(|o| {
+            if let Object::Block(b) = o {
+                bare(&mut b.children);
+            }
+            !matches!(o, Object::Furniture(_))
+        });
+    }
+    let mut boards = pr.clone();
+    bare(&mut boards.objects);
+    let parts: Vec<Part> = build(&boards)?.into_iter().filter(|p| p.owner == id).collect();
     let mut children = Vec::new();
     let mut ids = pr.next_id()..;
     for (next, part) in ids.by_ref().zip(parts) {
@@ -464,6 +561,7 @@ fn explode(pr: &mut Project, id: u32) -> Result<Value, String> {
             edges: part.panel.edges,
             holes: part.panel.holes,
             grooves: part.panel.grooves,
+            millings: part.panel.millings,
             kind: part.kind,
             frame: part.panel.frame.ok_or("a part without a position")?,
         }));
@@ -480,63 +578,76 @@ fn explode(pr: &mut Project, id: u32) -> Result<Value, String> {
     Ok(json!({ "id": id }))
 }
 
+/// Other files for placed models (moved, collected beside the project). The holes are kept in the project, so a model
+/// with other holes would show one thing and drill another: refused.
+fn furniture_relink(pr: &mut Project, p: &Value) -> Result<Value, String> {
+    #[derive(Deserialize)]
+    struct Link {
+        from: String,
+        to: String,
+    }
+    fn walk(list: &mut [Object], from: &str, to: &str, model: &crate::library::ModelInfo) -> Result<usize, String> {
+        let mut changed = 0;
+        for object in list {
+            match object {
+                Object::Furniture(f) if f.source == from => {
+                    let near = |a: &[f64; 3], b: &[f64; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 0.01);
+                    let kept = |h: &crate::panel::WorldHole| model.holes.iter().any(|m| near(&h.pos, &m.pos) && near(&h.dir, &m.dir) && (h.diameter - m.diameter).abs() < 0.01 && (h.depth - m.depth).abs() < 0.01);
+                    if !f.holes.iter().all(kept) {
+                        return Err(format!("“{}” has other holes than “{}”: delete the old model and place the new one", model.name, f.name));
+                    }
+                    f.source = to.to_string();
+                    changed += 1;
+                }
+                Object::Block(b) => changed += walk(&mut b.children, from, to, model)?,
+                _ => {}
+            }
+        }
+        Ok(changed)
+    }
+    let links: Vec<Link> = serde_json::from_value(p.get("map").cloned().unwrap_or_default()).map_err(|e| format!("furniture.relink: {e}"))?;
+    let mut changed = 0;
+    for link in links {
+        let model = crate::library::read(std::path::Path::new(&link.to))?;
+        changed += walk(&mut pr.objects, &link.from, &link.to, &model)?;
+    }
+    Ok(json!({ "changed": changed }))
+}
+
 /// Fasteners: `fastener.add` (between two panels), `fastener.auto` (on all panel joints),
 /// `fastener.remove`, `fastener.def` (add or replace a fastener in the library).
 fn fastener_cmd(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String> {
     match cmd {
         "fastener.def" => {
-            let rename_from = p.get("rename_from").and_then(Value::as_str).map(str::to_string);
-            let d: crate::fasteners::Def = serde_json::from_value(p.clone()).map_err(|e| format!("fastener: {e}"))?;
-            let name = d.name.trim();
-            if name.is_empty() {
-                return Err("fastener: a non-empty name is required".into());
-            }
-            if d.holes.is_empty() || !(d.step.is_finite() && d.step > 0.0 && d.offset.is_finite() && d.offset >= 0.0 && d.min >= 1 && d.max >= d.min) {
-                return Err("fastener: holes, step > 0, offset ≥ 0, 1 ≤ min ≤ max are required".into());
-            }
-            if !(d.grid >= 0.0 && d.grid.is_finite()) || d.rows.iter().any(|&r| r > 10) || !(d.price.is_finite() && d.price >= 0.0) {
-                return Err("fastener: grid ≥ 0, a finite price ≥ 0 and at most 10 spare holes each way are required".into());
-            }
-            for h in &d.holes {
-                let finite = h.at.iter().chain(&h.at_t).chain(&h.at_tb).chain(&h.dir).all(|v| v.is_finite());
-                let direction = h.dir.iter().map(|v| v * v).sum::<f64>();
-                if !matches!(h.panel, 'a' | 'b') || !finite || !h.diameter.is_finite() || h.diameter <= 0.0 || !h.depth.is_finite() || h.depth < 0.0 || !h.depth_t.is_finite() || (direction - 1.0).abs() > 1e-6 {
-                    return Err("fastener: every hole needs panel a or b, finite coordinates, a unit direction, diameter > 0 and depth ≥ 0".into());
-                }
-            }
+            let mut d: crate::fasteners::Def = serde_json::from_value(p.clone()).map_err(|e| format!("fastener: {e}"))?;
+            d.name = d.name.split('\r').map(str::trim).collect::<Vec<_>>().join("\r");
+            d.check()?;
+            let name = d.short_name().to_string();
             let mut defs = pr.defs();
-            if let Some(from) = rename_from.filter(|from| from != name) {
-                if defs.iter().any(|x| x.name.split('\r').next() == Some(name)) {
+            // Renaming: the old entry goes, and the model and composite schemes switch to the new name.
+            if let Some(from) = p.get("rename_from").and_then(Value::as_str).map(crate::fasteners::short_name).filter(|from| *from != name) {
+                if defs.iter().any(|x| x.is(&name)) {
                     return Err(format!("fastener scheme “{name}” already exists"));
                 }
-                if !defs.iter().any(|x| x.name == from || x.name.split('\r').next() == Some(from.as_str())) {
+                // Built-in names are used by the program itself (shelves of a cabinet sit on “Shelf support 5”).
+                if crate::fasteners::library().iter().any(|x| x.is(from)) {
+                    return Err(format!("built-in fastener scheme “{from}” cannot be renamed; make a copy of it"));
+                }
+                let n = defs.len();
+                defs.retain(|x| !x.is(from));
+                if defs.len() == n {
                     return Err(format!("no fastener scheme “{from}” to rename"));
                 }
-                defs.retain(|x| x.name != from && x.name.split('\r').next() != Some(from.as_str()));
-                for f in &mut pr.fasteners {
-                    if f.kind == from {
-                        f.kind = name.to_string();
-                    }
-                }
-                for c in &mut pr.cabinets {
-                    if c.fastener.as_deref() == Some(from.as_str()) {
-                        c.fastener = Some(name.to_string());
-                    }
-                }
-                for c in &mut pr.corners {
-                    if c.fastener.as_deref() == Some(from.as_str()) {
-                        c.fastener = Some(name.to_string());
-                    }
-                }
-                for def in &mut defs {
-                    for (item, _) in &mut def.items {
-                        if *item == from {
-                            *item = name.to_string();
-                        }
-                    }
-                }
+                let rename = |k: &mut String| if crate::fasteners::short_name(k) == from { *k = name.clone() };
+                pr.fasteners.iter_mut().for_each(|f| rename(&mut f.kind));
+                pr.cabinets.iter_mut().filter_map(|c| c.fastener.as_mut()).for_each(rename);
+                pr.corners.iter_mut().filter_map(|c| c.fastener.as_mut()).for_each(rename);
+                defs.iter_mut().flat_map(|x| &mut x.items).for_each(|(item, _)| rename(item));
+                d.items.iter_mut().for_each(|(item, _)| rename(item));
+                d.check()?;
             }
-            match defs.iter_mut().find(|x| x.name == name || x.name.split('\r').next() == Some(name)) {
+            // An existing entry is replaced where it is, so the catalogue keeps its order.
+            match defs.iter_mut().find(|x| x.is(&name)) {
                 Some(x) => *x = d,
                 None => defs.push(d),
             }
@@ -544,19 +655,21 @@ fn fastener_cmd(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String>
             Ok(Value::Null)
         }
         "fastener.def_remove" => {
-            let name = s(p, "name")?.to_string();
-            let Some(index) = pr.fastener_defs.iter().position(|x| x.name == name || x.name.split('\r').next() == Some(name.as_str())) else {
-                return Err(format!("no custom fastener scheme “{name}”"));
-            };
-            if let Some(default) = crate::fasteners::library().into_iter().find(|x| x.name.split('\r').next() == Some(name.as_str())) {
-                pr.fastener_defs[index] = default;
+            let name = s(p, "name")?;
+            // A built-in scheme is not removed but restored to its defaults.
+            if let Some(default) = crate::fasteners::library().into_iter().find(|x| x.is(name)) {
+                let mut defs = pr.defs();
+                match defs.iter_mut().find(|x| x.is(name)) {
+                    Some(x) => *x = default,
+                    None => defs.push(default),
+                }
+                pr.fastener_defs = defs;
                 return Ok(json!({ "restored": name }));
             }
-            let used = pr.fasteners.iter().any(|f| f.kind == name)
-                || pr.cabinets.iter().any(|c| c.fastener.as_deref() == Some(name.as_str()))
-                || pr.corners.iter().any(|c| c.fastener.as_deref() == Some(name.as_str()))
-                || pr.defs().iter().any(|d| d.items.iter().any(|(item, _)| *item == name));
-            if used {
+            let Some(index) = pr.fastener_defs.iter().position(|x| x.is(name)) else {
+                return Err(format!("no custom fastener scheme “{name}”"));
+            };
+            if pr.fastener_uses(name) > 0 {
                 return Err(format!("fastener scheme “{name}” is in use; replace it in the model and composite schemes first"));
             }
             pr.fastener_defs.remove(index);
@@ -884,7 +997,7 @@ fn panel_add(pr: &mut Project, p: &Value) -> Result<Value, String> {
         texture,
         edges: Vec::new(),
         holes: Vec::new(),
-        grooves: Vec::new(),
+        grooves: Vec::new(), millings: Vec::new(),
         kind: a.kind,
         frame,
     };

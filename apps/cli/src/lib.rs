@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use dowel::b3d::{self, Node};
+use dowel::cnc;
 use dowel::design::{self, Project, Session};
 use dowel::job::{self, Job};
 use dowel::nest::Params;
@@ -24,6 +25,9 @@ A model is a Bazis .b3d file or your own .dcraft project:
                                                      board (m²) and edge banding (m) usage, like the Bazis estimate
   dowel-craft raskroy <model> [-o project.xml] [--sheet 2800x2070]
                                                      a BAZIS-Raskroy project (XML)
+  dowel-craft cnc     <model> [-o folder] [--format mpr,bpp,…] [--banded]
+                                                     programs for CNC machines, a file per part side (all formats by default);
+                                                     --banded: parts come to the machine already edge-banded
   dowel-craft dump    <file.b3d> [depth]              the Bazis model tree
 
 Your own project:
@@ -46,7 +50,7 @@ fn usage() -> String {
 
 /// Commands handled here (the first argument of `dowel-craft`); anything else opens the window.
 pub fn is_command(name: &str) -> bool {
-    matches!(name, "spec" | "cut" | "smeta" | "raskroy" | "dump" | "import" | "b3d" | "obj" | "script" | "check" | "drawings" | "design" | "help" | "--help" | "-h")
+    matches!(name, "spec" | "cut" | "smeta" | "raskroy" | "cnc" | "dump" | "import" | "b3d" | "obj" | "script" | "check" | "drawings" | "design" | "help" | "--help" | "-h")
 }
 
 /// Run a command: `args` without the program name.
@@ -100,6 +104,9 @@ fn run(args: &[String]) -> Result<(), String> {
         "design" => return design_cmd(path, &args[2..]),
         "import" => {
             let job = Job::open(Path::new(path))?;
+            if let Some(w) = job.warning() {
+                eprintln!("{w}");
+            }
             let p = job.import();
             let out = opt(args, "-o").map(PathBuf::from).unwrap_or_else(|| Path::new(path).with_extension("dcraft"));
             dowel::write(&out, p.save()).map_err(|e| format!("{}: {e}", out.display()))?;
@@ -174,6 +181,10 @@ fn run(args: &[String]) -> Result<(), String> {
     if !job.skipped.is_empty() {
         eprintln!("{}", t(format!("boards skipped, contour not understood: {} ({})", job.skipped.len(), job.skipped.join(", "))));
     }
+    // The CNC list tells it itself.
+    if let Some(w) = job.warning().filter(|_| cmd != "cnc") {
+        eprintln!("{w}");
+    }
     let sheet = sheet_arg(args)?;
     let sheet_for = |m: &str| sheet.unwrap_or_else(|| job.sheet(m, DEFAULT_SHEET));
     match cmd.as_str() {
@@ -191,6 +202,15 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("{}", t(format!("parts {}, drilling holes {holes} → {}", job.panels.len(), out.display())));
             if job.holes_lost > 0 {
                 eprintln!("  {}", t(format!("fastener holes without a board (not exported): {}", job.holes_lost)));
+            }
+        }
+        "cnc" => {
+            let formats = cnc::formats(&opt(args, "--format").map(|l| l.split(',').collect::<Vec<_>>()).unwrap_or_default())?;
+            let out = opt(args, "-o").map(PathBuf::from).unwrap_or_else(|| Path::new(path).with_extension("cnc"));
+            let saved = cnc::save(&job, &formats, args.iter().any(|a| a == "--banded"), &out)?;
+            println!("{}", t(format!("parts {}, programs {} → {}", saved.parts, saved.programs, out.display())));
+            if !saved.notes.is_empty() {
+                eprintln!("{}\n  {}", t("not in the programs:"), saved.notes.join("\n  "));
             }
         }
         "cut" => {

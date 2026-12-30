@@ -132,6 +132,9 @@ impl App {
                 if ui.button(crate::i18n::t("Local backups…")).on_hover_text(crate::i18n::t("Backups are created before replacing materials, breaking up modules and other bulk operations")).clicked() {
                     self.open_backups_dialog();
                 }
+                if ui.add_enabled(editable, egui::Button::new(crate::i18n::t("Project dependencies…"))).on_hover_text(crate::i18n::t("External hardware models used by the project, collecting them beside the project file")).clicked() {
+                    self.open_dependencies_dialog();
+                }
                 ui.menu_button(crate::i18n::t("Export"), |ui| {
                     for (what, label) in crate::EXPORTS {
                         if ui.button(crate::i18n::t(label)).clicked() {
@@ -191,6 +194,16 @@ impl App {
                 if ui.checkbox(&mut self.show_doors, crate::i18n::t("Doors and fronts")).changed() {
                     self.revision += 1;
                 }
+                let mut shown = !self.settings.hide_dimensions;
+                if ui.checkbox(&mut shown, crate::i18n::t("Dimensions")).changed() {
+                    self.settings.hide_dimensions = !shown;
+                    self.settings.save();
+                }
+                let mut shown = !self.settings.hide_guides;
+                if ui.checkbox(&mut shown, crate::i18n::t("Guide lines")).changed() {
+                    self.settings.hide_guides = !shown;
+                    self.settings.save();
+                }
                 let mut show = !self.machining.off;
                 if ui.checkbox(&mut show, crate::i18n::t("Holes and grooves in 3D")).changed() {
                     self.machining.off = !show;
@@ -229,7 +242,7 @@ impl App {
             ui.menu_button(crate::i18n::t("Modify"), |ui| {
                 for (m, label) in [(Modify::Move, "Move"), (Modify::Copy, "Copy"), (Modify::Rotate, "Rotate"), (Modify::Mirror, "Mirror"), (Modify::MirrorCopy, "Mirror copy")] {
                     if ui.add_enabled(editable && selected, egui::Button::new(crate::i18n::t(label))).clicked() {
-                        (self.fill, self.guiding) = (None, None);
+                        self.leave_tools();
                         self.modify = Some(m);
                         self.show_pane(Pane::Tools);
                     }
@@ -267,7 +280,7 @@ impl App {
         let r = ui.max_rect();
         let mut x = r.left() + 6.0;
         let plus = egui::Rect::from_min_size(egui::pos2(x, r.top() + 4.0), egui::vec2(18.0, 18.0));
-        let resp = ui.interact(plus, ui.id().with("doc+"), egui::Sense::click());
+        let resp = ui.interact(plus, ui.scope_id().with("doc+"), egui::Sense::click());
         if resp.hovered() {
             ui.painter().rect_filled(plus, 2.0, t.control_hover);
         }
@@ -285,7 +298,7 @@ impl App {
         let (mut switch, mut close) = (None, None);
         for (label, doc, w) in tabs {
             let tr = egui::Rect::from_min_size(egui::pos2(x, r.top()), egui::vec2(w, r.height()));
-            let resp = ui.interact(tr, ui.id().with(("doc", doc)), egui::Sense::click());
+            let resp = ui.interact(tr, ui.scope_id().with(("doc", doc)), egui::Sense::click());
             let active = match doc {
                 None => self.start,
                 Some(i) => !self.start && i == self.active,
@@ -299,7 +312,7 @@ impl App {
                 && (active || resp.hovered() || ui.rect_contains_pointer(tr))
             {
                 let cr = egui::Rect::from_center_size(egui::pos2(tr.right() - 12.0, tr.center().y), egui::vec2(14.0, 14.0));
-                let cresp = ui.interact(cr, ui.id().with(("docx", i)), egui::Sense::click());
+                let cresp = ui.interact(cr, ui.scope_id().with(("docx", i)), egui::Sense::click());
                 if cresp.hovered() {
                     ui.painter().rect_filled(cr, 2.0, t.control_hover);
                 }
@@ -344,7 +357,7 @@ impl App {
         buttons.push(("How to use", "help"));
         for (label, cmd) in buttons {
             let br = egui::Rect::from_min_size(egui::pos2(left.left() + 34.0, y), egui::vec2(220.0, 34.0));
-            let resp = ui.interact(br, ui.id().with(("start", cmd)), egui::Sense::click());
+            let resp = ui.interact(br, ui.scope_id().with(("start", cmd)), egui::Sense::click());
             p.rect_stroke(br, 2.0, egui::Stroke::new(1.0, if resp.hovered() { t.text } else { t.text_dim }), egui::StrokeKind::Inside);
             p.text(egui::pos2(br.left() + 16.0, br.center().y), egui::Align2::LEFT_CENTER, crate::i18n::t(label), egui::FontId::proportional(14.0), t.text);
             if resp.clicked() {
@@ -359,7 +372,7 @@ impl App {
         let mut y = main.top() + 44.0;
         for (i, path) in list.iter().enumerate() {
             let row = egui::Rect::from_min_size(egui::pos2(main.left(), y), egui::vec2((r.right() - main.left() - 36.0).clamp(0.0, 640.0), 42.0));
-            let resp = ui.interact(row, ui.id().with(("recent", i)), egui::Sense::click());
+            let resp = ui.interact(row, ui.scope_id().with(("recent", i)), egui::Sense::click());
             if resp.hovered() {
                 p.rect_filled(row, 2.0, t.control_hover.gamma_multiply(0.5));
             }
@@ -413,7 +426,7 @@ impl App {
         let before = self.settings.grid;
         let mut open = self.drafting;
         let mut language = None;
-        egui::Window::new(crate::i18n::t("Settings")).id(egui::Id::new("settings_window")).open(&mut open).resizable(false).show(ctx, |ui| {
+        egui::Window::new(crate::i18n::t("Settings")).id(egui::Id::unique("settings_window")).open(&mut open).resizable(false).show(ctx, |ui| {
             ui.heading(crate::i18n::t("Language"));
             ui.horizontal(|ui| {
                 // Each language by its own name, whatever the current one.
@@ -458,10 +471,17 @@ impl App {
             }
             if autosave_changed {
                 self.settings.save();
-                if !self.settings.autosave.enabled {
-                    self.autosave.clear_current();
-                }
             }
+            ui.separator();
+            ui.heading(crate::i18n::t("Placement schemes"));
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(crate::i18n::t("Export schemes…")).clicked() {
+                    self.export_schemes();
+                }
+                if ui.button(crate::i18n::t("Import schemes…")).on_hover_text(crate::i18n::t("A scheme whose name is taken is added under a new one")).clicked() {
+                    self.import_schemes();
+                }
+            });
             ui.separator();
             let g = &mut self.settings.grid;
             ui.heading(crate::i18n::t("Grid"));

@@ -78,16 +78,47 @@ fn optional_mm(ui: &mut egui::Ui, value: Option<f64>, default_text: &str) -> Opt
     out
 }
 
-/// Position X, Y, Z (whole mm while dragging).
-pub fn position_editor(ui: &mut egui::Ui, pos: [f64; 3]) -> Option<[f64; 3]> {
+/// An object being taken somewhere by its position field: its id, the shift, mm, and the frame it was told in.
+type Shift = (u32, [f64; 3], u64);
+
+fn move_preview() -> egui::Id {
+    egui::Id::unique("move_preview")
+}
+
+/// The object whose position field is being dragged and its shift: 3D shows it there, the project changes on release.
+pub fn shown_shift(ctx: &egui::Context) -> Option<(u32, [f64; 3])> {
+    let now = ctx.cumulative_frame_nr();
+    ctx.data(|d| d.get_temp::<Shift>(move_preview())).filter(|s| now.saturating_sub(s.2) <= 1).map(|s| (s.0, s.1))
+}
+
+/// The same shift seen from outside: `turn` — from the axes of the object's block to the model's.
+pub fn turn_shift(ctx: &egui::Context, turn: impl Fn([f64; 3]) -> [f64; 3]) {
+    ctx.data_mut(|d| {
+        if let Some((id, v, at)) = d.get_temp::<Shift>(move_preview()) {
+            d.insert_temp(move_preview(), (id, turn(v), at));
+        }
+    });
+}
+
+/// Position X, Y, Z of the object `id` (whole mm while dragging).
+pub fn position_editor(ui: &mut egui::Ui, id: u32, pos: [f64; 3]) -> Option<[f64; 3]> {
     let mut out = None;
     ui.horizontal(|ui| {
         let mut p = pos;
-        let mut changed = false;
+        let (mut changed, mut dragged) = (false, false);
         for v in &mut p {
             let r = crate::expr::add(ui, v, |d| d.range(-20000.0..=20000.0).speed(1.0));
             changed |= done(&r);
+            dragged |= r.dragged();
         }
+        let now = ui.ctx().cumulative_frame_nr();
+        ui.data_mut(|d| {
+            if dragged {
+                d.insert_temp::<Shift>(move_preview(), (id, std::array::from_fn(|k| p[k] - pos[k]), now));
+            } else {
+                d.remove::<Shift>(move_preview());
+            }
+        });
         if changed && p != pos {
             out = Some(p);
         }
@@ -116,7 +147,7 @@ fn materials(p: &Project) -> Vec<String> {
 
 /// Fastener names from the project catalog (without article number).
 pub fn fastener_names(p: &Project) -> Vec<String> {
-    p.defs().iter().map(|d| d.name.split('\r').next().unwrap_or(&d.name).to_string()).collect()
+    p.defs().iter().map(|d| d.short_name().to_string()).collect()
 }
 
 fn edges(p: &Project) -> Vec<String> {
@@ -141,7 +172,7 @@ pub fn corner_editor(ui: &mut egui::Ui, project: &Project, c: &design::Corner, c
             ui.end_row();
         }
         caption(ui, "Position X, Y, Z");
-        if let Some(pos) = position_editor(ui, c.position) {
+        if let Some(pos) = position_editor(ui, c.id, c.position) {
             set("position", json!(pos));
         }
         ui.end_row();
@@ -218,7 +249,7 @@ pub fn countertop_editor(ui: &mut egui::Ui, project: &Project, ct: &design::Coun
             ui.end_row();
         }
         caption(ui, "Position X, Y, Z");
-        if let Some(pos) = position_editor(ui, ct.position) {
+        if let Some(pos) = position_editor(ui, ct.id, ct.position) {
             set("position", json!(pos));
         }
         ui.end_row();
@@ -285,7 +316,7 @@ pub fn panel_editor(ui: &mut egui::Ui, project: &Project, fp: &design::FreePanel
         ui.label(crate::i18n::t(format!("{} × {} × {} mm", size.0, size.1, size.2)));
         ui.end_row();
         caption(ui, "Panel origin").on_hover_text(crate::i18n::t("Contour corner (0, 0) on the back face; thickness runs along the panel Z axis"));
-        if let Some(origin) = position_editor(ui, fp.frame.origin) {
+        if let Some(origin) = position_editor(ui, id, fp.frame.origin) {
             set("frame", json!(dowel::geom::Frame { origin, ..fp.frame }));
         }
         ui.end_row();
@@ -314,8 +345,8 @@ pub fn texture_name(t: Texture) -> &'static str {
 
 /// Text field with a draft: typed text is kept while the field has focus
 /// and returned on leaving the field or Enter, if it differs from `value`.
-pub fn text_field(ui: &mut egui::Ui, key: impl egui::AsId, value: &str) -> Option<String> {
-    let id = egui::Id::new(key);
+pub fn text_field(ui: &mut egui::Ui, key: impl std::hash::Hash + std::fmt::Debug, value: &str) -> Option<String> {
+    let id = egui::Id::unique(key);
     let mut draft = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.to_owned());
     let r = ui.add(egui::TextEdit::singleline(&mut draft).id(id.with("edit")).desired_width(ui.available_width().min(320.0)));
     if r.lost_focus() {
@@ -363,7 +394,7 @@ pub fn cabinet_editor(ui: &mut egui::Ui, project: &Project, c: &design::Cabinet,
             ui.end_row();
         }
         caption(ui, "Position X, Y, Z");
-        if let Some(pos) = position_editor(ui, c.position) {
+        if let Some(pos) = position_editor(ui, c.id, c.position) {
             set("position", json!(pos));
         }
         ui.end_row();
@@ -704,6 +735,36 @@ pub fn contour_view(ui: &mut egui::Ui, segs: &[dowel::contour::Seg], edges: &[do
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// While a number is dragged the model is shown shifted, on release the new place is told once and the shift is gone.
+    #[test]
+    fn dragging_a_position_shows_the_shift() {
+        let ctx = egui::Context::default();
+        let mut field = egui::Rect::NOTHING;
+        let mut frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 200.0))), events, ..Default::default() };
+            let mut told = None;
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let start = ui.cursor().min;
+                    told = position_editor(ui, 7, [10.0, 0.0, 0.0]);
+                    field = egui::Rect::from_min_size(start, egui::vec2(60.0, 16.0));
+                });
+            });
+            out.textures_delta.clear();
+            (told, shown_shift(&ctx), field.center())
+        };
+        let (_, none, at) = frame(vec![]);
+        let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(vec![egui::Event::PointerMoved(at), press(at, true)]);
+        frame(vec![egui::Event::PointerMoved(at + egui::vec2(30.0, 0.0))]);
+        let end = at + egui::vec2(60.0, 0.0);
+        let (told, shift, _) = frame(vec![egui::Event::PointerMoved(end)]);
+        let (id, shift) = shift.unwrap();
+        assert!(none.is_none() && told.is_none() && id == 7 && shift[0] > 20.0 && shift[1..] == [0.0, 0.0], "{shift:?}");
+        let (told, after, _) = frame(vec![press(end, false)]);
+        assert_eq!((told.map(|p| p[0] - 10.0), after), (Some(shift[0]), None));
+    }
 
     #[test]
     fn led_groove_from_panel_properties() {

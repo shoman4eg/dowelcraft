@@ -1,3 +1,8 @@
+//! Autosave: copies of unsaved projects in the settings folder (`recovery/session-…/doc-….json`), offered after a crash.
+//! A running program holds a lock on its session folder; a folder without a live lock is left by a crash. Bulk commands
+//! also leave a copy of the project as it was before them (`backups/`). Project files themselves are never written here.
+
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
@@ -13,8 +18,9 @@ use crate::i18n::t;
 use crate::App;
 
 const SNAPSHOT_VERSION: u32 = 1;
+/// This many edits are written without waiting for the interval, but not more often than the cooldown.
 const EDIT_BATCH: u64 = 8;
-const BATCH_COOLDOWN: Duration = Duration::from_secs(5);
+const BATCH_COOLDOWN: Duration = Duration::from_secs(30);
 const BACKUPS_PER_DOC: usize = 8;
 const BACKUPS_TOTAL: usize = 60;
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -29,50 +35,24 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis().min(u128::from(u64::MAX)) as u64
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
-pub struct Summary {
-    pub materials: usize,
-    pub parts: usize,
-    pub fasteners: usize,
-}
-
-impl Summary {
-    fn from_project(project: &Project) -> Self {
-        Summary {
-            materials: project.materials.len(),
-            parts: design::build(project).map_or(0, |parts| parts.len()),
-            fasteners: project.fasteners.len(),
-        }
-    }
-}
-
-#[derive(Serialize, Deserialize, Clone)]
-struct Snapshot {
+#[derive(Serialize, Deserialize)]
+struct Snapshot<'a> {
     version: u32,
     document_id: u64,
     title: String,
     original_path: Option<PathBuf>,
     saved_at_ms: u64,
     revision: u64,
-    summary: Summary,
-    project: Project,
+    project: Cow<'a, Project>,
 }
 
-impl Snapshot {
-    fn new(document_id: u64, title: &str, path: Option<&Path>, revision: u64, project: &Project) -> Self {
-        Snapshot {
-            version: SNAPSHOT_VERSION,
-            document_id,
-            title: title.to_string(),
-            original_path: path.map(Path::to_path_buf),
-            saved_at_ms: now_ms(),
-            revision,
-            summary: Summary::from_project(project),
-            project: project.clone(),
-        }
+impl<'a> Snapshot<'a> {
+    fn new(document_id: u64, title: &str, path: Option<&Path>, revision: u64, project: &'a Project) -> Self {
+        Snapshot { version: SNAPSHOT_VERSION, document_id, title: title.to_string(), original_path: path.map(Path::to_path_buf), saved_at_ms: now_ms(), revision, project: Cow::Borrowed(project) }
     }
 }
 
+/// A copy on disk, for the list.
 #[derive(Clone)]
 pub(crate) struct RecoveryEntry {
     pub path: PathBuf,
@@ -80,7 +60,9 @@ pub(crate) struct RecoveryEntry {
     pub original_path: Option<PathBuf>,
     pub saved_at_ms: u64,
     pub revision: u64,
-    pub summary: Summary,
+    pub parts: usize,
+    pub materials: usize,
+    pub fasteners: usize,
     pub bytes: u64,
 }
 
@@ -89,7 +71,7 @@ pub(crate) struct Recovered {
     pub project: Project,
 }
 
-fn read_snapshot(path: &Path) -> Result<Snapshot, String> {
+fn read_snapshot(path: &Path) -> Result<Snapshot<'static>, String> {
     let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let snapshot: Snapshot = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     if snapshot.version != SNAPSHOT_VERSION {
@@ -98,19 +80,36 @@ fn read_snapshot(path: &Path) -> Result<Snapshot, String> {
     Ok(snapshot)
 }
 
-fn read_entry(path: &Path) -> Result<(RecoveryEntry, Snapshot), String> {
-    let bytes = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+fn read_entry(path: &Path) -> Result<RecoveryEntry, String> {
     let snapshot = read_snapshot(path)?;
-    let entry = RecoveryEntry {
+    Ok(RecoveryEntry {
         path: path.to_path_buf(),
-        title: snapshot.title.clone(),
-        original_path: snapshot.original_path.clone(),
+        parts: design::build(&snapshot.project).map_or(0, |parts| parts.len()),
+        materials: snapshot.project.materials.len(),
+        fasteners: snapshot.project.fasteners.len(),
+        title: snapshot.title,
+        original_path: snapshot.original_path,
         saved_at_ms: snapshot.saved_at_ms,
         revision: snapshot.revision,
-        summary: snapshot.summary.clone(),
-        bytes,
-    };
-    Ok((entry, snapshot))
+        bytes: fs::metadata(path).map_or(0, |meta| meta.len()),
+    })
+}
+
+/// Copies (`.json`) in a folder.
+fn copies(dir: &Path) -> Vec<PathBuf> {
+    fs::read_dir(dir).map(|files| files.flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect()).unwrap_or_default()
+}
+
+fn folders(root: &Path) -> Vec<PathBuf> {
+    fs::read_dir(root).map(|dirs| dirs.flatten().map(|d| d.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default()
+}
+
+// Remove only a session containing its lock and no other files.
+fn remove_empty_session(dir: &Path) {
+    if fs::read_dir(dir).is_ok_and(|mut files| files.all(|f| f.is_ok_and(|f| f.file_name() == "lock"))) {
+        let _ = fs::remove_file(dir.join("lock"));
+        let _ = fs::remove_dir(dir);
+    }
 }
 
 struct SessionFiles {
@@ -122,8 +121,8 @@ pub struct Store {
     root: Option<PathBuf>,
     backups_root: Option<PathBuf>,
     session: Option<SessionFiles>,
-    saved: HashMap<u64, u64>,
-    last_run: Instant,
+    /// Per document: the edit count and the time of its last copy (or when it was first seen changed).
+    saved: HashMap<u64, (u64, Instant)>,
 }
 
 impl Store {
@@ -132,7 +131,7 @@ impl Store {
             Some(base) => (Some(base.join("recovery")), Some(base.join("backups"))),
             None => (None, None),
         };
-        Store { root, backups_root, session: None, saved: HashMap::new(), last_run: Instant::now() }
+        Store { root, backups_root, session: None, saved: HashMap::new() }
     }
 
     pub fn disable(&mut self) {
@@ -141,30 +140,20 @@ impl Store {
         self.backups_root = None;
     }
 
-    pub fn idle(&mut self, now: Instant) {
-        self.last_run = now;
-    }
-
-    pub fn is_due(&self, now: Instant, interval: Duration, document_id: u64, edits: u64) -> bool {
+    /// Time to write a copy: the document has edits its last copy lacks, and the interval has passed or a batch has gathered.
+    pub fn is_due(&mut self, now: Instant, interval: Duration, document_id: u64, edits: u64) -> bool {
         if self.root.is_none() {
             return false;
         }
-        let elapsed = now.saturating_duration_since(self.last_run);
-        let saved = self.saved.get(&document_id).copied();
-        let edits_since = saved.map_or(edits, |revision| edits.saturating_sub(revision));
-        elapsed >= interval || (edits_since >= EDIT_BATCH && elapsed >= BATCH_COOLDOWN)
-    }
-
-    pub fn mark_attempt(&mut self, now: Instant) {
-        self.last_run = now;
-    }
-
-    pub fn mark_written(&mut self, document_id: u64, edits: u64) {
-        self.saved.insert(document_id, edits);
+        let (saved, at) = *self.saved.entry(document_id).or_insert((edits.wrapping_sub(1), now));
+        let elapsed = now.saturating_duration_since(at);
+        edits != saved && (elapsed >= interval || (edits.wrapping_sub(saved) >= EDIT_BATCH && elapsed >= BATCH_COOLDOWN))
     }
 
     fn ensure_session(&mut self, root: &Path) -> Result<&SessionFiles, String> {
-        if self.session.is_none() {
+        // The folder may have been deleted by hand: start another one.
+        if self.session.as_ref().is_none_or(|s| !s.dir.exists()) {
+            self.session = None;
             fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
             let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
             let serial = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -181,13 +170,17 @@ impl Store {
         Ok(self.session.as_ref().expect("the recovery session was just created"))
     }
 
-    pub fn write_recovery(&mut self, document_id: u64, title: &str, path: Option<&Path>, revision: u64, project: &Project) -> Result<(), String> {
+    /// Write the document's copy; on failure the next try is after the interval.
+    pub fn write_recovery(&mut self, now: Instant, document_id: u64, title: &str, path: Option<&Path>, revision: u64, project: &Project) -> Result<(), String> {
+        self.saved.entry(document_id).or_insert((revision.wrapping_sub(1), now)).1 = now;
         let Some(root) = self.root.clone() else { return Ok(()) };
         let snapshot = Snapshot::new(document_id, title, path, revision, project);
         let bytes = serde_json::to_vec(&snapshot).map_err(|e| e.to_string())?;
         let session = self.ensure_session(&root)?;
         let file = session.dir.join(format!("doc-{document_id:016x}.json"));
-        dowel::write(&file, bytes).map_err(|e| format!("{}: {e}", file.display()))
+        dowel::write(&file, bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+        self.saved.insert(document_id, (revision, now));
+        Ok(())
     }
 
     pub fn remove_document(&mut self, document_id: u64) {
@@ -218,27 +211,17 @@ impl Store {
 
     pub fn recovery_entries(&self) -> Vec<RecoveryEntry> {
         let Some(root) = &self.root else { return Vec::new() };
-        let Ok(sessions) = fs::read_dir(root) else { return Vec::new() };
         let mut entries = Vec::new();
-        for session in sessions.flatten() {
-            let dir = session.path();
-            if !dir.is_dir() || self.session.as_ref().is_some_and(|current| current.dir == dir) {
+        for dir in folders(root) {
+            if self.session.as_ref().is_some_and(|current| current.dir == dir) || Self::session_is_active(&dir) {
                 continue;
             }
-            if Self::session_is_active(&dir) {
-                continue;
+            let files = copies(&dir);
+            // No lock file: another program may be creating this folder right now.
+            if files.is_empty() && dir.join("lock").exists() {
+                remove_empty_session(&dir);
             }
-            if let Ok(files) = fs::read_dir(&dir) {
-                for file in files.flatten() {
-                    let path = file.path();
-                    if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
-                        continue;
-                    }
-                    if let Ok((entry, _)) = read_entry(&path) {
-                        entries.push(entry);
-                    }
-                }
-            }
+            entries.extend(files.iter().filter_map(|f| read_entry(f).ok()));
         }
         entries.sort_by(|a, b| b.saved_at_ms.cmp(&a.saved_at_ms).then_with(|| a.path.cmp(&b.path)));
         entries
@@ -247,30 +230,25 @@ impl Store {
     pub fn load_recovery(&self, entry: &RecoveryEntry) -> Result<Recovered, String> {
         let snapshot = read_snapshot(&entry.path)?;
         let text = serde_json::to_string(&snapshot.project).map_err(|e| e.to_string())?;
-        let project = Project::load(&text)?;
+        let mut project = Project::load(&text)?;
+        // The recovered project has no file of its own yet: hardware kept beside the original must still be found.
+        if let Some(original) = &snapshot.original_path {
+            project.resolve_hardware_sources(original);
+        }
         Ok(Recovered { title: snapshot.title, project })
     }
 
-    fn remove_path(&self, path: &Path) -> Result<(), String> {
+    pub fn remove_entry(&self, entry: &RecoveryEntry) -> Result<(), String> {
+        let path = &entry.path;
         match fs::remove_file(path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(format!("{}: {e}", path.display())),
         }
-        if let Some(parent) = path.parent() {
-            // Only remove an empty directory. Other files may still be in use.
-            if self.root.as_deref().is_some_and(|root| parent.parent() == Some(root))
-                && fs::read_dir(parent).is_ok_and(|entries| entries.flatten().all(|e| e.file_name() == "lock"))
-            {
-                let _ = fs::remove_file(parent.join("lock"));
-            }
-            let _ = fs::remove_dir(parent);
+        if let Some(parent) = path.parent().filter(|p| p.parent() == self.root.as_deref()) {
+            remove_empty_session(parent);
         }
         Ok(())
-    }
-
-    pub fn remove_entry(&self, entry: &RecoveryEntry) -> Result<(), String> {
-        self.remove_path(&entry.path)
     }
 
     pub fn backup(&mut self, document_id: u64, title: &str, path: Option<&Path>, revision: u64, project: &Project) -> Result<(), String> {
@@ -282,72 +260,33 @@ impl Store {
         let name = format!("{:013}-{:04}.json", snapshot.saved_at_ms, NEXT_ID.fetch_add(1, Ordering::Relaxed));
         let file = dir.join(name);
         dowel::write(&file, bytes).map_err(|e| format!("{}: {e}", file.display()))?;
-        prune_dir(&dir, BACKUPS_PER_DOC);
-        prune_total(&root, BACKUPS_TOTAL);
+        prune(copies(&dir), BACKUPS_PER_DOC);
+        prune(folders(&root).iter().flat_map(|d| copies(d)).collect(), BACKUPS_TOTAL);
+        for d in folders(&root) {
+            // Only an emptied folder goes.
+            let _ = fs::remove_dir(d);
+        }
         Ok(())
     }
 
     pub fn backup_entries(&self) -> Vec<RecoveryEntry> {
         let Some(root) = &self.backups_root else { return Vec::new() };
-        let Ok(dirs) = fs::read_dir(root) else { return Vec::new() };
-        let mut entries = Vec::new();
-        for dir in dirs.flatten() {
-            let dir = dir.path();
-            if !dir.is_dir() {
-                continue;
-            }
-            if let Ok(files) = fs::read_dir(&dir) {
-                for file in files.flatten() {
-                    let path = file.path();
-                    if path.extension().and_then(|ext| ext.to_str()) == Some("json")
-                        && let Ok((entry, _)) = read_entry(&path)
-                    {
-                        entries.push(entry);
-                    }
-                }
-            }
-        }
+        let mut entries: Vec<_> = folders(root).iter().flat_map(|d| copies(d)).filter_map(|f| read_entry(&f).ok()).collect();
         entries.sort_by(|a, b| b.saved_at_ms.cmp(&a.saved_at_ms).then_with(|| b.path.cmp(&a.path)));
         entries
     }
 }
 
-fn prune_dir(dir: &Path, keep: usize) {
-    let Ok(files) = fs::read_dir(dir) else { return };
-    let mut paths: Vec<PathBuf> = files.flatten().map(|entry| entry.path()).filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json")).collect();
-    paths.sort();
-    if paths.len() > keep {
-        for path in &paths[..paths.len() - keep] {
-            let _ = fs::remove_file(path);
-        }
+/// Keep the newest `keep` copies: their names start with the time.
+fn prune(mut paths: Vec<PathBuf>, keep: usize) {
+    paths.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    let extra = paths.len().saturating_sub(keep);
+    for path in &paths[..extra] {
+        let _ = fs::remove_file(path);
     }
 }
 
-fn prune_total(root: &Path, keep: usize) {
-    let Ok(dirs) = fs::read_dir(root) else { return };
-    let mut paths: Vec<(String, PathBuf)> = Vec::new();
-    for dir in dirs.flatten() {
-        let dir = dir.path();
-        if !dir.is_dir() {
-            continue;
-        }
-        if let Ok(files) = fs::read_dir(&dir) {
-            for file in files.flatten() {
-                let path = file.path();
-                if path.extension().and_then(|ext| ext.to_str()) == Some("json") {
-                    paths.push((path.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_string(), path));
-                }
-            }
-        }
-    }
-    paths.sort_by(|a, b| a.0.cmp(&b.0));
-    if paths.len() > keep {
-        for (_, path) in &paths[..paths.len() - keep] {
-            let _ = fs::remove_file(path);
-        }
-    }
-}
-
+/// Commands that change much at once: the project before them is kept as a backup.
 pub fn is_bulk_operation(cmd: &str, params: &Value) -> bool {
     matches!(cmd, "material.replace" | "edge.replace" | "cabinet.explode" | "corner.explode" | "countertop.explode" | "block.explode")
         || cmd == "object.remove" && params.get("ids").and_then(Value::as_array).is_some_and(|ids| ids.len() > 1)
@@ -405,12 +344,9 @@ enum DialogAction {
 }
 
 impl App {
-    pub(crate) fn backup_before_operation(&mut self) {
-        let Some(session) = &self.session else { return };
-        let project = session.project.clone();
-        let title = self.doc_title();
-        let path = self.path.clone();
-        if let Err(error) = self.autosave.backup(self.doc_id, &title, path.as_deref(), self.edits, &project) {
+    /// Keep `before`, the project as it was before a bulk command that has just succeeded.
+    pub(crate) fn keep_backup(&mut self, before: &Project) {
+        if let Err(error) = self.autosave.backup(self.doc_id, &before.name, self.path.as_deref(), self.edits, before) {
             eprintln!("[backup] {error}");
             self.status = t(format!("Backup failed: {error}"));
         }
@@ -421,63 +357,21 @@ impl App {
     }
 
     pub(crate) fn autosave_at(&mut self, now: Instant) {
+        // Copies already made stay until their documents are saved or closed.
         if !self.settings.autosave.enabled {
-            self.autosave.clear_current();
             return;
-        }
-        if self.autosave.root.is_none() {
-            return;
-        }
-        struct Pending {
-            document_id: u64,
-            title: String,
-            path: Option<PathBuf>,
-            edits: u64,
-            project: Project,
         }
         let interval = Duration::from_secs(u64::from(self.settings.autosave.interval_minutes) * 60);
-        let mut due_ids = Vec::new();
-        if self.dirty && self.session.is_some() && self.autosave.is_due(now, interval, self.doc_id, self.edits) {
-            due_ids.push((None, self.doc_id));
-        }
-        for (i, doc) in self.docs.iter().enumerate() {
-            if i != self.active && doc.dirty && doc.session.is_some() && self.autosave.is_due(now, interval, doc.id, doc.edits) {
-                due_ids.push((Some(i), doc.id));
-            }
-        }
-        if !self.autosave_has_dirty() {
-            self.autosave.idle(now);
-            return;
-        }
-        if due_ids.is_empty() {
-            return;
-        }
-        let mut pending = Vec::new();
-        for (slot, expected_id) in due_ids {
-            match slot {
-                None => {
-                    if let Some(session) = &self.session {
-                        pending.push(Pending { document_id: self.doc_id, title: self.doc_title(), path: self.path.clone(), edits: self.edits, project: session.project.clone() });
-                    }
-                }
-                Some(i) => {
-                    if let Some(doc) = self.docs.get(i)
-                        && doc.id == expected_id
-                        && let Some(session) = &doc.session
-                    {
-                        pending.push(Pending { document_id: doc.id, title: doc.title(), path: doc.path.clone(), edits: doc.edits, project: session.project.clone() });
-                    }
-                }
-            }
-        }
-        self.autosave.mark_attempt(now);
-        for item in pending {
-            match self.autosave.write_recovery(item.document_id, &item.title, item.path.as_deref(), item.edits, &item.project) {
-                Ok(()) => self.autosave.mark_written(item.document_id, item.edits),
-                Err(error) => {
-                    eprintln!("[autosave] {error}");
-                    self.status = t(format!("Autosave failed: {error}"));
-                }
+        let active = (self.dirty, self.doc_id, self.edits, &self.path, &self.session);
+        let others = self.docs.iter().enumerate().filter(|(i, _)| *i != self.active).map(|(_, d)| (d.dirty, d.id, d.edits, &d.path, &d.session));
+        for (dirty, id, edits, path, session) in std::iter::once(active).chain(others) {
+            let Some(session) = session else { continue };
+            if dirty
+                && self.autosave.is_due(now, interval, id, edits)
+                && let Err(error) = self.autosave.write_recovery(now, id, &session.project.name, path.as_deref(), edits, &session.project)
+            {
+                eprintln!("[autosave] {error}");
+                self.status = t(format!("Autosave failed: {error}"));
             }
         }
     }
@@ -495,9 +389,6 @@ impl App {
     }
 
     pub(crate) fn recovery_window(&mut self, ctx: &egui::Context) {
-        if self.recovery_dialog.is_none() {
-            return;
-        }
         let Some(mut dialog) = self.recovery_dialog.take() else { return };
         if self.snapshot_dialog_window(ctx, &mut dialog) {
             self.recovery_dialog = Some(dialog);
@@ -505,9 +396,6 @@ impl App {
     }
 
     pub(crate) fn backups_window(&mut self, ctx: &egui::Context) {
-        if self.backups_dialog.is_none() {
-            return;
-        }
         let Some(mut dialog) = self.backups_dialog.take() else { return };
         if self.snapshot_dialog_window(ctx, &mut dialog) {
             self.backups_dialog = Some(dialog);
@@ -517,15 +405,13 @@ impl App {
     fn snapshot_dialog_window(&mut self, ctx: &egui::Context, dialog: &mut SnapshotDialog) -> bool {
         let mut open = true;
         let mut action = None;
-        let confirm_delete = dialog.confirm_delete.clone();
-        let error = dialog.error.clone();
         let now = now_ms();
         let title = match dialog.kind {
             DialogKind::Recovery => t("Recover unsaved projects"),
             DialogKind::Backups => t("Local backups"),
         };
         egui::Window::new(title)
-            .id(egui::Id::new(match dialog.kind {
+            .id(egui::Id::unique(match dialog.kind {
                 DialogKind::Recovery => "recovery_dialog",
                 DialogKind::Backups => "backups_dialog",
             }))
@@ -557,7 +443,7 @@ impl App {
                         } else {
                             ui.weak(t("Not saved to a file yet"));
                         }
-                        ui.label(t(format!("Parts: {} · materials: {} · fasteners: {} · edits: {}", entry.summary.parts, entry.summary.materials, entry.summary.fasteners, entry.revision)));
+                        ui.label(t(format!("Parts: {} · materials: {} · fasteners: {} · edits: {}", entry.parts, entry.materials, entry.fasteners, entry.revision)));
                         ui.weak(format!("{} · {}", size_label(entry.bytes), t("the project file was not changed")));
                         ui.horizontal_wrapped(|ui| {
                             let restore = match dialog.kind {
@@ -574,7 +460,7 @@ impl App {
                                 action = Some(DialogAction::AskDelete(index));
                             }
                         });
-                        if confirm_delete.as_ref() == Some(&entry.path) {
+                        if dialog.confirm_delete.as_ref() == Some(&entry.path) {
                             ui.separator();
                             ui.colored_label(Color32::from_rgb(240, 180, 70), t("Delete this backup copy?"));
                             ui.horizontal(|ui| {
@@ -588,7 +474,7 @@ impl App {
                         }
                     });
                 }
-                if let Some(message) = &error {
+                if let Some(message) = &dialog.error {
                     ui.separator();
                     ui.colored_label(Color32::from_rgb(230, 90, 80), message);
                 }
@@ -599,12 +485,10 @@ impl App {
                     }
                 });
             });
-        if !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        // Recovery is offered once per start: a stray Escape must not dismiss it.
+        if !open || dialog.kind == DialogKind::Backups && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             action = Some(DialogAction::Close);
         }
-        dialog.confirm_delete = confirm_delete;
-        dialog.error = error;
-        let closing = matches!(action, Some(DialogAction::Close));
         match action {
             Some(DialogAction::AskDelete(index)) => {
                 if let Some(entry) = dialog.entries.get(index) {
@@ -630,14 +514,11 @@ impl App {
                     Ok(recovered) => {
                         let title = recovered.title.clone();
                         self.install_recovered(recovered);
-                        if dialog.kind == DialogKind::Recovery {
-                            if let Err(message) = self.autosave.remove_entry(&entry) {
-                                dialog.error = Some(message);
-                            } else {
-                                dialog.entries.remove(index);
-                            }
-                        }
                         self.status = t(format!("Recovered “{title}” from an autosave copy"));
+                        if dialog.kind == DialogKind::Recovery {
+                            dialog.entries.remove(index);
+                            self.replace_copy(&entry);
+                        }
                         return dialog.kind == DialogKind::Backups || !dialog.entries.is_empty();
                     }
                     Err(message) => dialog.error = Some(message),
@@ -649,7 +530,7 @@ impl App {
                     Ok(recovered) => {
                         let file_name = format!("{}.dcraft", recovered.project.name);
                         if let Some(path) = rfd::FileDialog::new().add_filter("dowel-craft project", &["dcraft"]).set_file_name(file_name).save_file() {
-                            match dowel::write(&path, recovered.project.save()) {
+                            match dowel::write(&path, recovered.project.save_for(&path)) {
                                 Ok(()) => {
                                     self.status = t(format!("Saved recovery copy: {}", path.display()));
                                     if dialog.kind == DialogKind::Recovery {
@@ -671,10 +552,19 @@ impl App {
             Some(DialogAction::Close) => return false,
             None => {}
         }
-        if closing {
-            return false;
-        }
         dialog.kind == DialogKind::Backups || !dialog.entries.is_empty()
+    }
+
+    /// The old copy goes only when the recovered project has a new one on disk; otherwise it is offered again next time.
+    fn replace_copy(&mut self, old: &RecoveryEntry) {
+        let Some(session) = &self.session else { return };
+        if !self.settings.autosave.enabled {
+            return;
+        }
+        let written = self.autosave.write_recovery(Instant::now(), self.doc_id, &session.project.name, old.original_path.as_deref(), self.edits, &session.project);
+        if let Err(error) = written.and_then(|()| self.autosave.remove_entry(old)) {
+            self.status = t(format!("Autosave failed: {error}"));
+        }
     }
 
     fn install_recovered(&mut self, recovered: Recovered) {
@@ -692,8 +582,9 @@ impl App {
         self.selection.clear();
         self.furniture_sel = None;
         self.hidden.clear();
-        self.fastener_editor = None;
         self.machining = Default::default();
+        self.fastener_editor = None;
+        self.place_dialog = None;
         self.card = 0;
         self.error = None;
         self.after_switch();
@@ -732,10 +623,6 @@ mod tests {
         session.project
     }
 
-    fn json_files(dir: &Path) -> Vec<PathBuf> {
-        fs::read_dir(dir).map(|files| files.flatten().map(|entry| entry.path()).filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json")).collect()).unwrap_or_default()
-    }
-
     #[test]
     fn snapshot_roundtrip_finds_recovery_after_crash_and_keeps_original_untouched() {
         let temp = TempDir::new();
@@ -745,7 +632,7 @@ mod tests {
         let before = fs::read(&original).unwrap();
         {
             let mut store = Store::from_config(Some(temp.0.clone()));
-            store.write_recovery(7, "Kitchen sample", Some(&original), 12, &project).unwrap();
+            store.write_recovery(Instant::now(), 7, "Kitchen sample", Some(&original), 12, &project).unwrap();
         }
         let store = Store::from_config(Some(temp.0.clone()));
         let entries = store.recovery_entries();
@@ -753,8 +640,8 @@ mod tests {
         let entry = &entries[0];
         assert_eq!((entry.title.as_str(), entry.revision), ("Kitchen sample", 12));
         assert_eq!(entry.original_path.as_deref(), Some(original.as_path()));
-        assert_eq!(entry.summary.materials, 1);
-        assert!(entry.summary.parts > 0);
+        assert_eq!(entry.materials, 1);
+        assert!(entry.parts > 0);
         let recovered = store.load_recovery(entry).unwrap();
         assert_eq!(recovered.project.materials, project.materials);
         assert_eq!(fs::read(&original).unwrap(), before);
@@ -768,7 +655,7 @@ mod tests {
         let store = Store::from_config(Some(temp.0.clone()));
         {
             let mut writer = Store::from_config(Some(temp.0.clone()));
-            writer.write_recovery(1, "Example", None, 1, &sample_project()).unwrap();
+            writer.write_recovery(Instant::now(), 1, "Example", None, 1, &sample_project()).unwrap();
         }
         let entry = store.recovery_entries().pop().unwrap();
         let other = entry.path.with_extension("tmp");
@@ -783,7 +670,7 @@ mod tests {
         let temp = TempDir::new();
         let project = sample_project();
         let mut writer = Store::from_config(Some(temp.0.clone()));
-        writer.write_recovery(1, "Live", None, 2, &project).unwrap();
+        writer.write_recovery(Instant::now(), 1, "Live", None, 2, &project).unwrap();
         let observer = Store::from_config(Some(temp.0.clone()));
         assert!(observer.recovery_entries().is_empty(), "a session with a live lock must be ignored");
         writer.clear_current();
@@ -793,22 +680,41 @@ mod tests {
     }
 
     #[test]
-    fn schedule_runs_on_interval_or_after_an_edit_batch_with_cooldown() {
+    fn copies_are_due_by_interval_or_batch_for_each_document() {
         let temp = TempDir::new();
+        let project = sample_project();
         let mut store = Store::from_config(Some(temp.0.clone()));
-        let base = Instant::now();
-        store.idle(base);
-        let interval = Duration::from_secs(120);
-        assert!(!store.is_due(base + Duration::from_secs(119), interval, 1, 1));
-        assert!(store.is_due(base + interval, interval, 1, 1));
-        store.mark_attempt(base + interval);
-        store.mark_written(1, 1);
-        assert!(!store.is_due(base + Duration::from_secs(121), interval, 1, 9));
-        assert!(!store.is_due(base + Duration::from_secs(125), interval, 1, 8));
-        assert!(store.is_due(base + Duration::from_secs(125), interval, 1, 9));
-        let mut disabled = Store::from_config(None);
-        disabled.idle(base);
-        assert!(!disabled.is_due(base + interval, interval, 1, 100));
+        let (base, interval) = (Instant::now(), Duration::from_secs(120));
+        let at = |s: u64| base + Duration::from_secs(s);
+        assert!(!store.is_due(base, interval, 1, 1), "first seen changed");
+        assert!(!store.is_due(at(119), interval, 1, 1));
+        assert!(!store.is_due(at(100), interval, 2, 3));
+        assert!(store.is_due(at(120), interval, 1, 1));
+        store.write_recovery(at(120), 1, "A", None, 1, &project).unwrap();
+        assert!(!store.is_due(at(900), interval, 1, 1), "nothing new to write");
+        assert!(!store.is_due(at(149), interval, 1, 9), "a batch waits for the cooldown");
+        assert!(store.is_due(at(150), interval, 1, 9));
+        store.write_recovery(at(150), 1, "A", None, 9, &project).unwrap();
+        assert!(store.is_due(at(220), interval, 2, 3), "copies of one document do not delay another");
+        assert!(!Store::from_config(None).is_due(at(900), interval, 1, 100));
+    }
+
+    /// The old copy may only go when the new one is on disk.
+    #[test]
+    fn recovering_keeps_a_copy_on_disk() {
+        for enabled in [true, false] {
+            let temp = TempDir::new();
+            Store::from_config(Some(temp.0.clone())).write_recovery(Instant::now(), 7, "Lost", None, 3, &sample_project()).unwrap();
+            let mut app = App { autosave: Store::from_config(Some(temp.0.clone())), ..App::default() };
+            app.settings.autosave.enabled = enabled;
+            let entry = app.autosave.recovery_entries().remove(0);
+            let recovered = app.autosave.load_recovery(&entry).unwrap();
+            app.install_recovered(recovered);
+            app.replace_copy(&entry);
+            assert_eq!(entry.path.exists(), !enabled);
+            let new = app.autosave.session.as_ref().map_or(0, |s| copies(&s.dir).len());
+            assert_eq!(new, usize::from(enabled));
+        }
     }
 
     #[test]
@@ -827,35 +733,24 @@ mod tests {
     }
 
     #[test]
-    fn bulk_operations_are_selected_conservatively() {
-        assert!(is_bulk_operation("material.replace", &json!({})));
-        assert!(is_bulk_operation("edge.replace", &json!({})));
-        assert!(is_bulk_operation("cabinet.explode", &json!({})));
-        assert!(is_bulk_operation("block.explode", &json!({})));
-        assert!(is_bulk_operation("object.remove", &json!({"ids": [1, 2]})));
-        assert!(!is_bulk_operation("object.remove", &json!({"ids": [1]})));
-        assert!(!is_bulk_operation("material.add", &json!({})));
-    }
-
-    #[test]
     fn autosave_writes_all_dirty_tabs_and_removes_copies_on_save_or_close() {
         let temp = TempDir::new();
         let mut settings = App::default().settings;
         settings.autosave = AutosaveSettings { enabled: true, interval_minutes: 2 };
         let mut app = App { autosave: Store::from_config(Some(temp.0.clone())), settings, ..App::default() };
         let base = Instant::now();
-        app.autosave.idle(base);
         app.exec("project.rename", json!({"name": "First"}));
         app.new_project();
         app.exec("project.rename", json!({"name": "Second"}));
         assert_eq!(app.docs.len(), 2);
         let first_id = app.docs[0].id;
         let second_id = app.doc_id;
+        app.autosave_at(base);
         app.autosave_at(base + Duration::from_secs(119));
         assert!(app.autosave.session.is_none());
         app.autosave_at(base + Duration::from_secs(120));
         let dir = app.autosave.session.as_ref().unwrap().dir.clone();
-        assert_eq!(json_files(&dir).len(), 2);
+        assert_eq!(copies(&dir).len(), 2);
         let second_path = temp.0.join("second.dcraft");
         app.save_to(second_path).unwrap();
         assert!(!app.dirty);
@@ -873,6 +768,8 @@ mod tests {
         app.exec("material.add", json!({"name": "New board", "thickness": 16}));
         app.exec("cabinet.add", json!({"width": 600, "height": 720, "depth": 500, "material": "Old board", "doors": 0}));
         let edits_before = app.edits;
+        app.exec("material.replace", json!({"from": "Old board", "to": "Missing"}));
+        assert!(app.autosave.backup_entries().is_empty(), "a refused command leaves no backup");
         app.exec("material.replace", json!({"from": "Old board", "to": "New board"}));
         assert_eq!(app.session.as_ref().unwrap().project.cabinets[0].material, "New board");
         let backups = app.autosave.backup_entries();

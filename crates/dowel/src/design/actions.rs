@@ -64,12 +64,19 @@ fn shift(pr: &mut Project, id: u32, d: [f64; 3]) -> Result<(), String> {
     } else if let Some(c) = pr.countertops.iter_mut().find(|c| c.id == id) {
         add(&mut c.position);
     } else {
-        match find_mut(&mut pr.objects, id) {
-            Some(Object::Panel(p)) => add(&mut p.frame.origin),
-            Some(Object::Block(b)) => add(&mut b.frame.origin),
-            Some(Object::Furniture(f)) => add(&mut f.frame.origin),
-            None => return Err(format!("no object {id}")),
+        /// The frame of the block the object is in, in the model's axes.
+        fn home(list: &[Object], id: u32, at: &Frame) -> Option<Frame> {
+            list.iter().find_map(|o| match o {
+                _ if o.id() == id => Some(*at),
+                Object::Block(b) => home(&b.children, id, &at.then(&b.frame)),
+                _ => None,
+            })
         }
+        let home = home(&pr.objects, id, &Frame::IDENTITY).ok_or_else(|| format!("no object {id}"))?;
+        // `d` is along the model's axes, the place is kept in those of the block.
+        let turned = [home.x, home.y, home.z].map(|v| (0..3).map(|k| v[k] * d[k]).sum::<f64>());
+        let origin = &mut tree_frame(pr, id)?.origin;
+        *origin = std::array::from_fn(|k| clean(origin[k] + turned[k]));
     }
     Ok(())
 }
@@ -102,6 +109,15 @@ fn tree_frame(pr: &mut Project, id: u32) -> Result<&mut Frame, String> {
     }
 }
 
+/// A contour segment with its points mirrored by `f`.
+fn flip(s: &Seg, f: impl Fn([f64; 2]) -> [f64; 2]) -> Seg {
+    match *s {
+        Seg::Line { a, b } => Seg::Line { a: f(a), b: f(b) },
+        Seg::Arc { a, b, c, ccw } => Seg::Arc { a: f(a), b: f(b), c: f(c), ccw: !ccw },
+        Seg::Circle { c, r } => Seg::Circle { c: f(c), r },
+    }
+}
+
 /// Mirrors a panel in the plane `axis = at` (parent coordinates). Mirroring flips the handedness,
 /// so the panel contour is mirrored along its own X axis: x → width − x, and the panel X axis is reversed.
 fn mirror_panel(p: &mut FreePanel, axis: usize, at: f64) -> Result<(), String> {
@@ -113,11 +129,7 @@ fn mirror_panel(p: &mut FreePanel, axis: usize, at: f64) -> Result<(), String> {
     origin[axis] = 2.0 * at - origin[axis];
     p.frame = Frame { origin: clean3(std::array::from_fn(|k| origin[k] + mx[k] * w)), x: clean3(mx.map(|v| -v)), y: clean3(my), z: clean3(mz) };
     let fx = |q: [f64; 2]| [clean(w - q[0]), q[1]];
-    p.segs = p.segs.iter().map(|s| match *s {
-        Seg::Line { a, b } => Seg::Line { a: fx(a), b: fx(b) },
-        Seg::Arc { a, b, c, ccw } => Seg::Arc { a: fx(a), b: fx(b), c: fx(c), ccw: !ccw },
-        Seg::Circle { c, r } => Seg::Circle { c: fx(c), r },
-    }).collect();
+    p.segs = p.segs.iter().map(|s| flip(s, fx)).collect();
     for h in &mut p.holes {
         h.pos[0] = clean(w - h.pos[0]);
         h.dir[0] = -h.dir[0];
@@ -127,6 +139,56 @@ fn mirror_panel(p: &mut FreePanel, axis: usize, at: f64) -> Result<(), String> {
         let [a, b] = g.path;
         g.path = [[clean(w - b[0]), b[1]], [clean(w - a[0]), a[1]]];
     }
+    for m in &mut p.millings {
+        let around = matches!(m.path[..], [Seg::Circle { .. }]);
+        // The path keeps its order, so the cross-section changes sides; around a circle inside stays inside.
+        if m.path.is_empty() {
+            m.profile = m.profile.iter().map(|s| flip(s, fx)).collect();
+        } else if !around {
+            m.profile = m.profile.iter().map(|s| flip(s, |q| [-q[0], q[1]])).collect();
+        }
+        m.path = m.path.iter().map(|s| flip(s, fx)).collect();
+    }
+    Ok(())
+}
+
+/// Dimensions between parts of the objects `ids` turn with them: `f` — how directions change.
+fn turn_dimensions(pr: &mut Project, ids: &[u32], f: impl Fn([f64; 3]) -> [f64; 3], mirrored: bool) -> Result<(), String> {
+    if pr.dimensions.is_empty() {
+        return Ok(());
+    }
+    fn walk(list: &[Object], ids: &[u32], inside: bool, out: &mut Vec<u32>) {
+        for o in list {
+            let here = inside || ids.contains(&o.id());
+            match o {
+                Object::Block(b) => walk(&b.children, ids, here, out),
+                _ if here => out.push(o.id()),
+                _ => {}
+            }
+        }
+    }
+    let mut turned = Vec::new();
+    walk(&pr.objects, ids, false, &mut turned);
+    let parts = super::build(pr)?;
+    pr.dimensions.retain_mut(|d| {
+        let [a, b] = [&mut d.a, &mut d.b].map(|e| {
+            let here = e.id != 0 && turned.contains(&e.id);
+            // `mirror_panel` counts X from the other end.
+            e.far[0] ^= here && mirrored;
+            here
+        });
+        if a && b {
+            d.offset = f(d.offset);
+            let Some(along) = d.axis.map(|k| f(std::array::from_fn(|i| if i == k { 1.0 } else { 0.0 }))) else { return true };
+            d.axis = along.iter().position(|v| v.abs() > 0.999);
+            // Turned off the axes it can only be measured straight; if that is another size, it goes.
+            if d.axis.is_none() && let Some(p) = d.place(&parts) {
+                let size = (0..3).map(|k| (p.b[k] - p.a[k]) * along[k]).sum::<f64>().abs();
+                return (p.length() - size).abs() < 0.5;
+            }
+        }
+        true
+    });
     Ok(())
 }
 
@@ -297,6 +359,8 @@ pub fn command(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String> 
                 let f = tree_frame(pr, id)?;
                 *f = rotate_frame(f, axis, a.angle, a.center);
             }
+            let turn = rotate_frame(&Frame::IDENTITY, axis, a.angle, [0.0; 3]);
+            turn_dimensions(pr, &a.ids, |v| turn.dir(v), false)?;
         }
         "object.mirror" => {
             let axis = axis_index(a.axis)?;
@@ -307,6 +371,9 @@ pub fn command(pr: &mut Project, cmd: &str, p: &Value) -> Result<Value, String> 
                 let o = find_mut(&mut pr.objects, target).ok_or_else(|| format!("no object {target}"))?;
                 mirror_object(o, axis, a.at)?;
                 out.push(target);
+            }
+            if !a.copy {
+                turn_dimensions(pr, &a.ids, |v| std::array::from_fn(|k| if k == axis { -v[k] } else { v[k] }), true)?;
             }
             return Ok(json!({ "ids": out }));
         }

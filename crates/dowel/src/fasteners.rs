@@ -63,6 +63,47 @@ pub struct Def {
     pub price: f64,
 }
 
+/// Fastener name without the article number.
+pub fn short_name(name: &str) -> &str {
+    name.split('\r').next().unwrap_or(name)
+}
+
+impl Def {
+    /// Name without the article number.
+    pub fn short_name(&self) -> &str {
+        short_name(&self.name)
+    }
+
+    /// Named so, with or without the article number.
+    pub fn is(&self, name: &str) -> bool {
+        self.name == name || self.short_name() == name
+    }
+
+    /// A scheme that can be placed: a name, holes with a unit direction, sane spacing and price.
+    pub fn check(&self) -> Result<(), String> {
+        if self.short_name().trim().is_empty() {
+            return Err("fastener: a non-empty name is required".into());
+        }
+        if self.holes.is_empty() || !(self.step.is_finite() && self.step > 0.0 && self.offset.is_finite() && self.offset >= 0.0 && self.min >= 1 && self.max >= self.min) {
+            return Err("fastener: holes, step > 0, offset ≥ 0, 1 ≤ min ≤ max are required".into());
+        }
+        if !(self.grid >= 0.0 && self.grid.is_finite()) || self.rows.iter().any(|&r| r > 10) || !(self.price.is_finite() && self.price >= 0.0) {
+            return Err("fastener: grid ≥ 0, a finite price ≥ 0 and at most 10 spare holes each way are required".into());
+        }
+        if self.items.iter().any(|(item, n)| *n == 0 || short_name(item) == self.short_name()) {
+            return Err("fastener: a composite scheme is made of other schemes, at least 1 pc each".into());
+        }
+        for (i, h) in self.holes.iter().enumerate() {
+            let finite = h.at.iter().chain(&h.at_t).chain(&h.at_tb).chain(&h.dir).chain([&h.diameter, &h.depth, &h.depth_t]).all(|v| v.is_finite());
+            let unit = (h.dir.iter().map(|v| v * v).sum::<f64>() - 1.0).abs() < 1e-6;
+            if !matches!(h.panel, 'a' | 'b') || !finite || !unit || h.diameter <= 0.0 || h.depth < 0.0 {
+                return Err(format!("fastener hole {}: panel a or b, a unit direction, diameter > 0 and depth ≥ 0 are required", i + 1));
+            }
+        }
+        Ok(())
+    }
+}
+
 fn is_zero(v: &f64) -> bool {
     *v == 0.0
 }

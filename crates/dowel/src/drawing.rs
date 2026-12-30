@@ -98,6 +98,20 @@ pub fn part_svg(p: &Panel, qty: usize, number: &str, order: &str, sheet: (usize,
         let label = tr(format!("groove {}×{}", n(g.across[1] - g.across[0]), n(g.z[1] - g.z[0])));
         s += &format!(r##"<text x="{:.2}" y="{:.2}" font-size="2.4" font-family="Arial">{}</text>"##, lx + 1.5, ly - 1.0, crate::report::xml(&label));
     }
+    // Other milling: its line or contour is dashed too, with the name.
+    for m in &p.millings {
+        let line = if m.path.is_empty() { &m.profile } else { &m.path };
+        for seg in line {
+            let mut points = contour::tessellate(seg, 0.1);
+            points.push(if let Seg::Circle { .. } = seg { points[0] } else { contour::ends(seg).1 });
+            let points: Vec<String> = points.into_iter().map(|q| { let (x, y) = to(q); format!("{x:.2},{y:.2}") }).collect();
+            s += &format!(r##"<polyline points="{}" fill="none" stroke="#000" stroke-width="0.3" stroke-dasharray="4 1.5"/>"##, points.join(" "));
+        }
+        if let Some((lo, hi)) = contour::bounds(line) {
+            let (x, y) = to([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0]);
+            s += &format!(r##"<text x="{:.2}" y="{:.2}" font-size="2.4" font-family="Arial">{}</text>"##, x + 1.5, y - 1.0, crate::report::xml(&m.label()));
+        }
+    }
     // Overall dimensions: width below, height on the left.
     let (x0, y0) = to([0.0, 0.0]);
     let (x1, y1) = to([w, h]);

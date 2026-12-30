@@ -75,7 +75,7 @@ The macOS archive also has `Dowel Craft.app`.
 ## Features
 
 ### Design
-- **Cabinet templates:** floor cabinet, wall cabinet, L-shaped corner unit, countertop. The cabinet buttons open a “New cabinet” window: sizes, plinth (none, board, legs), doors, evenly spaced shelves, materials. Change the width later and every part is recalculated.
+- **Cabinet templates:** floor cabinet, wall cabinet, L-shaped corner unit, countertop. The cabinet buttons open a “New cabinet” window: sizes, plinth (none, board, legs), doors, evenly spaced shelves, materials, with a front view of the result beside the form. Change the width later and every part is recalculated.
 - **Cabinet options:** size, plinth (a board or adjustable legs), back panel (nailed on or in grooves: the sides, bottom and top get a groove 1 mm wider than the back panel, 8 mm deep, 16 mm from the back edge; width, depth and offset are adjustable), partitions, shelves per section, doors, drawers (front heights bottom to top, or “auto” — sharing the free height equally), carcass and front materials, edge banding.
 - **Fill an opening with the mouse:** shelf, partition, door, drawers — click inside an opening in 3D (it turns to look from the front) and the part fits between its neighbours. Offsets are adjustable. A second door cannot be placed into an occupied opening.
 - **Free panels** drawn by two corners in the front, left or top view (part corners attract the mouse): move, rotate, array copy, mirror, resize with handles. Contour: fillets, chamfers, cut-outs, grooves along an edge.
@@ -85,7 +85,8 @@ The macOS archive also has `Dowel Craft.app`.
 - **Open doors and drawers** in 3D: doors swing, drawers slide out; parts that hit something turn red.
 - **Machining in 3D** shows blind and through holes and straight grooves at their specified depths. Fittings have a metallic finish. Rails without a 3D model appear as cylinders sized to their bounds.
 - **Ruler:** measure between part corners and contour points in 3D and “4 windows”.
-- **Guide lines:** helper lines along X, Y or Z. Press G, click a part edge (in 3D from the front, left or top), move the mouse or type the offset (`-50` for the other side) and click; drag a line to move it; right click cancels. The “Guide lines” panel lists them: add by number, hide or show (eye), edit, remove. They are drawn across the whole window. Right click on a part adds one at its edge. Dragged parts, size handles and the ruler snap to them. They are saved in the project.
+- **Dimensions in 3D:** two part corners and a place for the line (D); a dimension follows the parts and is saved in the project. “Cabinet dimensions” places the usual ones in one click.
+- **Guide lines:** helper lines along X, Y or Z. Press Shift+G, click a part edge (in 3D from the front, left or top), move the mouse or type the offset (`-50` for the other side) and click; drag a line to move it; right click cancels. The “Guide lines” panel lists them: add by number, hide or show (eye), edit, remove. They are drawn across the whole window. Right click on a part adds one at its edge. Dragged parts, size handles and the ruler snap to them. They are saved in the project.
 - **Selection:** click (click the same spot again to take the part behind it), Ctrl+click, a Shift+drag frame, “Select the same material”; **mass replacement** of a material or edge banding in the whole project or in the selection.
 - **Formulas in fields:** `600-4`, `(W-T)/2` (W, H, D, P, T — cabinet width, height, depth, plinth, thickness).
 - **Undo and redo** for every change; an invalid change (a shelf above the cabinet, etc.) is rejected and the reason is shown at the bottom of the window.
@@ -94,15 +95,17 @@ The macOS archive also has `Dowel Craft.app`.
 ### Fasteners and hardware
 - **Fasteners** with drilling on both parts of every joint: confirmat screws, cam locks (Minifix), dowels, shelf supports, “Minifix + dowel”. The cam cup can face inside or outside the carcass.
 - **32 mm system:** spacing between fastener points is a multiple of 32 mm, centred on the joint; shelf supports get spare holes (2 below and 2 above, 32 mm apart) so a shelf can be moved.
+- **Fastener scheme editor:** your own drilling schemes — face and edge holes with a section of the joint, offsets, spacing, article, price, composite fasteners.
 - **Hinges and drawer runners** come with doors and drawers, with their own drilling.
-- **Bazis hardware models** (`.fr3d`: baskets, hinges, handles, sockets) — a folder library with previews; their holes are drilled into the panels they touch.
+- **Bazis hardware models** (`.fr3d`: baskets, hinges, handles, sockets) — a folder library with previews; their holes are drilled into the panels they touch; round socket openings are cut right through, and any model can be let into its panel with one button.
+- **Automatic hinges and handles:** select a door and a side panel (or a front) and press “Place” — a `.fr3d` hinge or handle is put where it belongs and drilled into both parts; doubtful cases are refused with a reason.
 - **Drilling scheme** on the part drawings, with hole coordinates.
 
 ### Viewing
 - **3D** with orbit, pan and zoom; display modes: solid, hidden lines thin, wireframe, transparent (x-ray), textured.
 - **“4 windows”:** front, left, top and 3D at once; any window can be maximized.
 - **Front, left and top views** right in 3D (keys 1–3, or “4 windows”): a selected panel gets size handles, the cabinets' width and height are written in the front view.
-- **Material textures:** an image library with search, Baltlaminat decor lookup by article number, adjustable texture tile size.
+- **Material textures:** an image library with search, Baltlaminat decor lookup by article number, adjustable texture tile size, turning by 90° (T).
 - **Model structure:** the product tree, hiding parts and groups, dragging parts and groups from one group to another.
 - **Grid** in 3D, with an adjustable step.
 
@@ -113,6 +116,7 @@ The macOS archive also has `Dowel Craft.app`.
   - cutting maps and “Panels for production” (printable HTML, PDF);
   - a BAZIS-Raskroy project (XML, the same as Mebelshchik writes it);
   - an OBJ 3D model for visualisation (Blender, 3ds Max, SketchUp Pro): parts as named objects, hardware meshes, materials with textures in a .mtl, mm;
+  - programs for CNC machines: Homag/Weeke (MPR), Biesse (BPP, CIX), IMA (FMC), HolzHer (HOP), TpaCAD (TCN) and DXF — face and end drilling from both sides, grooves, shaped contours and cutouts, with a list of what is not in them (experimental: checked against sample files, not on a machine);
   - specification and cost estimate (CSV for Excel): boards in m², edge banding in m, hardware in pcs; with prices (per m² or per sheet, per metre, per piece) — sums, the total cost and the weight of the product (from the weight of 1 m² of each board);
   - assembly and part drawings (A4, HTML or PDF);
   - a model for Bazis-Mebelshchik (`.b3d`).
@@ -120,7 +124,7 @@ The macOS archive also has `Dowel Craft.app`.
 - **Model check:** overlapping parts, fasteners missing a panel, hardware without a panel, parts larger than a sheet.
 
 ### Bazis compatibility
-- Open `.b3d` and `.fr3d` models for viewing, cutting and documents; “Make editable” turns a model into your own project.
+- Open `.b3d` and `.fr3d` models for viewing, cutting and documents; “Make editable” turns a model into your own project. A board glued on a face (a double worktop) becomes a part of its own, “1a”; cutouts, grooves and pockets of the panels are read.
 - Export your project to `.b3d`.
 - Run BAZIS-Script scripts (`.js`) that build and change the model; script dialogs are shown. Details (in Russian): [docs/scripts.md](docs/scripts.md).
 
@@ -130,6 +134,7 @@ The macOS archive also has `Dowel Craft.app`.
 - Autosave keeps recovery copies of unsaved projects separately from project files; after a crash they can be recovered, saved as a copy or removed. The interval and the on/off switch are in Edit → Settings. Before replacing materials, exploding modules and other bulk operations, local backups are created; File → Local backups… restores them.
 - English and Russian: the window (Edit → Settings → Language; English by default), and the command line and MCP server with `--lang ru` or `DOWEL_LANG=ru` (messages, part names, cutting maps, drawings, CSV).
 - Every hotkey is configurable. A panel pulled out into a window comes back with “View → Put the panels back”.
+- “Project dependencies” collects the used `.fr3d` models beside the project, so its folder can be moved to another computer, and shows missing ones.
 - An AI assistant can edit the project right in the open window (Linux and macOS).
 
 ## Screenshots
@@ -169,7 +174,11 @@ Defaults (change them in “Edit → Settings…”):
 | Ctrl+Z / Ctrl+Y | undo / redo |
 | Shift + drag | selection frame (Ctrl+Shift — add to the selection) |
 | M | ruler: click two points (snaps to part vertices) |
-| G | a guide line: click a part edge, move or type the offset, click (right click — cancel) |
+| D | dimension: two part corners, then the place of the line (Space — another side, Shift — straight) |
+| T | turn the texture of the selected panels by 90° |
+| Alt while rotating | snap the view to the axes: front, back, sides, top, bottom |
+| G | move the selection: the mouse, or X, Y, Z for an axis and a number; click or Enter — put down, Esc — cancel |
+| Shift+G | a guide line: click a part edge, move or type the offset, click (right click — cancel) |
 | O | open doors and drawers (what hits turns red) |
 | Del | delete the selection |
 | F7 | grid |
@@ -187,6 +196,7 @@ A model is a Bazis `.b3d` file or your own `.dcraft` project.
 | `dowel-craft cut <model> [-o maps.html] [--sheet 2800x2070] [--kerf 4] [--trim 10]` | cutting: maps and “Panels for production” |
 | `dowel-craft smeta <model> [-o smeta.csv] [--coef 1.2]` | board, edge banding and hardware usage, like the Bazis estimate, with prices, sums and weight |
 | `dowel-craft raskroy <model> [-o project.xml] [--sheet 2800x2070]` | a BAZIS-Raskroy project |
+| `dowel-craft cnc <model> [-o folder] [--format mpr,bpp,…] [--banded]` | programs for CNC machines (all formats by default) and `parts.csv`; `--banded` — parts come to the machine already edge-banded |
 | `dowel-craft drawings <model> [-o drawings.html\|.pdf]` | assembly and part drawings |
 | `dowel-craft check <model>` | model check |
 | `dowel-craft dump <file.b3d> [depth]` | the Bazis model tree (for debugging) |
@@ -285,13 +295,14 @@ Some tests compare results with Bazis sample files kept in local `reference/` an
   - `b3d.rs` — reading and writing `.b3d`; `contour.rs` — contours; `panel.rs` — parts and edge banding;
   - `design/` — your project: cabinets, filling openings, commands, undo, analysis;
   - `fasteners.rs` — fasteners and drilling;
-  - `nest.rs` — sheet cutting; `report.rs` — maps and tables; `raskroy.rs` — Raskroy XML;
+  - `nest.rs` — sheet cutting; `report.rs` — maps and tables; `raskroy.rs` — Raskroy XML; `cnc/` — programs for CNC machines, a file per format;
   - `drawing.rs`, `pdf.rs` — drawings and PDF; `export.rs` — `.b3d` export;
   - `job.rs` — “open → cut → documents” for the CLI and the window;
   - `live.rs` — the MCP link to the open window;
   - `i18n.rs` and `lang/` — the interface language: code is English, `lang/ru.tsv` holds the Russian (english<TAB>russian), `lang/bazis.tsv` the Russian names Bazis needs (formula letters, XML values). A test fails if Cyrillic gets into code.
 - `crates/script` — the BAZIS-Script runtime (Boa engine).
-- `apps/gui` — the `dowel-craft` program: the window (egui 0.36, 3D on wgpu); commands and `mcp` are handed to:
+- `crates/craft-ui` — panel docking and icon buttons, copied from craft-libs.
+- `apps/gui` — the `dowel-craft` program: the window (egui 0.38, 3D on wgpu); commands and `mcp` are handed to:
   - `apps/cli` — the command line;
   - `apps/mcp` — the MCP server.
 - `apps/console` — `dowel-craft.com` for Windows terminals.

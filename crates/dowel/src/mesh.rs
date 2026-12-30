@@ -12,7 +12,8 @@ pub const TOLERANCE: f64 = 0.1;
 pub struct Vertex {
     pub pos: [f32; 3],
     pub normal: [f32; 3],
-    /// Texture coordinates, mm: on faces — the contour point, on edge faces — (along the edge, through thickness).
+    /// Texture coordinates, mm: along the grain and across it. On faces — the contour point, turned if the grain runs along the
+    /// contour's Y (without a grain — along the longer side); on edge faces — along the edge and through the thickness.
     pub uv: [f32; 2],
     /// Part index in the `parts` list.
     pub part: u32,
@@ -209,10 +210,11 @@ pub fn build(parts: &[Part], skip: impl Fn(&Part) -> bool) -> Mesh {
         let n = |v: [f64; 3]| f.dir(v).map(|v| v as f32);
         let pi = pi as u32;
         let tris = triangulate(&pts);
+        let grain = |p: [f64; 2]| if part.panel.along_y() { [p[1] as f32, p[0] as f32] } else { [p[0] as f32, p[1] as f32] };
         // Faces: the front face (z = t) points along panel +Z, the back face opposite.
         for (z, normal, flip) in [(t, [0.0, 0.0, 1.0], false), (0.0, [0.0, 0.0, -1.0], true)] {
             let base = m.vertices.len() as u32;
-            m.vertices.extend(pts.iter().map(|&p| Vertex { pos: w(p, z), normal: n(normal), uv: [p[0] as f32, p[1] as f32], part: pi, machined: false }));
+            m.vertices.extend(pts.iter().map(|&p| Vertex { pos: w(p, z), normal: n(normal), uv: grain(p), part: pi, machined: false }));
             for tri in &tris {
                 let [a, b, c] = tri.map(|i| base + i as u32);
                 m.indices.extend(if flip { [a, c, b] } else { [a, b, c] });
@@ -263,7 +265,7 @@ mod tests {
             edges: Vec::new(),
             frame: Some(Frame::new([100.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0])),
             holes: Vec::new(),
-            grooves: Vec::new(),
+            grooves: Vec::new(), millings: Vec::new(),
         };
         Part { owner: 1, id: 0, kind: Kind::Body, panel, origin: [0.0; 3], size: [0.0; 3] }
     }
@@ -279,6 +281,27 @@ mod tests {
                 (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt() / 2.0
             })
             .sum()
+    }
+
+    /// The first texture coordinate goes along the grain: up a vertical board, along the longer side without a grain, along the
+    /// edge on edge faces.
+    #[test]
+    fn texture_goes_along_the_grain() {
+        let run = |texture: Texture, w: f64, h: f64| {
+            let pts = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]];
+            let mut p = part((0..4).map(|i| Seg::Line { a: pts[i], b: pts[(i + 1) % 4] }).collect(), (w, h));
+            p.panel.texture = texture;
+            let m = build(&[p], |_| false);
+            let far = |face: bool| {
+                let on = m.vertices.iter().filter(|v| (v.normal[1].abs() > 0.5) == face);
+                on.fold([0.0f32; 2], |a, v| [a[0].max(v.uv[0]), a[1].max(v.uv[1])])
+            };
+            (far(true), far(false))
+        };
+        let (w, h) = (300.0, 200.0);
+        assert_eq!(run(Texture::Horizontal, w, h), ([300.0, 200.0], [300.0, 16.0]));
+        assert_eq!(run(Texture::Vertical, w, h), ([200.0, 300.0], [300.0, 16.0]));
+        assert_eq!((run(Texture::Default, w, h).0, run(Texture::Default, h, w).0), ([300.0, 200.0], [300.0, 200.0]));
     }
 
     #[test]

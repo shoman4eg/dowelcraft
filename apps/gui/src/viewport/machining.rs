@@ -138,7 +138,7 @@ fn geometry_key(p: &Panel, show: Machining) -> Vec<u64> {
     let bits = |x: f64| if x == 0. { 0 } else { x.to_bits() };
     let holes = if show.holes { &p.holes[..] } else { &[] };
     let grooves = if show.grooves { &p.grooves[..] } else { &[] };
-    let mut key = vec![bits(p.thickness), p.segs.len() as u64, holes.len() as u64, grooves.len() as u64];
+    let mut key = vec![bits(p.thickness), u64::from(p.along_y()), p.segs.len() as u64, holes.len() as u64, grooves.len() as u64];
     for &seg in &p.segs {
         match seg {
             Seg::Line { a, b } => {
@@ -438,6 +438,21 @@ mod tests {
         assert!(cache.world.vertices.iter().all(|v| (v.part == 0) == (v.pos[0] >= 500.)));
         cache.update(&[], 7, |_| false);
         assert!(cache.local.is_empty());
+    }
+
+    #[test]
+    fn rotating_grain_updates_cached_face_uvs() {
+        let mut parts = drilled_panel();
+        parts[0].panel.texture = dowel::panel::Texture::Vertical;
+        let mut cache = GeometryCache::default();
+        let along_y = cache.update(&parts, 0, |_| false).clone();
+        parts[0].panel.texture = dowel::panel::Texture::Horizontal;
+        let along_x = cache.update(&parts, 1, |_| false);
+        assert!(along_x.errors.is_empty());
+        assert!(!Arc::ptr_eq(&along_y, along_x));
+        assert!(along_x.vertices.iter().any(|v| {
+            !v.machined && v.normal[2] > 0.9 && v.uv == [v.pos[0], v.pos[1]] && v.pos[0] != v.pos[1]
+        }));
     }
 
     #[test]

@@ -16,11 +16,13 @@ use crate::panel::{BlockInfo, Edge, Hole, Panel, Texture};
 pub use crate::view::{Face, FrontRect, bounds, front_view, iso_view};
 
 mod commands;
+pub mod cutout;
 pub mod fill;
 pub mod shape;
 pub mod actions;
 pub mod fronts;
 pub mod analysis;
+pub mod dimension;
 pub mod motion;
 pub use commands::{COMMANDS, Session, edge_groove};
 
@@ -60,6 +62,9 @@ pub struct Material {
     /// Texture tile size on parts, mm (length along the grain × width); none — 1000 × 1000.
     #[serde(default)]
     pub texture_size: Option<[f64; 2]>,
+    /// The grain on the image runs from left to right, not from top to bottom as usual.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub texture_turned: bool,
     /// Price per m² for the estimate; 0 — not set.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub price: f64,
@@ -287,6 +292,9 @@ pub struct FreePanel {
     /// Grooves (from the Bazis model).
     #[serde(default)]
     pub grooves: Vec<crate::panel::Groove>,
+    /// Other milling of the Bazis model: pockets, shaped profiles, curved paths.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub millings: Vec<crate::panel::Milling>,
     /// Purpose — for coloring on views.
     #[serde(default)]
     pub kind: Kind,
@@ -324,6 +332,9 @@ pub struct Furniture {
     /// Bounding box in model axes.
     pub lo: [f64; 3],
     pub hi: [f64; 3],
+    /// The opening it is let into its board through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<cutout::Cut>,
 }
 
 /// Project tree object.
@@ -440,6 +451,19 @@ pub struct Project {
     /// Guide lines: parts snap to them when dragged or resized.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guides: Vec<Guide>,
+    /// Dimensions between part corners, shown in 3D.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dimensions: Vec<dimension::Dimension>,
+    /// Cutout objects of the imported Bazis model not applied to its panels: exports remind of them.
+    #[serde(default, skip_serializing_if = "none_unread")]
+    pub unread_cutouts: usize,
+    /// Its milling that was not understood: "part: cut".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread_milling: Vec<String>,
+}
+
+fn none_unread(n: &usize) -> bool {
+    *n == 0
 }
 
 /// A guide line across the whole model at `at` mm along `axis` (0 — X, a vertical line in the front view; 1 — Y,
@@ -498,6 +522,9 @@ impl Project {
             fasteners: Vec::new(),
             fastener_defs: Vec::new(),
             guides: Vec::new(),
+            dimensions: Vec::new(),
+            unread_cutouts: 0,
+            unread_milling: Vec::new(),
         }
     }
 
@@ -510,8 +537,58 @@ impl Project {
     pub fn def(&self, name: &str) -> Result<crate::fasteners::Def, String> {
         self.defs()
             .into_iter()
-            .find(|d| d.name == name || d.name.split('\r').next() == Some(name))
+            .find(|d| d.is(name))
             .ok_or_else(|| format!("no fastener “{name}” in the catalogue"))
+    }
+
+    /// Where a fastener scheme is used: placed fasteners, cabinets and corner modules, composite schemes.
+    pub fn fastener_uses(&self, name: &str) -> usize {
+        let is = |k: &str| crate::fasteners::short_name(k) == crate::fasteners::short_name(name);
+        self.fasteners.iter().filter(|f| is(&f.kind)).count()
+            + self.cabinets.iter().filter(|c| c.fastener.as_deref().is_some_and(is)).count()
+            + self.corners.iter().filter(|c| c.fastener.as_deref().is_some_and(is)).count()
+            + self.defs().iter().filter(|d| d.items.iter().any(|(item, _)| is(item))).count()
+    }
+
+    /// Paths of the hardware models, in blocks too.
+    fn hardware_sources(&mut self) -> Vec<&mut String> {
+        fn walk<'a>(list: &'a mut [Object], out: &mut Vec<&'a mut String>) {
+            for object in list {
+                match object {
+                    Object::Furniture(f) => out.push(&mut f.source),
+                    Object::Block(b) => walk(&mut b.children, out),
+                    Object::Panel(_) => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&mut self.objects, &mut out);
+        out
+    }
+
+    /// Models kept beside the project file are written relative to it (`save_for`); in memory an existing one has its full path.
+    pub fn resolve_hardware_sources(&mut self, project_file: &std::path::Path) {
+        let Some(dir) = std::path::absolute(project_file).ok().and_then(|p| p.parent().map(std::path::Path::to_path_buf)) else { return };
+        for source in self.hardware_sources() {
+            let file = dir.join(&*source);
+            if std::path::Path::new(source).is_relative() && !source.is_empty() && file.is_file() {
+                *source = file.display().to_string();
+            }
+        }
+    }
+
+    /// The text of the project file `project_file`: models inside its folder are written relative to it, so the folder can be
+    /// moved; the others keep their full paths.
+    pub fn save_for(&self, project_file: &std::path::Path) -> String {
+        let mut copy = self.clone();
+        if let Some(dir) = std::path::absolute(project_file).ok().and_then(|p| p.parent().map(std::path::Path::to_path_buf)) {
+            for source in copy.hardware_sources() {
+                if let Ok(inside) = std::path::Path::new(&*source).strip_prefix(&dir) {
+                    *source = inside.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+                }
+            }
+        }
+        copy.save()
     }
 
     pub fn load(json: &str) -> Result<Self, String> {
@@ -629,7 +706,7 @@ pub fn import(name: &str, panels: &[Panel], blocks: &[BlockInfo], panel_block: &
             None => {
                 let taken = p.materials.iter().any(|m| m.name == mat_name);
                 let key = if taken { format!("{mat_name} ({})", src.thickness) } else { mat_name.to_string() };
-                p.materials.push(Material { name: key.clone(), article: article.into(), thickness: src.thickness, sheet: default_sheet(), price: 0.0, price_per_sheet: false, weight: 0.0, coef: default_coef(), trim: None, kerf: None, texture: None, texture_size: None });
+                p.materials.push(Material { name: key.clone(), article: article.into(), thickness: src.thickness, sheet: default_sheet(), price: 0.0, price_per_sheet: false, weight: 0.0, coef: default_coef(), trim: None, kerf: None, texture: None, texture_size: None, texture_turned: false });
                 seen.push(((src.material.as_str(), src.thickness), key.clone()));
                 key
             }
@@ -672,6 +749,7 @@ pub fn import(name: &str, panels: &[Panel], blocks: &[BlockInfo], panel_block: &
             edges: src.edges.clone(),
             holes: src.holes.clone(),
             grooves: src.grooves.clone(),
+            millings: src.millings.clone(),
             kind: guess_kind(src),
             frame,
         }));
@@ -812,12 +890,17 @@ fn poly(name: &str, mat: &Material, pts: &[[f64; 2]], texture: Texture, edged: &
         edges,
         frame: None,
         holes: Vec::new(),
-        grooves: Vec::new(),
+        grooves: Vec::new(), millings: Vec::new(),
     }
 }
 
 /// Builds the parts of all cabinets. Error if the parameters don't yield a valid product.
 pub fn build(p: &Project) -> Result<Vec<Part>, String> {
+    drilled(p).map(|(parts, _)| parts)
+}
+
+/// The parts and what the hardware could not do to them.
+fn drilled(p: &Project) -> Result<(Vec<Part>, Drilled), String> {
     let mut parts = Vec::new();
     for c in &p.cabinets {
         cabinet(p, c, &mut parts).map_err(|e| format!("cabinet {} “{}”: {e}", c.id, c.name))?;
@@ -831,14 +914,14 @@ pub fn build(p: &Project) -> Result<Vec<Part>, String> {
     for ct in &p.countertops {
         countertop(p, ct, &mut parts).map_err(|e| format!("countertop {} “{}”: {e}", ct.id, ct.name))?;
     }
-    drill(p, &mut parts)?;
+    let hardware = drill(p, &mut parts)?;
     // Item numbers follow the part order in the project; imported parts keep their own.
     for (i, part) in parts.iter_mut().enumerate() {
         if part.panel.pos.is_empty() {
             part.panel.pos = (i + 1).to_string();
         }
     }
-    Ok(parts)
+    Ok((parts, hardware))
 }
 
 /// Fastener points and joints: (fastener name, joint, points). For templates — by their fasteners parameter,
@@ -880,7 +963,7 @@ pub fn fastener_joints(p: &Project, parts: &[Part]) -> Result<Vec<(crate::fasten
 
 /// Drilling: fastener holes go into the parts. A hole outside the part is an error with an explanation.
 /// Then holes of hardware models are drilled into the panels the model touches.
-fn drill(p: &Project, parts: &mut [Part]) -> Result<(), String> {
+fn drill(p: &Project, parts: &mut [Part]) -> Result<Drilled, String> {
     for (def, j, at) in fastener_joints(p, parts)? {
         for s in at {
             for (i, h) in crate::fasteners::holes(&def, parts, &j, s)? {
@@ -893,8 +976,7 @@ fn drill(p: &Project, parts: &mut [Part]) -> Result<(), String> {
             }
         }
     }
-    furniture_drill(p, parts);
-    Ok(())
+    Ok(furniture_drill(p, parts))
 }
 
 /// Tree hardware in project coordinates.
@@ -953,38 +1035,94 @@ fn legs(c: &Cabinet) -> Vec<(Furniture, Frame)> {
                 holes: Vec::new(),
                 lo: [-R, 0.0, -R],
                 hi: [R, c.plinth, R],
+                cut: None,
             };
             (leg, Frame { origin: [o[0] + x, o[1], o[2] + z], ..Frame::IDENTITY })
         })
         .collect()
 }
 
-/// Drills hardware holes into parts; returns the number of holes that found no panel (per hardware item).
-fn furniture_drill(p: &Project, parts: &mut [Part]) -> Vec<(String, usize)> {
+/// A hole wider than this is an opening for the model itself (a socket), not a hinge cup.
+const OPENING: f64 = 40.0;
+
+/// Openings among the holes from `from` on that go through the part become cutouts of its contour. Models are drawn for an
+/// 18 mm board: in a thicker one the opening still goes through if the model itself does.
+fn cut_openings(panel: &mut Panel, from: usize, f: &Furniture, at: &Frame) {
+    let Some(frame) = panel.frame else { return };
+    for i in (from..panel.holes.len()).rev() {
+        let h = panel.holes[i];
+        if h.diameter <= OPENING || h.dir[2].abs() < 1.0 - 1e-6 {
+            continue;
+        }
+        let (start, dir) = (frame.apply(h.pos), frame.dir(h.dir));
+        let along = |c: usize| {
+            let p = at.apply(std::array::from_fn(|k| if c >> k & 1 == 0 { f.lo[k] } else { f.hi[k] }));
+            (0..3).map(|k| (p[k] - start[k]) * dir[k]).sum::<f64>()
+        };
+        let reach = (0..8).map(along).fold(h.depth, f64::max);
+        if reach < panel.thickness - 0.01 {
+            continue;
+        }
+        // One that does not fit (over the edge, across another) stays a hole.
+        if let Some(segs) = crate::contour::with_cutout(&panel.segs, &[Seg::Circle { c: [h.pos[0], h.pos[1]], r: h.diameter / 2.0 }]) {
+            panel.segs = segs;
+            panel.holes.remove(i);
+        }
+    }
+}
+
+/// What did not find its place.
+#[derive(Default)]
+struct Drilled {
+    /// Holes that found no panel, per hardware item.
+    lost: Vec<(String, usize)>,
+    /// Hardware whose opening is not cut (see `cutout`).
+    uncut: Vec<u32>,
+}
+
+/// Drills hardware holes into parts and cuts its openings.
+fn furniture_drill(p: &Project, parts: &mut [Part]) -> Drilled {
     let mut panels: Vec<Panel> = parts.iter().map(|q| Panel { holes: Vec::new(), ..q.panel.clone() }).collect();
-    let mut lost = Vec::new();
+    let mut out = Drilled::default();
     for (f, fr) in furniture(p) {
         let world: Vec<crate::panel::WorldHole> = f
             .holes
             .iter()
             .map(|h| crate::panel::WorldHole { pos: fr.apply(h.pos), dir: fr.dir(h.dir), ..*h })
             .collect();
+        let before: Vec<usize> = panels.iter().map(|q| q.holes.len()).collect();
         let n = crate::panel::assign(&mut panels, &world);
+        // An opening set by hand is instead of the one drawn in the model.
+        match &f.cut {
+            Some(cut) if cutout::apply(&mut panels, &before, cut, &fr) => {}
+            cut => {
+                if cut.is_some() {
+                    out.uncut.push(f.id);
+                }
+                for (panel, from) in panels.iter_mut().zip(before) {
+                    cut_openings(panel, from, &f, &fr);
+                }
+            }
+        }
         if n > 0 {
-            lost.push((f.name.clone(), n));
+            out.lost.push((f.name.clone(), n));
         }
     }
     for (part, panel) in parts.iter_mut().zip(panels) {
         part.panel.holes.extend(panel.holes);
+        part.panel.segs = panel.segs;
     }
-    lost
+    out
 }
 
 /// Hardware holes that hit no panel: (hardware, count) — for model analysis.
 pub fn furniture_lost_holes(p: &Project) -> Vec<(String, usize)> {
-    let Ok(mut parts) = build(p) else { return Vec::new() };
-    parts.iter_mut().for_each(|q| q.panel.holes.clear());
-    furniture_drill(p, &mut parts)
+    drilled(p).map_or(Vec::new(), |(_, d)| d.lost)
+}
+
+/// The same and the hardware whose cut-out is not made, for one look at the model.
+pub fn furniture_troubles(p: &Project) -> (Vec<(String, usize)>, Vec<u32>) {
+    drilled(p).map_or_else(|_| Default::default(), |(_, d)| (d.lost, d.uncut))
 }
 
 /// Fasteners for the estimate: (name, count).
@@ -1053,6 +1191,7 @@ fn objects(p: &Project, owner: u32, list: &[Object], parent: &Frame, out: &mut V
                     frame: Some(parent.then(&fp.frame)),
                     holes: fp.holes.clone(),
                     grooves: fp.grooves.clone(),
+                    millings: fp.millings.clone(),
                 };
                 out.push(Part { id: fp.id, ..Part::new(owner, fp.kind, panel)? });
             }

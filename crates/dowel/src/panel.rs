@@ -52,6 +52,13 @@ pub struct Edge {
     pub segment: usize,
 }
 
+impl Edge {
+    /// How much smaller the blank is than the contour under this banding: trimming less the allowance.
+    pub(crate) fn trim(&self) -> f64 {
+        (if self.clip { self.thickness } else { 0.0 }) - self.allowance
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Panel {
     pub name: String,
@@ -73,6 +80,7 @@ pub struct Panel {
     /// Drilling: fastener holes that landed in this panel.
     pub holes: Vec<Hole>,
     pub grooves: Vec<Groove>,
+    pub millings: Vec<Milling>,
 }
 
 /// Groove along a straight path (`Cuts/Cut` of a Bazis panel), in panel contour axes. Cross-section is a rectangle:
@@ -100,6 +108,40 @@ impl Groove {
         let t = rx * ux + ry * uy;
         let s = -rx * uy + ry * ux;
         t >= -eps && t <= len + eps && s >= self.across[0] - eps && s <= self.across[1] + eps && p[2] >= self.z[0] - eps && p[2] <= self.z[1] + eps
+    }
+}
+
+/// Milling that is not a plain groove, as Bazis keeps it (`Cuts/Cut`): a pocket (an applied "multi-purpose cutout"), a rounded
+/// or slanted edge, a front's ornament. In panel contour axes.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Milling {
+    pub name: String,
+    /// The line the profile goes along; empty — a pocket.
+    pub path: Vec<Seg>,
+    /// Cross-section, as in [`Groove`]: X to the left of the path, Y through the thickness from the back face. Of a pocket —
+    /// its contour.
+    pub profile: Vec<Seg>,
+    /// Pocket depth: from the back face, negative — from the front one.
+    pub depth: f64,
+}
+
+impl Milling {
+    /// "K-TOP, 7 mm deep".
+    pub fn label(&self) -> String {
+        let name = if self.name.trim().is_empty() { crate::i18n::t(if self.path.is_empty() { "pocket" } else { "shaped milling" }) } else { self.name.trim().to_string() };
+        if self.path.is_empty() { crate::i18n::t(format!("{name}, {} mm deep", (self.depth.abs() * 100.0).round() / 100.0)) } else { name }
+    }
+
+    /// Grooves that hold it whole, one per straight piece of the path: where another part may go in.
+    pub fn envelopes(&self, thickness: f64) -> Vec<Groove> {
+        let Some((lo, hi)) = contour::bounds(&self.profile) else { return Vec::new() };
+        if self.path.is_empty() {
+            let (y, h) = ((lo[1] + hi[1]) / 2.0, (hi[1] - lo[1]) / 2.0);
+            let z = if self.depth < 0.0 { [thickness + self.depth, thickness] } else { [0.0, self.depth] };
+            return vec![Groove { name: self.name.clone(), path: [[lo[0], y], [hi[0], y]], across: [-h, h], z }];
+        }
+        let lines = self.path.iter().filter_map(|s| if let Seg::Line { a, b } = *s { Some([a, b]) } else { None });
+        lines.map(|path| Groove { name: self.name.clone(), path, across: [lo[0], hi[0]], z: [lo[1], hi[1]] }).collect()
     }
 }
 
@@ -144,8 +186,17 @@ impl Panel {
         self.segs.len() == 4 && (0..4).all(|i| self.rect_side(i).is_some())
     }
 
+    /// The outline is a rectangle; there may be cutouts in it.
+    pub fn rect_outline(&self) -> bool {
+        let next = |i: usize| match (self.segs[i], self.segs[(i + 1) % 4]) {
+            (Seg::Line { b, .. }, Seg::Line { a, .. }) => (b[0] - a[0]).hypot(b[1] - a[1]) < EPS,
+            _ => false,
+        };
+        self.segs.len() >= 4 && (0..4).all(|i| self.rect_side(i).is_some() && next(i))
+    }
+
     /// Parts-list length runs along contour Y: grain is vertical, or without grain Y is longer.
-    fn along_y(&self) -> bool {
+    pub fn along_y(&self) -> bool {
         match self.texture {
             Texture::Vertical => true,
             Texture::Horizontal => false,
@@ -169,14 +220,35 @@ impl Panel {
     }
 
     fn trim(&self, side: RectSide) -> f64 {
+        self.side_max(side, Edge::trim)
+    }
+
+    /// The largest `value` of the banding on a side, 0 without banding.
+    pub(crate) fn side_max(&self, side: RectSide, value: impl Fn(&Edge) -> f64) -> f64 {
         // A side may consist of several segments — take the thickest edge banding.
         self.edges
             .iter()
             .filter(|e| self.rect_side(e.segment) == Some(side))
-            .map(|e| if e.clip { e.thickness } else { 0.0 } - e.allowance)
+            .map(value)
             // An allowance larger than the banding thickness makes the blank larger than the bounding box; no banding — 0.
             .reduce(f64::max)
             .unwrap_or(0.0)
+    }
+
+    /// The contour without what is `missing` under each edge banding. A side of the bounding box moves as one line, whatever
+    /// banding its pieces have: that is how the blank is sawn.
+    pub(crate) fn contour_without(&self, missing: impl Fn(&Edge) -> f64) -> Result<Vec<Seg>, String> {
+        let by = |i: usize| match self.rect_side(i) {
+            Some(side) => self.side_max(side, &missing),
+            None => self.segment_max(i, &missing),
+        };
+        let by: Vec<f64> = (0..self.segs.len()).map(by).collect();
+        contour::inset(&self.segs, &by)
+    }
+
+    /// The largest `value` of the banding on a contour segment, 0 without banding.
+    pub(crate) fn segment_max(&self, segment: usize, value: impl Fn(&Edge) -> f64) -> f64 {
+        self.edges.iter().filter(|e| e.segment == segment).map(value).reduce(f64::max).unwrap_or(0.0)
     }
 
     /// Blank in contour axes: bounding box minus thickness of trimming (`ClipPanel`) edge banding plus allowance.
@@ -206,6 +278,10 @@ pub struct Extract {
     pub blocks: Vec<BlockInfo>,
     /// Block containing each panel, in `panels` order.
     pub panel_block: Vec<Option<usize>>,
+    /// Milling that was not understood or whose place in a glued layer is not clear: "part: cut".
+    pub unread: Vec<String>,
+    /// Panels glued face to face: the one below and the one on it, in its front; a stack goes from the bottom up.
+    layers: Vec<(usize, usize)>,
 }
 
 /// Bazis model block: name and parent block (index into `Extract::blocks`).
@@ -222,21 +298,16 @@ pub const TYPE_BLOCK: i64 = 1005;
 const GAP: f64 = 5.0;
 
 pub fn panels(file: &File) -> Extract {
-    panels_impl(file, true)
-}
-
-pub fn panels_geometry(file: &File) -> Extract {
-    panels_impl(file, false)
-}
-
-fn panels_impl(file: &File, assign_holes: bool) -> Extract {
     let mut out = Extract::default();
     let mut frames = Vec::new();
     if let Some(model) = file.section("Document").and_then(|d| d.get("Model")) {
         walk(model, &mut out, &mut frames, &IDENTITY, None);
-        if assign_holes {
-            out.holes_lost = assign(&mut out.panels, &world_holes(file));
+        let milled: Vec<usize> = out.panels.iter().map(|p| p.holes.len()).collect();
+        out.holes_lost = assign(&mut out.panels, &world_holes(file));
+        for (p, n) in out.panels.iter_mut().zip(milled) {
+            merge_milled(&mut p.holes, n);
         }
+        pass_on(&mut out.panels, &out.layers);
     }
     out
 }
@@ -254,8 +325,7 @@ pub struct WorldHole {
 /// stores holes in its own coordinates; an instance (Type 3001) places them into the model. Standalone holes — Type 3000.
 pub fn world_holes(file: &File) -> Vec<WorldHole> {
     let Some(model) = file.section("Document").and_then(|d| d.get("Model")) else { return Vec::new() };
-    // Preserve the original first-definition-wins behavior for duplicate IDs.
-    // Index once rather than scanning FurnList for every drilling carrier.
+    // First definition wins for duplicate ids.
     let mut defs = std::collections::HashMap::new();
     if let Some(list) = file.section("Document").and_then(|d| d.get("FurnList")) {
         for f in &list.children {
@@ -397,6 +467,40 @@ pub fn assign(panels: &mut [Panel], holes: &[WorldHole]) -> usize {
     lost
 }
 
+/// The first `n` holes are round pockets of the panel itself: one that hardware drills too is one hole, the deeper of the two.
+fn merge_milled(holes: &mut Vec<Hole>, n: usize) {
+    let mut own: Vec<Hole> = holes.drain(..n).collect();
+    own.retain(|m| {
+        let near = |h: &&mut Hole| (0..3).all(|k| (h.pos[k] - m.pos[k]).abs() < 0.1 && (h.dir[k] - m.dir[k]).abs() < 1e-3) && (h.diameter - m.diameter).abs() < 0.1;
+        let twin = holes.iter_mut().find(near);
+        twin.map(|h| h.depth = h.depth.max(m.depth)).is_none()
+    });
+    holes.splice(0..0, own);
+}
+
+/// A face hole deeper than its board goes on into the board glued behind it.
+fn pass_on(panels: &mut [Panel], layers: &[(usize, usize)]) {
+    let steps = layers.iter().map(|&(below, above)| (below, above, 1.0)).chain(layers.iter().rev().map(|&(below, above)| (above, below, -1.0)));
+    for (from, to, dir) in steps {
+        let (Some(a), Some(b)) = (panels[from].frame, panels[to].frame) else { continue };
+        let (thick, next) = (panels[from].thickness, panels[to].thickness);
+        // Film between the boards takes a part of the depth too.
+        let entry = if dir > 0.0 { 0.0 } else { next };
+        let face = a.local(b.apply([0.0, 0.0, entry]))[2];
+        let used = if dir > 0.0 { face } else { thick - face };
+        let on: Vec<Hole> = panels[from]
+            .holes
+            .iter()
+            .filter(|h| h.dir[2] * dir > 1.0 - 1e-6 && h.depth > used + EPS)
+            .map(|h| {
+                let p = b.local(a.apply([h.pos[0], h.pos[1], 0.0]));
+                Hole { pos: [p[0], p[1], entry], depth: h.depth - used, ..*h }
+            })
+            .collect();
+        panels[to].holes.extend(on);
+    }
+}
+
 /// Local → world coordinate transform: rotation and offset.
 #[derive(Clone, Copy)]
 struct Xform {
@@ -442,11 +546,27 @@ fn walk(n: &Node, out: &mut Extract, frames: &mut Vec<Xform>, parent: &Xform, bl
     };
     // Zero-thickness panels are images inside hardware (caps, mounts); they don't go to nesting.
     if n.int("Type") == Some(TYPE_PANEL) && n.f64("Thick").is_some_and(|t| t > 0.0) {
-        match panel(n, &xf) {
+        match panel(n, &xf, &mut out.unread) {
             Some((p, frame)) => {
-                out.panels.push(p);
-                frames.push(frame);
-                out.panel_block.push(block);
+                let layers = claddings(n, &p, &frame, &mut out.unread);
+                // The front layers go up from the panel one after another, the back ones down.
+                let (mut front, mut back) = (out.panels.len(), out.panels.len());
+                let stack = out.layers.len();
+                for (i, (_, f)) in layers.iter().enumerate() {
+                    let this = out.panels.len() + 1 + i;
+                    if (0..3).map(|k| (f.t[k] - frame.t[k]) * f.r[k][2]).sum::<f64>() > 0.0 {
+                        out.layers.push((front, this));
+                        front = this;
+                    } else {
+                        out.layers.insert(stack, (this, back));
+                        back = this;
+                    }
+                }
+                for (p, frame) in std::iter::once((p, frame)).chain(layers) {
+                    out.panels.push(p);
+                    frames.push(frame);
+                    out.panel_block.push(block);
+                }
             }
             None => out.skipped.push(n.str("Name").unwrap_or_default().to_string()),
         }
@@ -457,19 +577,11 @@ fn walk(n: &Node, out: &mut Extract, frames: &mut Vec<Xform>, parent: &Xform, bl
 }
 
 /// Panel and its coordinate frame (origin at the contour bounding-box corner, as for `segs`).
-fn panel(n: &Node, xf: &Xform) -> Option<(Panel, Xform)> {
+fn panel(n: &Node, xf: &Xform, unread: &mut Vec<String>) -> Option<(Panel, Xform)> {
     let segs = contour::parse(n.blob("Contour")?)?;
     let (lo, hi) = contour::bounds(&segs)?;
     // The contour lies in the panel XY plane, thickness goes along +Z (checked on a cabinet: shelves sit between side panels).
-    let sh = |p: [f64; 2]| [p[0] - lo[0], p[1] - lo[1]];
-    let segs = segs
-        .into_iter()
-        .map(|s| match s {
-            Seg::Line { a, b } => Seg::Line { a: sh(a), b: sh(b) },
-            Seg::Arc { a, b, c, ccw } => Seg::Arc { a: sh(a), b: sh(b), c: sh(c), ccw },
-            Seg::Circle { c, r } => Seg::Circle { c: sh(c), r },
-        })
-        .collect();
+    let mut segs: Vec<Seg> = segs.iter().map(|s| contour::moved(s, [-lo[0], -lo[1]])).collect();
     let edges = n
         .get("Butts")
         .map(|b| &b.children[..])
@@ -487,20 +599,7 @@ fn panel(n: &Node, xf: &Xform) -> Option<(Panel, Xform)> {
         })
         .collect();
     let frame = Xform { r: xf.r, t: xf.apply([lo[0], lo[1], 0.0]) };
-    let grooves = n
-        .get("Cuts")
-        .map(|c| &c.children[..])
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|c| {
-            let path = contour::parse(c.blob("Trajectory")?)?;
-            let profile = contour::parse(c.blob("Contour")?)?;
-            let [Seg::Line { a, b }] = path[..] else { return None };
-            let (plo, phi) = contour::bounds(&profile)?;
-            let sh = |p: [f64; 2]| [p[0] - lo[0], p[1] - lo[1]];
-            Some(Groove { name: c.str("Name").unwrap_or_default().to_string(), path: [sh(a), sh(b)], across: [plo[0], phi[0]], z: [plo[1], phi[1]] })
-        })
-        .collect();
+    let cuts = cuts(n, lo, n.f64("Thick").unwrap_or(0.0), &mut segs, unread);
     let panel = Panel {
         name: n.str("Name").unwrap_or_default().to_string(),
         pos: n.str("ArtPos").unwrap_or_default().to_string(),
@@ -509,17 +608,180 @@ fn panel(n: &Node, xf: &Xform) -> Option<(Panel, Xform)> {
         thickness: n.f64("Thick").unwrap_or(0.0),
         segs,
         size: (hi[0] - lo[0], hi[1] - lo[1]),
-        texture: match n.int("TexDir") {
-            Some(1) => Texture::Horizontal,
-            Some(2) => Texture::Vertical,
-            _ => Texture::Default,
-        },
+        texture: texture(n),
         edges,
         frame: Some(Frame { origin: frame.t, x: col(&frame, 0), y: col(&frame, 1), z: col(&frame, 2) }),
-        holes: Vec::new(),
-        grooves,
+        holes: cuts.holes,
+        grooves: cuts.grooves,
+        millings: cuts.millings,
     };
     Some((panel, frame))
+}
+
+#[derive(Default)]
+struct Cuts {
+    holes: Vec<Hole>,
+    grooves: Vec<Groove>,
+    millings: Vec<Milling>,
+}
+
+/// A plain groove: straight, with a rectangular profile.
+fn plain(path: &[Seg], profile: &[Seg]) -> bool {
+    let along_axis = |s: &Seg| matches!(s, Seg::Line { a, b } if (a[0] - b[0]).abs() < EPS || (a[1] - b[1]).abs() < EPS);
+    matches!(path, [Seg::Line { .. }]) && profile.len() == 4 && profile.iter().all(along_axis)
+}
+
+/// The largest drill, for hinge cups: a wider round pocket is milled.
+const DRILL: f64 = 35.0;
+
+/// "Worktop: K-TOP" for the list of what was not read.
+fn cut_name(panel: &Node, cut: &str) -> String {
+    let text = |k: &str| panel.str(k).unwrap_or_default().trim();
+    [text("ArtPos"), text("Name")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ") + ": " + if cut.trim().is_empty() { "—" } else { cut.trim() }
+}
+
+/// Adds a cutout to a contour if it lies inside and does not touch its sides.
+fn cutout(segs: &mut Vec<Seg>, hole: &[Seg]) -> bool {
+    let all: Vec<Seg> = segs.iter().chain(hole).copied().collect();
+    let ok = contour::gap(segs, hole) > EPS && contour::validate(&all).is_ok();
+    if ok {
+        *segs = all;
+    }
+    ok
+}
+
+/// Milling of a panel (`Cuts`), its contour starting at `lo`. Through pockets become cutouts of the contour, round ones — holes.
+fn cuts(n: &Node, lo: [f64; 2], thick: f64, segs: &mut Vec<Seg>, unread: &mut Vec<String>) -> Cuts {
+    let mut out = Cuts::default();
+    let home = |s: Vec<Seg>| -> Vec<Seg> { s.iter().map(|s| contour::moved(s, [-lo[0], -lo[1]])).collect() };
+    for c in n.get("Cuts").map(|c| &c.children[..]).unwrap_or_default() {
+        let name = c.str("Name").unwrap_or_default().to_string();
+        let read = |k: &str| c.blob(k).and_then(contour::parse);
+        if ["Contour", "Trajectory"].iter().any(|k| c.blob(k).is_some_and(|b| contour::parse(b).is_none())) {
+            unread.push(cut_name(n, &name));
+            continue;
+        }
+        let profile = read("Contour").unwrap_or_default();
+        if c.int("Type") == Some(2) {
+            let (profile, depth) = (home(profile), c.f64("Thickness").unwrap_or(0.0));
+            if profile.is_empty() || depth.abs() < EPS {
+                continue;
+            }
+            if depth.abs() >= thick - EPS {
+                // Across the panel's edge or up to it it is not a cutout: left as it is.
+                if cutout(segs, &profile) {
+                    continue;
+                }
+            } else if let [Seg::Circle { c, r }] = profile[..]
+                && 2.0 * r <= DRILL + EPS
+            {
+                let (z, dir) = if depth < 0.0 { (thick, -1.0) } else { (0.0, 1.0) };
+                out.holes.push(Hole { pos: [c[0], c[1], z], dir: [0.0, 0.0, dir], diameter: 2.0 * r, depth: depth.abs() });
+                continue;
+            }
+            out.millings.push(Milling { name, path: Vec::new(), profile, depth });
+            continue;
+        }
+        let path = home(read("Trajectory").unwrap_or_default());
+        // Bazis keeps traces of zero size.
+        let Some((plo, phi)) = contour::bounds(&profile).filter(|(lo, hi)| hi[0] - lo[0] > EPS && hi[1] - lo[1] > EPS) else { continue };
+        match path[..] {
+            [Seg::Line { a, b }] if plain(&path, &profile) => out.grooves.push(Groove { name, path: [a, b], across: [plo[0], phi[0]], z: [plo[1], phi[1]] }),
+            [] => {}
+            _ => out.millings.push(Milling { name, path, profile, depth: 0.0 }),
+        }
+    }
+    out
+}
+
+fn texture(n: &Node) -> Texture {
+    match n.int("TexDir") {
+        Some(1) => Texture::Horizontal,
+        Some(2) => Texture::Vertical,
+        _ => Texture::Default,
+    }
+}
+
+/// Face cladding (`Plastics/Plastic`) this thick is a board, a part of its own; a thinner one is film, veneer, paint or plastic.
+const CLADDING_BOARD: f64 = 3.0;
+
+const OVERRUN: f64 = 1.0;
+
+/// Boards glued on the faces of a panel (a double worktop 16+16): Bazis cuts them as parts "1a", "1b". Such a part is as large
+/// as the panel's blank and has no edge banding: the panel's own banding covers all the layers.
+fn claddings(n: &Node, base: &Panel, frame: &Xform, unread: &mut Vec<String>) -> Vec<(Panel, Xform)> {
+    // The panel without its own through pockets: how far those go into a layer is decided below.
+    let whole = Panel { segs: base.segs[..n.blob("Contour").and_then(contour::parse).map_or(0, |s| s.len()).min(base.segs.len())].to_vec(), ..base.clone() };
+    let base_lo = n.blob("Contour").and_then(contour::parse).and_then(|s| contour::bounds(&s)).map_or([0.0; 2], |b| b.0);
+    // Thickness already glued on the front and on the back.
+    let mut glued = [0.0; 2];
+    let mut out = Vec::new();
+    for c in n.get("Plastics").map(|p| &p.children[..]).unwrap_or_default() {
+        let thickness = c.f64("Thick").unwrap_or(0.0);
+        let back = c.int("Side") == Some(1);
+        let under = glued[usize::from(back)];
+        glued[usize::from(back)] += thickness;
+        if thickness < CLADDING_BOARD {
+            continue;
+        }
+        let z = if back { -under - thickness } else { base.thickness + under };
+        // Banding wider than a contour's side: the layer stays as large as the panel.
+        let mut segs = whole.contour_without(Edge::trim).unwrap_or_else(|_| whole.segs.clone());
+        let Some((lo, hi)) = contour::bounds(&segs) else { continue };
+        let sh = |p: [f64; 2]| [p[0] - lo[0], p[1] - lo[1]];
+        for c in n.get("Cuts").map(|c| &c.children[..]).unwrap_or_default() {
+            let Some(contour) = c.blob("Contour").and_then(contour::parse) else { continue };
+            let Some((clo, chi)) = contour::bounds(&contour) else { continue };
+            let pocket = c.int("Type") == Some(2);
+            let [from, to] = match c.f64("Thickness").unwrap_or(0.0) {
+                depth if pocket && depth < 0.0 => [base.thickness + depth, base.thickness],
+                depth if pocket => [0.0, depth],
+                _ => [clo[1], chi[1]],
+            };
+            // It opens on the face under the layer: from which face Bazis counts it then is not known.
+            let opens = match c.f64("Thickness").unwrap_or(0.0) {
+                depth if pocket => (depth > 0.0) == back,
+                _ if back => from.abs() < EPS,
+                _ => (to - base.thickness).abs() < EPS,
+            };
+            if under == 0.0 && opens {
+                unread.push(cut_name(n, c.str("Name").unwrap_or_default()));
+                continue;
+            }
+            // How deep it goes into the layer, which lies from z to z + thickness. Plain grooves are carried over below.
+            let straight = plain(&c.blob("Trajectory").and_then(contour::parse).unwrap_or_default(), &contour);
+            let into = if straight && !pocket { 0.0 } else { to.min(z + thickness) - from.max(z) };
+            if into <= OVERRUN {
+                continue;
+            }
+            let home: Vec<Seg> = contour.iter().map(|s| contour::moved(s, [-base_lo[0], -base_lo[1]])).collect();
+            if !(pocket && into >= thickness - EPS && cutout(&mut segs, &home)) {
+                unread.push(cut_name(n, c.str("Name").unwrap_or_default()));
+            }
+        }
+        let letter = char::from(b'a' + (out.len() as u8).min(25));
+        let mark = |s: &str| if s.trim().is_empty() { String::new() } else { format!("{}{letter}", s.trim()) };
+        // Grooves deeper than the panel go on into the layer; up to 1 mm is only the overrun of the profile past the face.
+        let grooves = base.grooves.iter().map(|g| Groove { path: g.path.map(sh), z: g.z.map(|v| v - z), ..g.clone() }).filter(|g| g.z[1] > OVERRUN && g.z[0] < thickness - OVERRUN).collect();
+        let xf = Xform { r: frame.r, t: frame.apply([lo[0], lo[1], z]) };
+        let panel = Panel {
+            pos: mark(&base.pos),
+            designation: mark(&base.designation),
+            material: c.str("Mat").unwrap_or_default().to_string(),
+            thickness,
+            segs: segs.iter().map(|s| contour::moved(s, [-lo[0], -lo[1]])).collect(),
+            size: (hi[0] - lo[0], hi[1] - lo[1]),
+            texture: texture(c),
+            edges: Vec::new(),
+            frame: Some(Frame { origin: xf.t, x: col(&xf, 0), y: col(&xf, 1), z: col(&xf, 2) }),
+            holes: Vec::new(),
+            grooves,
+            millings: Vec::new(),
+            name: base.name.clone(),
+        };
+        out.push((panel, xf));
+    }
+    out
 }
 
 /// Parts-list row: identical parts merged into one position.
@@ -547,6 +809,15 @@ pub fn spec(panels: &[Panel]) -> Vec<SpecRow> {
         (&a.panel.material, pos_num(&a.panel.pos), &a.panel.name).cmp(&(&b.panel.material, pos_num(&b.panel.pos), &b.panel.name))
     });
     rows
+}
+
+/// "Multi-purpose cutouts" of a Bazis model (Type 4006) not applied to its panels yet. It is a tool: the panels are whole until
+/// "Apply cutouts to panels", then the object is gone and the panels have the cuts. How many there are.
+pub fn cutters(file: &File) -> usize {
+    fn walk(n: &Node) -> usize {
+        usize::from(n.int("Type") == Some(4006)) + n.children.iter().map(walk).sum::<usize>()
+    }
+    file.section("Document").and_then(|d| d.get("Model")).map_or(0, walk)
 }
 
 /// Bazis model hardware: (name `Name\rArticle`, quantity), by name.
@@ -631,7 +902,9 @@ fn mm(v: f64) -> i64 {
 }
 
 fn pos_num(s: &str) -> (u64, String) {
-    (s.trim().parse().unwrap_or(u64::MAX), s.to_string())
+    // "1a", a layer glued on part 1, goes right after it.
+    let digits: String = s.trim().chars().take_while(char::is_ascii_digit).collect();
+    (digits.parse().unwrap_or(u64::MAX), s.to_string())
 }
 
 /// Material name without the article number.
@@ -646,5 +919,153 @@ pub fn describe(v: &Value) -> String {
         Value::Blob(b) => format!("<{} bytes>", b.len()),
         Value::Str(s) => format!("{s:?}"),
         v => format!("{v:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A hole through a board goes on into the one glued behind it, on either side; a blind one stays.
+    #[test]
+    fn deep_holes_go_on_into_the_next_layer() {
+        let board = |z: f64, shift: f64, holes: Vec<Hole>| Panel {
+            name: String::new(),
+            pos: String::new(),
+            designation: String::new(),
+            material: String::new(),
+            thickness: 16.0,
+            segs: Vec::new(),
+            size: (100.0, 100.0),
+            texture: Texture::Default,
+            edges: Vec::new(),
+            frame: Some(Frame::new([shift, shift, z], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0])),
+            holes,
+            grooves: Vec::new(), millings: Vec::new(),
+        };
+        let hole = |x: f64, z: f64, dir: f64, depth: f64| Hole { pos: [x, 50.0, z], dir: [0.0, 0.0, dir], diameter: 5.0, depth };
+        let one = |x: f64, z: f64, dir: f64, depth: f64| vec![hole(x, z, dir, depth)];
+        let run = |below: Vec<Hole>, above: Vec<Hole>| {
+            let mut p = [board(0.0, 0.0, below), board(16.0, 2.0, above)];
+            pass_on(&mut p, &[(0, 1)]);
+            p.map(|p| p.holes)
+        };
+        let [below, above] = run(vec![hole(30.0, 0.0, 1.0, 26.0), hole(60.0, 0.0, 1.0, 12.0)], Vec::new());
+        assert_eq!((below.len(), above), (2, vec![Hole { pos: [28.0, 48.0, 0.0], ..hole(0.0, 0.0, 1.0, 10.0) }]));
+        let [below, above] = run(Vec::new(), one(28.0, 16.0, -1.0, 32.0));
+        assert_eq!((below, above.len()), (vec![Hole { pos: [30.0, 52.0, 16.0], ..hole(0.0, 16.0, -1.0, 16.0) }], 1));
+
+        // Three boards with 1 mm of film on the lowest: through them all, up and down.
+        let stack = |low: Vec<Hole>, high: Vec<Hole>| {
+            let mut p = [board(0.0, 0.0, Vec::new()), board(-17.0, 0.0, low), board(16.0, 0.0, high)];
+            pass_on(&mut p, &[(1, 0), (0, 2)]);
+            p.map(|p| p.holes.iter().map(|h| h.depth).collect::<Vec<_>>())
+        };
+        assert_eq!(stack(one(30.0, 0.0, 1.0, 43.0), Vec::new()), [[26.0], [43.0], [10.0]]);
+        assert_eq!(stack(Vec::new(), one(30.0, 16.0, -1.0, 43.0)), [[27.0], [10.0], [43.0]]);
+    }
+
+    fn node(name: &str, value: Value, children: Vec<Node>) -> Node {
+        Node { name: name.into(), value, children }
+    }
+
+    fn rect(a: [f64; 2], b: [f64; 2]) -> Vec<Seg> {
+        let q = [a, [b[0], a[1]], b, [a[0], b[1]]];
+        (0..4).map(|i| Seg::Line { a: q[i], b: q[(i + 1) % 4] }).collect()
+    }
+
+    fn blob(segs: &[Seg]) -> Vec<u8> {
+        crate::export::contour_blob(segs)
+    }
+
+    /// What Bazis keeps in a panel after cutouts are applied: a plain groove, pockets blind, round and through, a rounded edge.
+    #[test]
+    fn cuts_by_their_kind() {
+        let cut = |ty: i32, depth: f64, contour: &[Seg], path: &[Seg]| {
+            let c = vec![node("Type", Value::I32(ty), Vec::new()), node("Name", Value::Str("c".into()), Vec::new()), node("Thickness", Value::F64(depth), Vec::new()), node("Contour", Value::Blob(blob(contour)), Vec::new()), node("Trajectory", Value::Blob(blob(path)), Vec::new())];
+            node("Cut", Value::Obj, c)
+        };
+        let edge = [Seg::Line { a: [100.0, 50.0], b: [600.0, 50.0] }];
+        let rounding = [Seg::Line { a: [0.0, 13.0], b: [0.0, 16.0] }, Seg::Line { a: [0.0, 16.0], b: [3.0, 16.0] }, Seg::Arc { a: [3.0, 16.0], b: [0.0, 13.0], c: [3.0, 13.0], ccw: true }];
+        let circle = |r: f64| [Seg::Circle { c: [300.0, 200.0], r }];
+        let list = vec![
+            cut(0, 0.0, &rect([10.0, 8.0], [14.0, 16.0]), &edge),
+            cut(0, 0.0, &rounding, &edge),
+            cut(2, 7.0, &rect([150.0, 100.0], [210.0, 120.0]), &[]),
+            cut(2, -13.0, &circle(17.5), &[]),
+            cut(2, 16.0, &circle(40.0), &[]),
+            // Too wide for a drill.
+            cut(2, 5.0, &circle(60.0), &[]),
+            // Through, but across the edge or up to it: not a cutout.
+            cut(2, 16.0, &rect([100.0, 150.0], [150.0, 250.0]), &[]),
+            cut(2, 16.0, &rect([550.0, 150.0], [600.0, 250.0]), &[]),
+            cut(2, -17.0, &rect([90.0, 300.0], [120.0, 340.0]), &[]),
+            // A trace of zero size.
+            cut(0, 0.0, &[], &edge),
+        ];
+        let n = node("Obj", Value::Obj, vec![node("Cuts", Value::Obj, list)]);
+        let mut segs = rect([0.0, 0.0], [500.0, 300.0]);
+        let got = cuts(&n, [100.0, 50.0], 16.0, &mut segs, &mut Vec::new());
+        assert_eq!((got.grooves.len(), got.grooves[0].path, got.grooves[0].z), (1, [[0.0, 0.0], [500.0, 0.0]], [8.0, 16.0]));
+        assert_eq!(got.holes, [Hole { pos: [200.0, 150.0, 16.0], dir: [0.0, 0.0, -1.0], diameter: 35.0, depth: 13.0 }]);
+        assert_eq!((segs.len(), segs[4]), (5, Seg::Circle { c: [200.0, 150.0], r: 40.0 }));
+        assert_eq!(got.millings.iter().map(|m| (m.path.len(), m.profile.len(), m.depth)).collect::<Vec<_>>(), [(1, 3, 0.0), (0, 4, 7.0), (0, 1, 5.0), (0, 4, 16.0), (0, 4, 16.0), (0, 4, -17.0)]);
+        // A part standing in the pocket: it is 7 mm deep from the back.
+        let g = &got.millings[1].envelopes(16.0)[0];
+        assert!(g.contains([80.0, 60.0, 3.0], 0.0) && !g.contains([80.0, 60.0, 9.0], 0.0) && !g.contains([80.0, 80.0, 3.0], 0.0));
+    }
+
+    #[test]
+    fn a_pocket_drilled_by_hardware_is_one_hole() {
+        let h = |x: f64, depth: f64| Hole { pos: [x, 50.0, 16.0], dir: [0.0, 0.0, -1.0], diameter: 35.0, depth };
+        let mut holes = vec![h(20.0, 13.0), h(80.0, 13.0), h(20.05, 12.5), h(50.0, 9.0)];
+        merge_milled(&mut holes, 2);
+        assert_eq!(holes, [h(80.0, 13.0), h(20.05, 13.0), h(50.0, 9.0)]);
+    }
+
+    /// A through pocket stops at the glue line, a deeper one goes through the layer too.
+    #[test]
+    fn pockets_of_a_glued_panel() {
+        let run = |depth: f64| {
+            let pocket = node("Cut", Value::Obj, vec![node("Type", Value::U8(2), Vec::new()), node("Name", Value::Str("P".into()), Vec::new()), node("Thickness", Value::F64(depth), Vec::new()), node("Contour", Value::Blob(blob(&rect([100.0, 100.0], [200.0, 150.0]))), Vec::new())]);
+            let layer = node("Plastic", Value::Obj, vec![node("Thick", Value::F64(16.0), Vec::new()), node("Side", Value::U8(1), Vec::new())]);
+            let n = node("Obj", Value::Obj, vec![node("Thick", Value::F64(16.0), Vec::new()), node("Contour", Value::Blob(blob(&rect([0.0, 0.0], [500.0, 300.0]))), Vec::new()), node("Cuts", Value::Obj, vec![pocket]), node("Plastics", Value::Obj, vec![layer])]);
+            let mut unread = Vec::new();
+            let (p, frame) = panel(&n, &IDENTITY, &mut unread).unwrap();
+            let layer = claddings(&n, &p, &frame, &mut unread).remove(0).0;
+            (p.segs.len(), layer.segs.len(), unread.len())
+        };
+        assert_eq!((run(-16.0), run(-32.0), run(-24.0)), ((8, 4, 0), (8, 8, 0), (8, 4, 1)));
+        // From the glued face: told about.
+        assert_eq!((run(7.0), run(32.0)), ((4, 4, 1), (8, 4, 1)));
+    }
+
+    /// Layers of a panel stand on both of its faces, film counts by its thickness only.
+    #[test]
+    fn claddings_become_parts() {
+        let layer = |t: f64, back: bool| {
+            let mut c = vec![node("Mat", Value::Str("Board".into()), Vec::new()), node("Thick", Value::F64(t), Vec::new())];
+            if back {
+                c.push(node("Side", Value::I32(1), Vec::new()));
+            }
+            node("Plastic", Value::Obj, c)
+        };
+        let contour = blob(&rect([0.0, 0.0], [500.0, 300.0]));
+        let obj = node(
+            "Obj",
+            Value::Obj,
+            vec![
+                node("Type", Value::I32(TYPE_PANEL as i32), Vec::new()),
+                node("ArtPos", Value::Str("7".into()), Vec::new()),
+                node("Thick", Value::F64(18.0), Vec::new()),
+                node("Contour", Value::Blob(contour), Vec::new()),
+                node("Plastics", Value::Obj, vec![layer(0.5, false), layer(16.0, false), layer(10.0, true), layer(8.0, true)]),
+            ],
+        );
+        let mut out = Extract::default();
+        walk(&obj, &mut out, &mut Vec::new(), &IDENTITY, None);
+        let got: Vec<_> = out.panels.iter().map(|p| (p.pos.as_str(), p.thickness, p.frame.unwrap().origin[2])).collect();
+        assert_eq!(got, [("7", 18.0, 0.0), ("7a", 16.0, 18.5), ("7b", 10.0, -10.0), ("7c", 8.0, -18.0)]);
+        assert_eq!((out.layers, out.panel_block.len()), (vec![(3, 2), (2, 0), (0, 1)], 4));
     }
 }

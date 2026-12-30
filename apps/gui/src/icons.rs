@@ -52,6 +52,9 @@ pub enum Icon {
     Gear,
     Table,
     Ruler,
+    Dimension,
+    DimensionAll,
+    TurnTexture,
     Guides,
     OpenFronts,
     CutSheet,
@@ -389,6 +392,34 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, dim: bool) {
                 if long { pen.l(x, 8.0, x, 13.0) } else { pen.la(x, 8.0, x, 11.0) }
             }
         }
+        Dimension => {
+            // A part and the size under it.
+            pen.rect(5.0, 3.0, 14.0, 9.0, b);
+            pen.la(5.0, 12.0, 5.0, 21.0);
+            pen.la(19.0, 12.0, 19.0, 21.0);
+            pen.la(5.0, 18.0, 19.0, 18.0);
+        }
+        TurnTexture => {
+            // A board with its grain and an arrow around the corner.
+            pen.rect(3.0, 9.0, 12.0, 12.0, b);
+            for x in [6.0, 9.0, 12.0] {
+                pen.l(x, 11.0, x, 19.0);
+            }
+            pen.arc(12.0, 12.0, 8.5, 270.0, 360.0, a);
+            pen.la(20.5, 12.0, 18.0, 9.0);
+            pen.la(20.5, 12.0, 23.0, 9.0);
+        }
+        DimensionAll => {
+            // A cabinet with its width and height.
+            pen.rect(8.0, 3.0, 13.0, 12.0, b);
+            pen.l(14.5, 3.0, 14.5, 15.0);
+            pen.la(8.0, 20.0, 21.0, 20.0);
+            pen.la(8.0, 17.5, 8.0, 22.5);
+            pen.la(21.0, 17.5, 21.0, 22.5);
+            pen.la(3.5, 3.0, 3.5, 15.0);
+            pen.la(1.5, 3.0, 5.5, 3.0);
+            pen.la(1.5, 15.0, 5.5, 15.0);
+        }
         Guides => {
             // A panel with a dashed vertical and horizontal line across it.
             pen.rect(6.0, 6.0, 12.0, 12.0, b);
@@ -504,6 +535,9 @@ pub fn caption(icon: Icon) -> &'static str {
         Erase => "Delete",
         Analyze => "Analyze",
         Ruler => "Ruler",
+        Dimension => "Dimension",
+        DimensionAll => "Cabinet dimensions",
+        TurnTexture => "Texture 90°",
         Guides => "Guides",
         OpenFronts => "Open",
         Script => "Script",
@@ -576,7 +610,7 @@ pub fn button(ui: &mut egui::Ui, icon: Icon, size: f32, tooltip: &str, selected:
 }
 
 fn hover_id() -> egui::Id {
-    egui::Id::new("icon_hover_tip")
+    egui::Id::unique("icon_hover_tip")
 }
 
 /// Description of the hovered icon — for the status bar (like command hints in cadcraft).
@@ -638,7 +672,7 @@ mod tests {
             let mut out = ctx.run_ui(input, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
                     let style = DockStyle::from_ui(ui);
-                    let _ = DockArea::new(egui::Id::new("dock")).show(ui, &layout, &style, |_| "Tools".to_string(), |_| Permissions::default(), |ui, _| {
+                    let _ = DockArea::new(egui::Id::unique("dock")).show(ui, &layout, &style, |_| "Tools".to_string(), |_| Permissions::default(), |ui, _| {
                         let r = super::button(ui, super::Icon::Cabinet, 36.0, "Floor cabinet", false);
                         *rect = r.rect;
                         *open = r.is_tooltip_open();

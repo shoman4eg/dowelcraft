@@ -190,7 +190,7 @@ Drawers into an opening, with runners	Ящики в проём, с направ�
 Hardware library (.fr3d): baskets, hinges, runners	Библиотека фурнитуры (.fr3d): корзины, петли, направляющие
 “{}” fasteners on all joints of the selected panels (type in the panel “Properties”)	Крепёж «{}» на все стыки выделенных панелей (вид крепежа — в «Свойствах» панели)
 Modify selection	Изменить выделенное
-Move by dX, dY, dZ (or drag in the front view)	Сдвинуть на dX, dY, dZ (или тащить мышью на виде спереди)
+Move by dX, dY, dZ (or drag it in 3D, or G: then X, Y or Z and a number)	Сдвинуть на dX, dY, dZ (или тащить мышью в 3D, или G: затем X, Y или Z и число)
 Copy with offset, as an array	Копировать со сдвигом, массивом
 Rotate about an axis through the selection centre	Повернуть вокруг оси через центр выделенного
 Explode a cabinet, corner unit, countertop or block into separate panels	Разрушить: корпус, угловой модуль, столешницу или блок — в отдельные панели
@@ -317,7 +317,6 @@ Edge {}: {} mm	Торец {}: {} мм
 model	модель
 folder: {}	папка: {}
 Place	Поставить
-Placed to the right of the modules; then move it in “Properties”	Встанет справа от модулей; дальше — сдвиг в «Свойствах»
 Found: {}	Найдено: {}
 Hidden lines removed	Без невидимых
 Hidden lines thin	Невидимые тонкие
@@ -718,6 +717,9 @@ A model is a Bazis .b3d file or your own .dcraft project:	Модель — фа�
                                                      board (m²) and edge banding (m) usage, like the Bazis estimate	                                                     расход плит (м²) и кромки (м), как смета Базиса
   dowel-craft raskroy <model> [-o project.xml] [--sheet 2800x2070]	  dowel-craft raskroy <модель> [-o проект.xml] [--sheet 2800x2070]
                                                      a BAZIS-Raskroy project (XML)	                                                     проект для БАЗИС-Раскроя (XML)
+  dowel-craft cnc     <model> [-o folder] [--format mpr,bpp,…] [--banded]	  dowel-craft cnc     <модель> [-o папка] [--format mpr,bpp,…] [--banded]
+                                                     programs for CNC machines, a file per part side (all formats by default);	                                                     программы для станков с ЧПУ, по файлу на сторону детали (по умолчанию все форматы);
+                                                     --banded: parts come to the machine already edge-banded	                                                     --banded: детали идут на станок уже с кромкой
   dowel-craft dump    <file.b3d> [depth]              the Bazis model tree	  dowel-craft dump    <файл.b3d> [глубина]            дерево модели Базиса
 Your own project:	Свой проект:
   dowel-craft import <file.b3d> [-o project.dcraft]  Bazis model → your project (parts become editable)	  dowel-craft import <файл.b3d> [-o проект.dcraft]   модель Базиса → свой проект (детали можно править)
@@ -752,7 +754,6 @@ Project commands:	Команды проекта:
 a command is required, see dowel-craft design --help	нужна команда, см. dowel-craft design --help
 connected to the window: window_disconnect first (or open the file in the window)	подключено к окну: сначала window_disconnect (или откройте файл в окне)
 the “command” parameter is required	нужен параметр «command»
-Saved: {}	Сохранено: {}
 Disconnected from the window, working on our own copy of the project from now on.	Отключено от окна, дальше — своя копия проекта.
 the “{}” parameter is required	нужен параметр «{}»
 Disconnected from the window.	Отключено от окна.
@@ -802,7 +803,6 @@ Spare holes	Запасные отверстия
 below 	снизу 
 above 	сверху 
 Extra holes 32 mm apart under and over each shelf support, so the shelf can be moved	Дополнительные отверстия через 32 мм ниже и выше каждого полкодержателя — полку можно переставить
-fastener: grid ≥ 0 and at most 10 spare holes each way are required	крепёж: нужны сетка ≥ 0 и не больше 10 запасных отверстий в каждую сторону
 Price	Цена
 Sum	Сумма
 Weight, kg	Вес, кг
@@ -837,7 +837,6 @@ OBJ 3D model	3D-модель OBJ
   dowel-craft obj <model> [-o model.obj]              3D model for visualisation (OBJ + MTL, mm)	  dowel-craft obj <модель> [-o модель.obj]             3D-модель для визуализации (OBJ + MTL, мм)
 Replace with	Заменить на
 Delete, replace	Удалить, заменить
-Texture	Текстура
 Tile along, mm	Плитка вдоль, мм
 Tile across, mm	Плитка поперёк, мм
 Trim, mm	Обрезка, мм
@@ -849,7 +848,6 @@ allowance 	припуск
 Ruler	Линейка
 Ruler (M): click two points for each measurement — part corners and contour points snap; they stay until you leave (Esc or M)	Линейка (M): две точки на каждый замер — углы деталей и точки контура притягивают; замеры видны, пока линейка включена (Esc или M — выйти)
 {} mm	{} мм
-Open	Открыть
 Open doors and drawers (O): see that nothing hits — parts that do turn red	Открыть двери и ящики (O): проверить, что ничего не задевает, — задевающие детали станут красными
 Open doors and drawers	Открыть двери и ящики
 Adjustable leg {} mm	Опора регулируемая {} мм
@@ -861,7 +859,7 @@ remove every guide line	убрать все направляющие
 guide: {}	направляющая: {}
 no guide {}	нет направляющей {}
 axis must be x, y or z, not “{}”	ось должна быть x, y или z, а не «{}»
-Guide line (G): click a part edge in the front view or in 3D from the front, left or top, move the mouse or type the offset (-50 — to the other side), click or Enter places it; drag a line to move it; right click or Esc — cancel. Parts snap to them	Направляющая (G): щелчок по краю детали на виде спереди или в 3D при виде спереди, слева, сверху, затем ведите мышь или наберите смещение (-50 — в другую сторону), щелчок или Enter ставит её; линию можно перетащить; правая кнопка или Esc — отмена. Детали к ним прилипают
+Guide line (Shift+G): click a part edge in a straight view (from the front, a side, the back, the top), move the mouse or type the offset (-50 — to the other side), click or Enter places it; drag a line to move it; right click or Esc — cancel. Parts snap to them	Направляющая (Shift+G): щелчок по краю детали на прямом виде (спереди, сбоку, сзади, сверху), затем ведите мышь или наберите смещение (-50 — в другую сторону), щелчок или Enter ставит её; линию можно перетащить; правая кнопка или Esc — отмена. Детали к ним прилипают
 Guide lines	Направляющие
 Guides	Направляющие
 Add	Добавить
@@ -870,18 +868,19 @@ Remove all guide lines	Убрать все направляющие
 Guide line at the edge	Направляющая по краю
 Left edge	Левый край
 Right edge	Правый край
+Auto (opposite hinges)	Авто (противоположно петлям)
 Bottom edge	Нижний край
 Top edge	Верхний край
 Back edge	Задний край
 Front edge	Передний край
-Guide lines: click in the front view — a vertical line, with Shift — a horizontal one; drag a line to move it. A Z line — by number on the left. Esc exits.	Направляющие: щелчок на виде спереди — вертикальная линия, с Shift — горизонтальная; линию можно перетащить. Линия по Z — числом слева. Esc — выход.
+Guide line: click a part edge, then the mouse or a number, a click or Enter places it. Works from the front, a side, the back and the top. Esc exits.	Направляющая: щёлкните край детали, затем мышь или число, щелчок или Enter — поставить. Работает спереди, сбоку, сзади и сверху. Esc — выход.
 Interface scale	Масштаб интерфейса
 or type a number	или наберите число
 click a part edge	щёлкните по краю детали
 Hide all	Скрыть все
 Show all	Показать все
 Hide: not drawn, nothing snaps to it	Скрыть: не рисуется, к ней ничего не прилипает
-No guide lines yet: press G and click a part edge	Направляющих пока нет: нажмите G и щёлкните по краю детали
+No guide lines yet: press Shift+G and click a part edge	Направляющих пока нет: нажмите Shift+G и щёлкните по краю детали
 Remove all {} guide lines?	Удалить все направляющие ({})?
 Remove all	Удалить все
 Guide lines…	Направляющие…
@@ -899,17 +898,35 @@ Panel by two corners: click a corner, then the opposite one (in 3D from the fron
 Panel by two corners	Панель по двум углам
 click the first corner	щёлкните в первый угол
 Click a corner, then the opposite one; corners of parts attract the mouse. Right click or Esc — cancel.	Щёлкните в угол, затем в противоположный; углы деталей притягивают мышь. Правая кнопка или Esc — отмена.
-LED strip groove	Паз под LED-ленту
-Add LED groove	Добавить LED-паз
-A straight edge is required.	Для паза нужен прямой торец.
-Edge offset	От края
-Inset at A	Отступ от A
-Inset at B	Отступ от B
-Front face	Лицевая пласть
-Back face	Обратная пласть
-Select a straight edge in the diagram. A and B mark its ends.	Выберите прямой торец на схеме. A и B обозначают его концы.
-This groove already exists.	Такой паз уже есть.
-Groove end offsets must be nonnegative and total less than {} mm.	Отступы от концов должны быть неотрицательными и в сумме меньше {} мм.
+Drilling Ø{} × {}	Присадка Ø{} × {}
+Hole {}	Отверстие {}
+Handle placement	Размещение ручки
+Hinge placement	Размещение петли
+Orientation	Ориентация
+Auto	Авто
+Horizontal	Горизонтально
+Vertical	Вертикально
+Horizontal position	Расположение по горизонтали
+Vertical position	Расположение по вертикали
+Center	По центру
+Offset	Отступ
+Hinge count	Количество петель
+Automatic by door height	Автоматически по высоте дверцы
+Count	Количество
+End offset	Отступ от края
+32 mm grid	Сетка 32 мм
+Grid origin	Начало сетки
+Reset to defaults	Сбросить настройки
+With a door and body panel selected — hinge placement settings; with one door or drawer front selected — handle placement settings; otherwise placed to the right of the modules; then move it in “Properties”	Если выбраны дверца и панель корпуса — открываются настройки размещения петли; если выбраны одна дверца или фасад ящика — настройки размещения ручки; иначе модель ставится справа от модулей, затем её можно передвинуть в «Свойствах»
+Placement scheme	Схема размещения
+Current settings	Текущие настройки
+Scheme name	Название схемы
+Save scheme	Сохранить схему
+Delete scheme	Удалить схему
+Count rules by door size	Количество петель по размеру дверцы
+Up to	До
+hinges	петель
++ Add row	+ Добавить строку
 Fastener schemes	Схемы крепежа
 Catalogue	Справочник
 Search schemes	Поиск схем
@@ -920,16 +937,13 @@ Unsaved changes	Есть несохранённые изменения
 Restore the built-in scheme to its default values?	Восстановить стандартные значения встроенной схемы?
 Delete this scheme from the project catalogue?	Удалить эту схему из справочника проекта?
 Restore default	Восстановить стандартную
-Delete scheme	Удалить схему
 Keep scheme	Оставить схему
 Discard unsaved changes?	Отменить несохранённые изменения?
 Discard changes	Отменить изменения
 Keep editing	Продолжить редактирование
-Save scheme	Сохранить схему
 Save to this project (Ctrl+Z undoes the change)	Сохранить в этот проект (Ctrl+Z отменяет изменение)
 Fastener scheme saved	Схема крепежа сохранена
 The scheme was not saved	Схема не сохранена
-Scheme name	Название схемы
 e.g. Nail 2x30	например, Гвоздь 2x30
 Article	Артикул
 Built-in scheme	Встроенная схема
@@ -941,11 +955,9 @@ Replace this scheme in the model before deleting it	Перед удаление�
 The operation can be undone	Операцию можно отменить
 New scheme — not saved yet	Новая схема — ещё не сохранена
 Placement along the joint	Размещение вдоль стыка
-End offset	Отступ от конца
 Max spacing	Максимальный шаг
 Min points	Минимум точек
 Max points	Максимум точек
-32 mm grid	Сетка 32 мм
 Below	Ниже
 Above	Выше
 Holes at each point	Отверстия в каждой точке
@@ -972,21 +984,21 @@ Remove component	Удалить компонент
 + Add purchased component	+ Добавить покупной компонент
 A composite scheme is priced by its components.	Стоимость составной схемы рассчитывается по компонентам.
 Section X/Y · preview for 16 mm panels · Z holes shown as circles	Разрез X/Y · предпросмотр для панелей 16 мм · отверстия по Z показаны кружками
-Enter a scheme name	Введите название схемы
-At least one hole is required	Нужно хотя бы одно отверстие
-Check the end offset, spacing and point limits	Проверьте отступ от конца, шаг и ограничения числа точек
-Check the grid, spare holes and price	Проверьте сетку, запасные отверстия и цену
-Check hole {}: panel, unit direction, diameter and depth	Проверьте отверстие {}: панель, единичное направление, диаметр и глубину
 {} copy	{} — копия
 Scheme editor…	Редактор схем…
 Create, edit, duplicate and delete fastener schemes	Создание, редактирование, копирование и удаление схем крепежа
 fastener: a non-empty name is required	крепёж: нужно непустое название
 fastener: grid ≥ 0, a finite price ≥ 0 and at most 10 spare holes each way are required	крепёж: нужны сетка ≥ 0, конечная цена ≥ 0 и не больше 10 запасных отверстий в каждую сторону
-fastener: every hole needs panel a or b, finite coordinates, a unit direction, diameter > 0 and depth ≥ 0	крепёж: для каждого отверстия нужны панель a или b, конечные координаты, единичное направление, диаметр > 0 и глубина ≥ 0
 A scheme with this name already exists	Схема с таким названием уже существует
-Maximize window	Во всё приложение
-Restore window size	Восстановить размер
-You can also drag the bottom-right corner to resize the window	Размер окна также можно изменить, потянув за правый нижний угол
+fastener hole {}: panel a or b, a unit direction, diameter > 0 and depth ≥ 0 are required	крепёж, отверстие {}: нужны панель a или b, единичное направление, диаметр > 0 и глубина ≥ 0
+fastener scheme “{}” already exists	схема крепежа «{}» уже есть
+no fastener scheme “{}” to rename	нет схемы крепежа «{}» для переименования
+no custom fastener scheme “{}”	нет своей схемы крепежа «{}»
+fastener scheme “{}” is in use; replace it in the model and composite schemes first	схема крепежа «{}» используется; сначала замените её в модели и составных схемах
+fastener: a composite scheme is made of other schemes, at least 1 pc each	крепёж: составная схема собирается из других схем, не меньше 1 шт. каждой
+built-in fastener scheme “{}” cannot be renamed; make a copy of it	встроенную схему крепежа «{}» переименовать нельзя, сделайте копию
+A built-in scheme keeps its name; make a copy to rename it	Встроенная схема сохраняет имя; чтобы назвать иначе, сделайте копию
+The scheme was changed or removed outside the editor; saving writes what you see here	Схему изменили или удалили вне редактора; при сохранении запишется то, что вы видите здесь
 Autosave	Автосохранение
 Autosave unsaved projects	Автосохранять несохранённые проекты
 Interval	Интервал
@@ -1016,3 +1028,202 @@ just now	только что
 {} min ago	{} мин назад
 {} h ago	{} ч назад
 {} d ago	{} дн. назад
+{} — project	{} — проект
+handle	ручка
+hinge	петля
+horizontal	горизонтально
+vertical	вертикально
+center	по центру
+left {} mm	слева {} мм
+right {} mm	справа {} мм
+auto {} mm	авто {} мм
+top {} mm	сверху {} мм
+bottom {} mm	снизу {} мм
+evenly	равномерно
+Import schemes…	Импорт схем…
+Export schemes…	Экспорт схем…
+Exported placement schemes: {}	Экспортировано схем размещения: {}
+Import schemes	Импортировать схемы
+Imported placement schemes: {}	Импортировано схем размещения: {}
+Placement schemes	Схемы размещения
+Project dependencies…	Зависимости проекта…
+External hardware models used by the project, collecting them beside the project file	Внешние модели фурнитуры, используемые проектом; их можно собрать рядом с файлом проекта
+Project hardware dependencies	Зависимости проекта от фурнитуры
+External .fr3d models used by the project. Collecting copies them into the hardware folder beside the .dcraft file.	Внешние модели .fr3d, используемые проектом. Сборка копирует их в папку hardware рядом с файлом .dcraft.
+No external hardware models are used in this project.	Внешние модели фурнитуры в проекте не используются.
+uses: {}	использований: {}
+In the project folder	В папке проекта
+File not found	Файл не найден
+Replace model…	Заменить модель…
+Collect used models into project	Собрать используемые модели в проект
+Copied files: {} · updated links: {}	Скопировано файлов: {} · обновлено ссылок: {}
+Hardware model replaced	Модель фурнитуры заменена
+The project has changed: select the parts and press “Place” again	Проект изменился: выделите детали и снова нажмите «Поставить»
+Replace scheme	Заменить схему
+Grid origin from the panel's end	Начало сетки от торца панели
+Save the project first: hardware is collected beside the .dcraft file	Сначала сохраните проект: фурнитура собирается рядом с файлом .dcraft
+Outside the project folder	Вне папки проекта
+not a file with placement schemes	это не файл со схемами размещения
+A scheme whose name is taken is added under a new one	Схема с занятым названием добавится под новым
+“{}” has other holes than “{}”: delete the old model and place the new one	у «{}» не такие отверстия, как у «{}»: удалите старую модель и разместите новую
+hinge layout: count_rules must have increasing finite max_span values and count at least 2	петли: размеры в таблице должны идти по возрастанию, петель — не меньше 2
+hinge layout: a finite span and finite non-negative end_offset are required	петли: нужен отступ от края не меньше 0
+hinge layout: count must be at least 2	петли: нужно не меньше 2
+hinge layout: span {} must exceed twice the end offset {}	петли: дверь {} мм короче двух отступов от края ({} мм)
+hinge layout: {} hinges do not fit: they need at least {} mm between them	петли: {} шт. не помещаются, между ними нужно не меньше {} мм
+hinge recognition: {}	петля не распознана: {}
+handle recognition: {}	ручка не распознана: {}
+the model has no manufacturing holes after excluding markers	в модели нет отверстий для сверления
+the mounting-plate hole group is missing or has fewer than two holes perpendicular to the cup	нет отверстий ответной планки
+no hinge cup recess found (expected diameter at least {} mm and depth at least {} mm)	нет чашки (ищется отверстие от {} мм в диаметре и от {} мм в глубину)
+no mounting holes directed along local -Z	нет отверстий под винты
+mounting holes start at different heights; the model needs calibration	отверстия под винты начинаются на разной высоте
+mounting holes are not collinear; the model needs calibration	отверстия под винты стоят не на одной линии
+furniture.place: {}	{}
+the model is a {} ({}), not a {}	эта модель — {} ({}), а нужна {}
+shelf support	полкодержатель
+runner	направляющая
+connector	стяжка
+lift mechanism	подъёмник
+basket	корзина
+the model has no holes	в модели нет отверстий
+hole {} of the model has a wrong position or size	у отверстия {} модели неверное положение или размер
+hole {} of the model has a wrong direction	у отверстия {} модели неверное направление
+the selected {} has the wrong part kind	выбрана не та деталь ({})
+the selected {} must be rectangular	деталь должна быть прямоугольной ({})
+the selected {} must be project-axis-aligned in the required plane	деталь повёрнута ({}): нужна стоящая прямо
+door	дверь
+body	корпус
+front	фасад
+the body must be a vertical side or a horizontal top/bottom panel	корпусная деталь должна быть боковиной, крышей или дном
+the opening direction is ambiguous	непонятно, в какую сторону открывается дверь
+the selected door and body do not touch	дверь и корпусная деталь не соприкасаются
+the door is inside the carcass (inset): automatic hinges are only for overlay doors	дверь стоит внутри корпуса (вкладная), а петли сами ставятся только на накладные
+the selected body panel is not at the door's edge	корпусная деталь не у края двери
+system32 layout leaves the door or changes the hinge order	по сетке 32 мм петли не помещаются на двери
+a mounting-plate hole is not on the 32 mm grid	отверстия планки не попадают в сетку 32 мм
+mounting-plate span {} is not a multiple of 32 mm	расстояние между отверстиями планки {} мм не кратно 32 мм
+hole {} falls into {} parts instead of one	отверстие {} попадает в деталей: {}, а должно в одну
+hole {} falls into another part ({})	отверстие {} попадает в другую деталь ({})
+hole {} does not enter the required face	отверстие {} входит не с той стороны детали
+the new holes run into the holes of “{}”	новые отверстия задевают те, что уже есть в детали «{}»
+there is a handle in this place already	на этом месте уже есть ручка
+the front faces away from the viewer; turn the module to face forward, place the hardware and turn it back	фасад смотрит назад: поверните модуль лицом к себе, поставьте фурнитуру и верните обратно
+handle placement requires one selected door or drawer front	для ручки выделите одну дверь или фасад ящика
+the selected front must be a project-axis-aligned vertical front panel	фасад повёрнут: нужен стоящий прямо и лицом вперёд
+the hinge side is unknown: place the hinges first or choose the left or right edge	непонятно, где петли: сначала поставьте их или выберите левый или правый край
+the handle mounting pattern does not fit inside the front	отверстия ручки не помещаются на фасаде
+the door already has hinge cups	на двери уже есть чашки петель
+the door is smaller than the {} mm cup	дверь меньше чашки {} мм
+the {} mm deep cup goes through the {} mm door	чашка глубиной {} мм пройдёт дверь {} мм насквозь
+end_offset must keep the {} mm cup inside the door	при таком отступе чашка {} мм выходит за край двери
+the cup does not fit inside the door with the selected body and model	чашка не помещается на двери с этой корпусной деталью
+a hole is deeper than its panel	отверстие глубже, чем толщина детали
+{} hinge mounting topologies satisfy the selected hosts; the model needs calibration	модель петли подходит несколькими способами ({}), выбрать сама программа не может
+For a hinge select the door and, with Ctrl, the side panel (top, bottom) it hangs on	Для петли выделите дверь и, с Ctrl, боковину (крышу, дно), на которой она висит
+For a handle select one front only	Для ручки выделите только один фасад
+Programs for CNC machines…	Программы для станков с ЧПУ…
+Programs for CNC machines	Программы для станков с ЧПУ
+A program per part face: 12_1 is part 12 with its front face up, 12_2 — with the back one. parts.csv lists the parts: how many, which edge banding, what is not in the programs.	Программа на каждую сторону детали: 12_1 — деталь 12 лицевой стороной вверх, 12_2 — тыльной. В parts.csv — список деталей: сколько штук, какая кромка, что не вошло в программы.
+Parts come to the machine already edge-banded	Детали идут на станок уже с кромкой
+Off: sizes and holes are counted from the blank without edge banding, on: from the finished part.	Выключено: размеры и отверстия считаются от заготовки без кромки, включено — от готовой детали.
+marks up to 2 mm wide are not drilled	метки до 2 мм не сверлятся
+a side of the contour is too small for the edge banding: the contour is not milled	сторона контура слишком мала для кромки: контур не фрезеруется
+a side has different edge banding along it: the whole side is counted by the thickest one	на одной стороне разная кромка: вся сторона посчитана по самой толстой
+Machines	Станки
+Experimental: checked against sample files, not on a machine. Start with one test part; the tools and their numbers are set on the machine.	Функция пробная: сверена с файлами-образцами, на станке не проверена. Начните с одной пробной детали; инструмент и его номера задаются на станке.
+parts {}, programs {} → {}	деталей {}, программ {} → {}
+not in the programs:	не вошло в программы:
+{}: grooves are not written	{}: пазы не записаны
+{}: the contour is not milled	{}: фрезеровка контура не записана
+the contour is not closed and is not milled	контур не замкнут, фрезеровки нет
+a cutout or an inner corner is too tight for a cutter ⌀{} mm: not milled	вырез или внутренний угол слишком тесный для фрезы ⌀{} мм: не фрезеруется
+inner corners of radius {} mm are rounded by the cutter	внутренние углы радиусом {} мм скруглит сама фреза
+holes at an angle or inside a cutout are not drilled	наклонные отверстия и отверстия в торцах вырезов не сверлятся
+a groove that is not open to one face is not milled	паз, не открытый на одну из сторон, не фрезеруется
+choose at least one CNC format	выберите хотя бы один станок
+no parts to export	нет деталей для выгрузки
+the folder “{}” is not empty: old programs must not mix with new ones	папка «{}» не пустая: старые программы не должны смешаться с новыми
+Quantity	Количество
+Edge banding left	Кромка слева
+Edge banding right	Кромка справа
+Edge banding front	Кромка снизу
+Edge banding back	Кромка сверху
+Face down	Перевёрнута
+Programs	Файлы
+Not in the programs	Не вошло в программы
+a cup is as deep as the part is thick: not drilled, or it would come out on the other face	чашка по глубине не меньше толщины детали: не сверлится, иначе вышла бы на другую сторону
+a hole in an end comes out of the part: check it	отверстие в торец выходит за деталь: проверьте
+edge banding of the shaped sides is not in the list	кромка фигурных сторон в список не попала
+{}: the groove's width ({} mm) is set by the tool	{}: ширина паза ({} мм) зависит от инструмента
+“multi-purpose cutouts” not applied to the panels of the Bazis model: {}. The parts are whole; if they must be cut, press “Apply cutouts to panels” in Bazis and save the model	в модели Базиса есть «многофункциональные вырезы», не применённые к панелям: {}. Детали целые; если их нужно резать, нажмите в Базисе «Применить вырезы к панелям» и сохраните модель
+milling that is not in the programs: {}	фрезеровка, которая не вошла в программы: {}
+milling of the Bazis model not understood, check these parts: {}	не удалось разобрать фрезеровку в модели Базиса, проверьте детали: {}
+{}: pockets are not written, depth {} mm	{}: выемки не записаны, глубина {} мм
+{}, {} mm deep	{}, глубина {} мм
+pocket	выемка
+shaped milling	фигурная фрезеровка
+parts without a program, their contour is not understood: {}	детали без программы, контур не разобран: {}
+unknown CNC format “{}”, there are: {}	неизвестный формат ЧПУ «{}», есть: {}
+Saved programs: {} → {}	Сохранено программ: {} → {}
+Saved programs: {} → {}; not everything is in them ({}), see parts.csv	Сохранено программ: {} → {}; в них вошло не всё ({}), см. parts.csv
+Save…	Сохранить…
+{}: only grooves along the part's length are written	{}: записаны только пазы вдоль детали
+Dimension	Размер
+Dimensions	Размеры
+Dimension (D): click two part corners, move the line aside and click. It follows the parts and is saved in the project; click it to select, drag to move, Delete removes it	Размер (D): щёлкните два угла деталей, отведите линию в сторону и щёлкните. Размер следует за деталями и сохраняется в проекте; щелчок — выделить, потянуть — передвинуть, Delete — удалить
+Click the first part corner	Щёлкните первый угол детали
+Click the second part corner	Щёлкните второй угол детали
+Move the line aside and click. Shift — straight from corner to corner, Space — another side	Отведите линию в сторону и щёлкните. Shift — напрямую от угла к углу, пробел — другая сторона
+Remove all dimensions	Удалить все размеры
+no part corner at {}, {}, {}	в точке {}, {}, {} нет угла детали
+the two corners are at the same place along this axis	вдоль этой оси оба угла стоят на одном месте
+no dimension {}	нет размера {}
+{a: [x,y,z], b: [x,y,z], axis?: x|y|z, offset?: [dx,dy,dz]} → {index}. A dimension between two part corners, along an axis or straight without it; offset — where its line is, from the first corner. It follows the parts and goes away with them	{a: [x,y,z], b: [x,y,z], axis?: x|y|z, offset?: [dx,dy,dz]} → {index}. Размер между двумя углами деталей: вдоль оси, без неё — напрямую; offset — где идёт его линия, от первого угла. Следует за деталями и удаляется вместе с ними
+{index, offset: [dx,dy,dz]} — move a dimension's line	{index, offset: [dx,dy,dz]} — передвинуть линию размера
+remove every dimension	удалить все размеры
+Cabinet dimensions	Размеры шкафа
+Cabinet dimensions: width, height, depth, sections and the height of the fronts of the selected cabinets, of all if nothing is selected	Размеры шкафа: ширина, высота, глубина, секции и высота фасадов у выделенных шкафов, а если ничего не выделено — у всех
+No new dimensions: they are there already	Новых размеров нет: все уже стоят
+Dimensions added: {}. Ctrl+Z removes them	Добавлено размеров: {}. Ctrl+Z уберёт их
+Dimensions: show or hide	Размеры: показать или скрыть
+Guide lines: show or hide	Направляющие: показать или скрыть
+{ids?: objects, all by default} → {added}. The usual dimensions of cabinets: width, height, depth, sections, the height of the fronts; those already there are not repeated	{ids?: объекты, по умолчанию все} → {added}. Обычные размеры шкафов: ширина, высота, глубина, секции, высота фасадов; уже стоящие не повторяются
+Turn the texture by 90°	Повернуть текстуру на 90°
+Texture 90°	Текстура 90°
+Turn the texture of the selected panels by 90° (T): in 3D and in cutting. A cabinet's own parts — after “Explode”	Повернуть текстуру выделенных панелей на 90° (T): в 3D и в раскрое. Детали самого корпуса — после «Разрушить»
+The texture is turned; cutting follows the new direction	Текстура повёрнута, раскрой учтёт новое направление
+only separate panels can be turned: a cabinet's own parts after “Explode”	повернуть можно только отдельные панели: детали корпуса — после «Разрушить»
+Picture	Картинка
+turned by 90°	повёрнута на 90°
+For a picture whose grain runs from left to right	Для картинки, на которой волокна идут слева направо
+{ids: panels or blocks} → {turned}. Turns the grain of the panels by 90°: in 3D, in the parts list and in cutting	{ids: панели или блоки} → {turned}. Поворачивает волокна панелей на 90°: в 3D, в списке деталей и в раскрое
+Placed on the selected part: drag it to its place or type the numbers in “Properties”	Поставлено на выделенную деталь: перетащите на место мышью или впишите числа в «Свойствах»
+Placed beside the model. To put it on a part, select one part first	Поставлено рядом с моделью. Чтобы поставить на деталь, сначала выделите её одну
+Move the selection	Переместить выделенное
+Select what to move first, then G. Guide lines are Shift+G	Сначала выделите, что двигать, потом G. Направляющие — Shift+G
+Move: the mouse, or X, Y, Z for an axis and a number; a click or Enter puts it down, Esc cancels	Перемещение: мышью, или X, Y, Z — ось и число; щелчок или Enter — поставить, Esc — отмена
+Cut-out	Вырез
+Let into the panel	Врезать в деталь
+Let the model into the panel it stands on: a through opening for its body, which goes along with it	Врезать модель в деталь, на которой она стоит: сквозной вырез под корпус, он двигается вместе с ней
+Remove the cut-out	Убрать вырез
+The cut-out does not fit here and is not made: move the model away from the edge or from another cut-out.	Вырез здесь не помещается и не сделан: отодвиньте модель от края или от другого выреза.
+the cut-out does not fit: it goes over the edge of the panel, meets another cut-out, or the opening is there already	вырез не помещается: выходит за край детали, задевает другой вырез или такой вырез уже есть
+the model does not go through any panel: put it on the panel first	модель не проходит ни через одну деталь: сначала поставьте её на деталь
+the model has no body inside the panel: it cannot be let in	у модели нет корпуса внутри детали: такую врезать нельзя
+“{}”: its cut-out does not fit where it stands and is not made	«{}»: вырез не помещается на этом месте и не сделан
+{id, size?: [w, h], radius?: of the corners, round?: bool — a circle as wide as w, remove?: true} → {size, radius, round}. Lets a placed model (a socket) into the panel it stands on: a through cut-out for its body with 1 mm around, or of the given size; it moves and goes away with the model	{id, size?: [w, h], radius?: скругление углов, round?: bool — круг шириной w, remove?: true} → {size, radius, round}. Врезает поставленную модель (розетку) в деталь, на которой она стоит: сквозной вырез под корпус с зазором 1 мм или заданного размера; двигается и удаляется вместе с моделью
+Corner radius	Радиус углов
+corner radius {} must be less than half the cut-out	радиус углов {} должен быть меньше половины выреза
+cut-out size {}: at least 1 mm	размер выреза {}: не меньше 1 мм
+LED strip groove	Паз под LED-ленту
+Add LED groove	Добавить LED-паз
+A straight edge is required.	Для паза нужен прямой торец.
+Edge offset	От края
+Inset at A	Отступ от A
+Inset at B	Отступ от B
+Front face	Лицевая пласть
+Back face	Обратная пласть
+Select a straight edge in the diagram. A and B mark its ends.	Выберите прямой торец на схеме. A и B обозначают его концы.
+This groove already exists.	Такой паз уже есть.
+Groove end offsets must be nonnegative and total less than {} mm.	Отступы от концов должны быть неотрицательными и в сумме меньше {} мм.
