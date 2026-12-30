@@ -1206,3 +1206,4 @@ the model has no body inside the panel: it cannot be let in	у модели не
 {id, size?: [w, h], radius?: of the corners, round?: bool — a circle as wide as w, remove?: true} → {size, radius, round}. Lets a placed model (a socket) into the panel it stands on: a through cut-out for its body with 1 mm around, or of the given size; it moves and goes away with the model	{id, size?: [w, h], radius?: скругление углов, round?: bool — круг шириной w, remove?: true} → {size, radius, round}. Врезает поставленную модель (розетку) в деталь, на которой она стоит: сквозной вырез под корпус с зазором 1 мм или заданного размера; двигается и удаляется вместе с моделью
 Corner radius	Радиус углов
 corner radius {} must be less than half the cut-out	радиус углов {} должен быть меньше половины выреза
+cut-out size {}: at least 1 mm	размер выреза {}: не меньше 1 мм

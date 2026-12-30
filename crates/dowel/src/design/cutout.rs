@@ -33,6 +33,11 @@ pub struct Cut {
 }
 
 impl Cut {
+    /// The widest rounding: a bit of every side stays straight.
+    pub fn max_radius(&self) -> f64 {
+        (self.size[0].min(self.size[1]) / 2.0 - 0.1).max(0.0)
+    }
+
     /// As a hole of the model: `panel::assign` finds its board.
     fn hole(&self, f: &Frame) -> WorldHole {
         WorldHole { pos: f.apply(self.at), dir: f.dir(self.dir), diameter: 1.0, depth: f64::MAX }
@@ -48,7 +53,7 @@ impl Cut {
             [c[0] + u[0] * x - u[1] * y, c[1] + u[1] * x + u[0] * y]
         };
         let p = [corner(-1.0, -1.0), corner(-1.0, 1.0), corner(1.0, 1.0), corner(1.0, -1.0)];
-        let r = self.radius.clamp(0.0, self.size[0].min(self.size[1]) / 2.0 - 0.01);
+        let r = self.radius.min(self.max_radius());
         if r < 0.01 {
             return (0..4).map(|i| Seg::Line { a: p[i], b: p[(i + 1) % 4] }).collect();
         }
@@ -167,7 +172,8 @@ fn find(f: &Furniture, at: &Frame, mesh: &[Tri], parts: &[Part]) -> Result<Cut, 
     let face = frame.apply([on[0], on[1], if from_zero { 0.0 } else { t }]);
     let dir = axes.map(|a| dot(a, frame.z) * if from_zero { 1.0 } else { -1.0 });
     let along = std::array::from_fn(|k| if k == u { 1.0 } else { 0.0 });
-    Ok(Cut { at: at.local(face), dir, along, size, radius, round })
+    let cut = Cut { at: at.local(face), dir, along, size, radius, round };
+    Ok(Cut { radius: radius.min(cut.max_radius()), ..cut })
 }
 
 /// `furniture.cut {id, size?, radius?, round?, remove?}`.
@@ -193,13 +199,14 @@ pub(super) fn command(pr: &mut Project, p: &Value) -> Result<Value, String> {
             }
         };
         if let Some(size) = a.size {
-            if !size.iter().all(|v| v.is_finite() && *v > 0.0) {
-                return Err(format!("size {size:?} must be greater than zero"));
+            if !size.iter().all(|v| v.is_finite() && *v >= 1.0) {
+                return Err(format!("cut-out size {size:?}: at least 1 mm"));
             }
             c.size = size;
+            c.radius = c.radius.min(c.max_radius());
         }
         if let Some(r) = a.radius {
-            if !(r.is_finite() && (r == 0.0 || (r > 0.0 && r < c.size[0].min(c.size[1]) / 2.0))) {
+            if !(0.0..=c.max_radius()).contains(&r) {
                 return Err(format!("corner radius {r} must be less than half the cut-out"));
             }
             c.radius = r;
@@ -314,6 +321,11 @@ mod tests {
         assert_eq!(segs[4..].iter().filter(|s| matches!(s, Seg::Arc { .. })).count(), 4);
         let area = 238.0 * 112.0 - (4.0 - std::f64::consts::PI) * 169.0;
         assert!((contour::enclosed(&segs[4..]) - area).abs() < 3.0, "round outwards, not inwards");
+        // Made narrower, the rounding is as wide as it can be; undo brings both back.
+        let narrow = s.execute("furniture.cut", &json!({ "id": 50, "size": [238, 20] })).unwrap();
+        assert_eq!(narrow["radius"], json!(9.9));
+        assert!(s.execute("furniture.cut", &json!({ "id": 50, "size": [0.01, 100] })).is_err());
+        s.execute("undo", &json!({})).unwrap();
         s.execute("furniture.cut", &json!({ "id": 50, "radius": 0 })).unwrap();
         assert_eq!(build(&s.project).unwrap()[0].panel.segs.len(), 8);
         assert!(s.execute("furniture.cut", &json!({ "id": 50, "radius": 60 })).is_err());

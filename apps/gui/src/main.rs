@@ -2092,8 +2092,7 @@ impl App {
                         }
                         if !cut.round {
                             let mut radius = cut.radius;
-                            let most = (cut.size[0].min(cut.size[1]) / 2.0 - 0.1).max(0.0);
-                            let r = expr::add(ui, &mut radius, |d| d.range(0.0..=most).speed(0.5).prefix("R "));
+                            let r = expr::add(ui, &mut radius, |d| d.range(0.0..=cut.max_radius()).speed(0.5).prefix("R "));
                             if (r.drag_stopped() || r.changed() && !r.dragged()) && radius != cut.radius {
                                 cmds.push(("furniture.cut", json!({ "id": id, "radius": radius })));
                             }
