@@ -188,7 +188,7 @@ pub(super) fn command(pr: &mut Project, p: &Value) -> Result<Value, String> {
         remove: bool,
     }
     let a: Args = serde_json::from_value(p.clone()).map_err(|e| format!("furniture.cut: {e}"))?;
-    let (f, at) = furniture(pr).into_iter().find(|(f, _)| f.id == a.id && !f.source.is_empty() || f.id == a.id && f.cut.is_some()).ok_or_else(|| format!("no hardware model {}", a.id))?;
+    let (f, at) = furniture(pr).into_iter().find(|(f, _)| f.id == a.id && (!f.source.is_empty() || f.cut.is_some())).ok_or_else(|| format!("no hardware model {}", a.id))?;
     let mut cut = None;
     if !a.remove {
         let mut c = match f.cut {

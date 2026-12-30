@@ -402,6 +402,25 @@ fn object_actions() {
     assert!(s.project.cabinets.iter().all(|c| c.id != 1));
 }
 
+#[test]
+fn legacy_block_id_collision_is_repaired_on_load() {
+    let mut s = wardrobe();
+    let panel = s.execute("panel.add", &json!({ "material": "Chipboard White 16", "plane": "front", "size": [300, 200] })).unwrap()["id"].as_u64().unwrap() as u32;
+    let group = s.execute("block.create", &json!({ "ids": [panel] })).unwrap()["id"].as_u64().unwrap() as u32;
+    assert_ne!(panel, group);
+    let Object::Block(block) = &mut s.project.objects[0] else { panic!("expected block") };
+    block.id = panel;
+
+    let mut loaded = Session::new(Project::load(&s.project.save()).unwrap());
+    let repaired = loaded.project.objects[0].id();
+    assert_ne!(repaired, panel);
+    assert_eq!(loaded.project.panels()[0].id, panel);
+    assert_eq!(Project::load(&loaded.project.save()).unwrap(), loaded.project);
+    loaded.execute("object.reparent", &json!({ "ids": [panel] })).unwrap();
+    assert!(matches!(&loaded.project.objects[0], Object::Block(b) if b.id == repaired && b.children.is_empty()));
+    assert!(matches!(&loaded.project.objects[1], Object::Panel(p) if p.id == panel));
+}
+
 /// Cabinet drilling with confirmat screws: holes with exact coordinates on both parts of the joint.
 #[test]
 fn cabinet_fasteners_drill_exactly() {
@@ -836,6 +855,29 @@ fn groove_on_a_panel() {
     }
     s.execute("panel.groove_remove", &json!({"id": id, "index": 0})).unwrap();
     assert_eq!(build(&s.project).unwrap()[0].panel.grooves.len(), 3);
+}
+
+#[test]
+fn led_groove_insets_preview_and_history() {
+    let mut s = Session::new(Project::new("LED"));
+    s.execute("material.add", &json!({"name":"board", "thickness":16})).unwrap();
+    let panel = s.execute("panel.add", &json!({"material":"board", "plane":"horizontal", "size":[600,400]})).unwrap();
+    let mut args = json!({"id":panel["id"], "name":"LED", "segment":0, "width":12, "depth":8, "offset":20, "face":"front", "start":25, "end":40});
+    let preview = edge_groove(&s.project.panels()[0].segs, 16.0, &args).unwrap();
+    assert_eq!(preview.path, [[575.0, 0.0], [40.0, 0.0]]);
+    assert_eq!(preview.z, [8.0, 16.0]);
+    assert!(preview.contains([200.0, 26.0, 10.0], 0.0));
+    assert!(!preview.contains([20.0, 26.0, 10.0], 0.0));
+    s.execute("panel.groove", &args).unwrap();
+    assert_eq!(Project::load(&s.project.save()).unwrap().panels()[0].grooves.as_slice(), std::slice::from_ref(&preview));
+    s.execute("undo", &json!({})).unwrap();
+    assert!(s.project.panels()[0].grooves.is_empty());
+    s.execute("redo", &json!({})).unwrap();
+    for invalid in [-1, 575, 620] {
+        args["end"] = json!(invalid);
+        assert!(s.execute("panel.groove", &args).is_err());
+    }
+    assert_eq!(s.project.panels()[0].grooves, [preview]);
 }
 
 /// Prices and weights reach the estimate: boards by m² (with the factor), edge banding by metres, fasteners by pieces.

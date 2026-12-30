@@ -160,7 +160,11 @@ fn hole_node(p: &Part, h: &crate::panel::Hole, id: i32, defs: &mut Drillings) ->
     let span = [p.panel.size.0, p.panel.size.1, p.panel.thickness];
     let through = (0..3).any(|k| {
         let entry = if h.dir[k] > 0.0 { 0.0 } else { span[k] };
-        (k == 2 || p.panel.is_rect()) && (h.dir[k].abs() - 1.0).abs() < 1e-8 && (h.pos[k] - entry).abs() < 1e-8 && h.depth >= span[k] - 1e-8
+        (k == 2 || p.panel.is_rect())
+            && (h.dir[k].abs() - 1.0).abs() < 1e-8
+            && (0..3).filter(|&axis| axis != k).all(|axis| h.dir[axis].abs() < 1e-8)
+            && (h.pos[k] - entry).abs() < 1e-8
+            && h.depth >= span[k] - 1e-8
     });
     let mode: u8 = if through { 1 } else { 2 };
     let key = [d[0], d[1], d[2], h.diameter, h.depth, f64::from(mode)].map(f64::to_bits);

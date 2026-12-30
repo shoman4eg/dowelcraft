@@ -25,3 +25,6 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.dowel]
 opt-level = 2
+
+[profile.dev.package.boolmesh]
+opt-level = 2

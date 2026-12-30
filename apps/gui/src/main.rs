@@ -409,7 +409,7 @@ struct FillTool {
     heights: String,
 }
 
-/// Selection: top-level object, tree panel (0 means a template part) and part number within the object.
+/// Tree panels keep their identity when moved between blocks. Template parts use their owner and ordinal.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 struct Sel {
     owner: u32,
@@ -417,16 +417,40 @@ struct Sel {
     nth: usize,
 }
 
+#[derive(Default)]
+struct MachiningView {
+    off: bool,
+    overrides: std::collections::HashMap<Sel, viewport::Machining>,
+}
+
+impl MachiningView {
+    fn get(&self, key: Sel) -> viewport::Machining {
+        self.overrides.get(&key).copied().unwrap_or(viewport::Machining::ALL)
+    }
+
+    fn set(&mut self, key: Sel, show: viewport::Machining) {
+        if show == viewport::Machining::ALL {
+            self.overrides.remove(&key);
+        } else {
+            self.overrides.insert(key, show);
+        }
+    }
+}
+
 impl Sel {
+    fn key(p: &Part) -> (u32, u32) {
+        (if p.id == 0 { p.owner } else { 0 }, p.id)
+    }
+
     fn of(parts: &[Part], i: usize) -> Sel {
-        let p = &parts[i];
-        let nth = parts[..i].iter().filter(|q| q.owner == p.owner && q.id == p.id).count();
-        Sel { owner: p.owner, id: p.id, nth }
+        let (owner, id) = Self::key(&parts[i]);
+        let nth = parts[..i].iter().filter(|q| Self::key(q) == (owner, id)).count();
+        Sel { owner, id, nth }
     }
 
     /// Index of the selected part in the current parts list.
     fn find(&self, parts: &[Part]) -> Option<usize> {
-        parts.iter().enumerate().filter(|(_, p)| p.owner == self.owner && p.id == self.id).nth(self.nth).map(|(i, _)| i)
+        parts.iter().enumerate().filter(|(_, p)| Self::key(p) == (self.owner, self.id)).nth(self.nth).map(|(i, _)| i)
     }
 }
 
@@ -471,6 +495,7 @@ fn free_name(base: &str, taken: &[&str]) -> String {
 enum MenuAct {
     Delete,
     Block,
+    AddToGroup(u32),
     Explode,
     /// Turn the grain of the selected panels by 90°.
     TurnTexture,
@@ -539,6 +564,7 @@ struct App {
     start: bool,
     /// Parts hidden with the eye icon in "Model structure" (not drawn in 3D or the front view).
     hidden: std::collections::HashSet<Sel>,
+    machining: MachiningView,
     /// Canvas view: 3D, front view, parts table or cutting (switched in the top bar).
     view: Pane,
     /// The "Fasteners" tool is active (parameters below the palette).
@@ -586,6 +612,8 @@ struct App {
     parts: Result<Vec<Part>, String>,
     /// Bumped on every change to parts or their visibility: the model view rebuilds its mesh.
     revision: u64,
+    geometry: viewport::GeometryCache,
+    dragged_geometry: Option<viewport::GeometryCache>,
     viewport: viewport::Viewport,
     /// "4 views" (like "Projections" in Bazis): front, left, top, and the main view is axonometric.
     quad: bool,
@@ -683,6 +711,7 @@ impl Default for App {
             fastening: false,
             view: Pane::Model,
             hidden: Default::default(),
+            machining: Default::default(),
             about: false,
             edging: (None, true, 0.0),
             contour_tool: (ContourTool::Edge, 50.0),
@@ -704,6 +733,8 @@ impl Default for App {
             live: None,
             parts: Ok(Vec::new()),
             revision: 0,
+            geometry: Default::default(),
+            dragged_geometry: None,
             viewport: viewport::Viewport::default(),
             quad: false,
             quad_max: None,
@@ -1682,9 +1713,13 @@ impl App {
 
     /// Objects to act on: a tree panel itself, a template part means the whole template.
     fn targets(&self) -> Vec<u32> {
+        self.targets_for(&self.selected_all())
+    }
+
+    fn targets_for(&self, selected: &[usize]) -> Vec<u32> {
         let Ok(parts) = &self.parts else { return Vec::new() };
         let mut ids: Vec<u32> = Vec::new();
-        for i in self.selected_all() {
+        for &i in selected {
             let id = if parts[i].id != 0 { parts[i].id } else { parts[i].owner };
             if !ids.contains(&id) {
                 ids.push(id);
@@ -1713,6 +1748,9 @@ impl App {
     fn furniture_mesh(&mut self, source: &str) -> std::sync::Arc<Vec<dowel::panel::Tri>> {
         if let Some(m) = self.meshes.get(source) {
             return m.clone();
+        }
+        if source.is_empty() {
+            return self.meshes.entry(String::new()).or_default().clone();
         }
         let mesh = match dowel::library::read(std::path::Path::new(source)) {
             Ok(m) => m.mesh,
@@ -1747,20 +1785,33 @@ impl App {
     }
 
     /// Right-click menu items; returns the chosen one.
-    fn menu_items(&self, ui: &mut egui::Ui) -> Option<MenuAct> {
+    fn menu_items(&self, ui: &mut egui::Ui, hit: Option<usize>) -> Option<MenuAct> {
         let editable = self.session.is_some();
-        let del = self.delete_targets();
-        let ids = self.targets();
+        // The structure tree applies the right-click selection after drawing the menu.
+        let mut selected = self.selected_all();
+        if let Some(i) = hit
+            && !selected.contains(&i)
+        {
+            selected = vec![i];
+        }
+        let ids = self.targets_for(&selected);
+        let delete_count = ids.len() + usize::from(ids.is_empty() && hit.is_none() && self.furniture_sel.is_some());
         let mut act = None;
-        if del.is_empty() {
+        if delete_count == 0 {
             ui.label(crate::i18n::t("Nothing selected"));
             return None;
         }
-        if ui.add_enabled(editable && !del.is_empty(), egui::Button::new(crate::i18n::t(format!("Delete ({})", del.len()))).shortcut_text("Del")).clicked() {
+        if ui.add_enabled(editable, egui::Button::new(crate::i18n::t(format!("Delete ({delete_count})"))).shortcut_text("Del")).clicked() {
             act = Some(MenuAct::Delete);
         }
         if ui.add_enabled(editable && !ids.is_empty(), egui::Button::new(crate::i18n::t("Group into block"))).clicked() {
             act = Some(MenuAct::Block);
+        }
+        if let (Some(s), Ok(parts)) = (&self.session, &self.parts)
+            && !selected.is_empty()
+            && selected.iter().all(|&i| parts[i].id != 0)
+        {
+            act = crate::structure::add_to_group_menu(ui, &s.project.objects, &ids).or(act);
         }
         let explodable = ids.iter().any(|&id| self.explode_cmd(id).is_some());
         if ui.add_enabled(editable && explodable, egui::Button::new(crate::i18n::t("Explode"))).on_hover_text(crate::i18n::t("Block — contents to the project root; cabinet, corner unit, countertop — into separate panels")).clicked() {
@@ -1806,6 +1857,10 @@ impl App {
             MenuAct::Block => {
                 let ids = self.targets();
                 self.exec("block.create", json!({ "ids": ids }));
+            }
+            MenuAct::AddToGroup(block) => {
+                let ids = self.targets();
+                self.exec("object.reparent", json!({ "ids": ids, "block": block }));
             }
             MenuAct::Explode => {
                 for id in self.targets() {
@@ -1885,7 +1940,10 @@ impl App {
             Err(e) => return self.error = Some(e),
         };
         let dir = path.parent().map(PathBuf::from).unwrap_or_default();
-        let selection = self.selection.iter().map(|x| (x.owner, x.id, x.nth)).collect();
+        let selection = self.parts.as_ref().map_or_else(
+            |_| Vec::new(),
+            |parts| self.selection.iter().filter_map(|s| s.find(parts).map(|i| (parts[i].owner, s.id, s.nth))).collect(),
+        );
         let opts = script::Options { sandbox: dir.clone(), script_dir: dir, selection, ..Default::default() };
         let mut rt = script::Runtime::start(s, &source, opts);
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -2192,6 +2250,21 @@ impl App {
             editors::caption(ui, "Material");
             editors::value_box(ui, panel::material_name(&p.material).to_string());
             ui.end_row();
+            let key = Sel::of(parts, i);
+            let mut show = self.machining.get(key);
+            for (title, count, value) in [("Holes", p.holes.len(), &mut show.holes), ("Groove count", p.grooves.len(), &mut show.grooves)] {
+                editors::caption(ui, title);
+                ui.horizontal(|ui| {
+                    ui.label(count.to_string());
+                    ui.add_enabled(count > 0 && !self.machining.off, egui::Checkbox::new(value, i18n::t("Show in 3D")))
+                        .on_disabled_hover_text(i18n::t(if self.machining.off { "Enable holes and grooves in View first" } else { "No machining of this type" }));
+                });
+                ui.end_row();
+            }
+            if show != self.machining.get(key) {
+                self.machining.set(key, show);
+                self.revision += 1;
+            }
             editors::caption(ui, "Cut size");
             editors::value_box(ui, format!("{} × {} × {} mm", num(l), num(w), num(p.thickness)));
             ui.end_row();
@@ -2210,9 +2283,6 @@ impl App {
                 })
                 .collect();
             editors::value_box(ui, if edges.is_empty() { i18n::t("none") } else { edges.join(", ") });
-            ui.end_row();
-            editors::caption(ui, "Holes");
-            editors::value_box(ui, p.holes.len().to_string());
             ui.end_row();
         });
         ui.separator();
@@ -2240,6 +2310,7 @@ impl App {
             ui.heading(crate::i18n::t(format!("Countertop “{}”", c.name)));
             editors::countertop_editor(ui, &project, c, &mut cmds);
         } else if let Some(fp) = project.panels().into_iter().find(|f| f.id == part.id) {
+            editors::led_groove(ui, fp, p.thickness, &mut cmds);
             self.fastener_panel(ui, &project, fp.id, &mut cmds);
             ui.heading(crate::i18n::t("Panel"));
             let vars = vec![(["L", bazis("alias.L")], p.size.0, "length"), (["W", bazis("alias.W")], p.size.1, "width"), (["T", bazis("alias.T")], p.thickness, "thickness")];
@@ -2317,7 +2388,7 @@ impl App {
                 }
             });
             let (tool, size) = self.contour_tool;
-            if let Some(c) = editors::contour_view(ui, &fp.segs, &fp.edges, 260.0) {
+            if let Some(c) = editors::contour_view(ui, &fp.segs, &fp.edges, 260.0, None) {
                 match (tool, c.segment, c.vertex) {
                     (ContourTool::Edge, Some(i), _) => {
                         let same = fp.edges.iter().any(|e| e.segment == i && edge.as_deref().is_some_and(|n| panel::material_name(&e.material) == n));
@@ -2428,6 +2499,10 @@ impl App {
                 self.quad = !self.quad;
             }
             self.doors_toggle(ui);
+            if icons::button(ui, icons::Icon::Machining, 26.0, "Holes and grooves in 3D", !self.machining.off).clicked() {
+                self.machining.off = !self.machining.off;
+                self.revision += 1;
+            }
             self.open_toggle(ui);
             if self.session.is_some() {
                 ui.separator();
@@ -2449,6 +2524,12 @@ impl App {
             .into_iter()
             .map(|(f, frame)| {
                 let mesh = if f.source.is_empty() && f.kind == dowel::i18n::bazis("library.leg") { self.leg_mesh(f.hi[1]) } else { self.furniture_mesh(&f.source) };
+                let mesh = if mesh.is_empty() && viewport::is_rail(&f) {
+                    let key = format!("\0rail {:?} {:?}", f.lo, f.hi);
+                    self.meshes.entry(key).or_insert_with(|| std::sync::Arc::new(viewport::rail_mesh(f.lo, f.hi))).clone()
+                } else {
+                    mesh
+                };
                 viewport::FurnView { id: f.id, frame, lo: f.lo, hi: f.hi, selected: self.furniture_sel == Some(f.id), mesh }
             })
             .collect();
@@ -2484,12 +2565,29 @@ impl App {
         // Dragged hardware takes its holes and openings along: the views that show it moved get the parts drilled there.
         let offset = std::iter::once(&self.viewport).chain(&self.views).map(|v| v.drag_offset()).find(|d| *d != [0.0; 3]);
         let dragged = offset.and_then(|d| dragged_parts(self.dragged.take(), self.session.as_ref()?, &self.viewport.moving, d, self.revision));
-        let hidden: std::collections::HashSet<*const Part> = std::iter::once(parts).chain(dragged.as_ref().map(|d| &d.parts)).flat_map(|list| hidden.iter().map(move |&i| &list[i] as *const Part)).collect();
-        let shown = |v: &viewport::Viewport| match &dragged {
-            Some(d) if v.drag_offset() == d.offset => (&d.parts, d.shown_as),
-            _ => (parts, self.revision),
-        };
+        let hidden: std::collections::HashSet<*const Part> = std::iter::once(parts).chain(dragged.as_ref().map(|d| &d.parts)).flat_map(|list| hidden.iter().filter_map(move |&i| list.get(i).map(std::ptr::from_ref))).collect();
         let skip = |p: &Part| hidden.contains(&(p as *const Part)) || (!doors && matches!(p.kind, design::Kind::Door | design::Kind::Drawer));
+        let machining = &self.machining;
+        let visibility = |parts: &[Part], i| {
+            if machining.off {
+                viewport::Machining::NONE
+            } else if machining.overrides.is_empty() {
+                viewport::Machining::ALL
+            } else {
+                machining.get(Sel::of(parts, i))
+            }
+        };
+        let mesh = self.geometry.visible_mesh(parts, self.revision, skip, |i| visibility(parts, i));
+        let dragged_mesh = if let Some(d) = &dragged {
+            Some(self.dragged_geometry.get_or_insert_default().visible_mesh(&d.parts, d.shown_as, skip, |i| visibility(&d.parts, i)))
+        } else {
+            self.dragged_geometry = None;
+            None
+        };
+        let shown = |v: &viewport::Viewport| match (&dragged, dragged_mesh) {
+            (Some(d), Some(mesh)) if v.drag_offset() == d.offset => (&d.parts, d.shown_as, mesh),
+            _ => (parts, self.revision, mesh),
+        };
         // Dimensions of hidden parts are hidden with them.
         if let Some(pr) = self.session.as_ref().map(|s| &s.project) {
             let seen = |i: usize| pr.dimensions.get(i).and_then(|d| d.parts(parts)).is_some_and(|q| q.iter().all(|&k| !skip(&parts[k])));
@@ -2510,15 +2608,15 @@ impl App {
             for (v, c) in self.views.iter_mut().zip(cells) {
                 if let Some(c) = c {
                     clicks.push(ui.scope_builder(egui::UiBuilder::new().max_rect(c), |ui| {
-                        let (parts, revision) = shown(v);
-                        v.show(ui, frame, parts, revision, &selected, skip)
+                        let (parts, revision, mesh) = shown(v);
+                        v.show(ui, frame, parts, revision, &selected, skip, mesh)
                     }).inner);
                 }
             }
             if let Some(c) = cells[3] {
                 clicks.push(ui.scope_builder(egui::UiBuilder::new().max_rect(c), |ui| {
-                    let (parts, revision) = shown(&self.viewport);
-                    self.viewport.show(ui, frame, parts, revision, &selected, skip)
+                    let (parts, revision, mesh) = shown(&self.viewport);
+                    self.viewport.show(ui, frame, parts, revision, &selected, skip, mesh)
                 }).inner);
             }
             // Button in the view corner: maximize to the whole area / restore the four views.
@@ -2532,8 +2630,8 @@ impl App {
             }
             ui.allocate_rect(r, egui::Sense::hover());
         } else {
-            let (parts, revision) = shown(&self.viewport);
-            clicks.push(self.viewport.show(ui, frame, parts, revision, &selected, skip));
+            let (parts, revision, mesh) = shown(&self.viewport);
+            clicks.push(self.viewport.show(ui, frame, parts, revision, &selected, skip, mesh));
         }
         self.dragged = dragged;
         let mut act = None;
@@ -2610,7 +2708,7 @@ impl App {
                 viewport::Click::None => {}
             }
             if let Some(r) = resp {
-                r.context_menu(|ui| act = self.menu_items(ui).or(act));
+                r.context_menu(|ui| act = self.menu_items(ui, None).or(act));
             }
         }
         if let Some(a) = act {
@@ -2818,5 +2916,39 @@ mod tests {
         assert_eq!(free_name(" Chipboard 16 ", &["Chipboard 16", "Chipboard 16 (2)"]), "Chipboard 16 (3)");
         // A number left from another project goes away where the plain name is free.
         assert_eq!(free_name("Chipboard 16 (2)", &[]), "Chipboard 16");
+    }
+
+    #[test]
+    fn add_to_existing_group_preserves_position_selection_and_visibility() {
+        let mut app = App::default();
+        app.exec("material.add", json!({ "name": "Chipboard 16", "thickness": 16, "sheet": [2800, 2070], "coef": 1.2 }));
+        for _ in 0..3 {
+            app.add_object("panel");
+        }
+        let existing = app.parts.as_ref().unwrap()[2].id;
+        let group = app.exec_ret("block.create", json!({ "ids": [existing] })).unwrap()["id"].as_u64().unwrap() as u32;
+        app.exec("object.move", json!({ "ids": [group], "d": [0, 100, 0] }));
+        let parts = app.parts.as_ref().unwrap();
+        let origins = [parts[0].origin, parts[1].origin];
+        let previous_owners = [parts[0].owner, parts[1].owner];
+        app.selection = vec![Sel::of(parts, 0), Sel::of(parts, 1)];
+        app.hidden.insert(app.selection[0]);
+
+        let check_parts = |app: &App, owners: [u32; 2]| {
+            let parts = app.parts.as_ref().unwrap();
+            let selected = app.selected_all();
+            assert_eq!(selected.len(), 2);
+            assert_eq!(app.hidden_parts(), [selected[0]].into_iter().collect());
+            for (i, &part) in selected.iter().enumerate() {
+                assert_eq!(parts[part].origin, origins[i]);
+                assert_eq!(parts[part].owner, owners[i]);
+            }
+        };
+        app.menu_apply(MenuAct::AddToGroup(group));
+        check_parts(&app, [group; 2]);
+        app.exec("undo", json!({}));
+        check_parts(&app, previous_owners);
+        app.exec("redo", json!({}));
+        check_parts(&app, [group; 2]);
     }
 }

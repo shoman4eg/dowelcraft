@@ -23,6 +23,7 @@ egui = "0.38"
 craft-ui = { path = "../../crates/craft-ui" }
 rfd = "0.17"
 png = "0.17"
+boolmesh = "0.2.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 interprocess = "2"
 

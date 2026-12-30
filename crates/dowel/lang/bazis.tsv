@@ -21,6 +21,7 @@ library.drawer	Ящик
 library.hinge	Петля
 library.handle	Ручка
 library.leg	Опора
+library.rail_words	рейл рейлинг релинг штанга труба
 # FurnType stems used to recognize broad hardware categories.
 furn.lock	замок,замки,замка,шпингалет,latch,lock with,lock for,furniture lock
 furn.handle	ручк,скоба,кнопк,handle,knob

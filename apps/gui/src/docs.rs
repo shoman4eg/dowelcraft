@@ -22,11 +22,12 @@ pub struct Doc {
     pub hidden: std::collections::HashSet<Sel>,
     /// The scheme editor belongs to its project: another tab has its own.
     pub fastener_editor: Option<crate::fastener_editor::FastenerEditor>,
+    pub machining: crate::MachiningView,
 }
 
 impl Doc {
     pub fn empty() -> Doc {
-        Doc { id: crate::autosave::new_doc_id(), edits: 0, session: Some(Session::new(Project::new(&crate::i18n::t("New project")))), job: Job::from_project(Project::new(&crate::i18n::t("New project"))), path: None, selection: Vec::new(), furniture_sel: None, card: 0, dirty: false, hidden: Default::default(), fastener_editor: None }
+        Doc { id: crate::autosave::new_doc_id(), edits: 0, session: Some(Session::new(Project::new(&crate::i18n::t("New project")))), job: Job::from_project(Project::new(&crate::i18n::t("New project"))), path: None, selection: Vec::new(), furniture_sel: None, card: 0, dirty: false, hidden: Default::default(), fastener_editor: None, machining: Default::default() }
     }
 
     /// Name for the tab.
@@ -55,6 +56,7 @@ impl App {
         std::mem::swap(&mut self.dirty, &mut doc.dirty);
         std::mem::swap(&mut self.hidden, &mut doc.hidden);
         std::mem::swap(&mut self.fastener_editor, &mut doc.fastener_editor);
+        std::mem::swap(&mut self.machining, &mut doc.machining);
     }
 
     /// Make document `i` active (in `docs` the active one is a placeholder in its slot).
@@ -139,6 +141,7 @@ impl App {
         self.modify = None;
         (self.guiding, self.guide_drag) = (None, None);
         (self.new_cabinet, self.drawing, self.grab, self.dragged) = (None, None, None, None);
+        self.dragged_geometry = None;
         (self.dim_tool, self.dim_sel) = (None, None);
         self.cnc_dialog = None;
         self.start = false;
@@ -288,10 +291,16 @@ mod tests {
         app.add_object("panel");
         let first = crate::Sel::of(app.parts.as_ref().unwrap(), 0);
         app.hidden.insert(first);
+        app.machining.set(first, crate::viewport::Machining::NONE);
+        app.machining.off = true;
         assert_eq!(app.hidden_parts().into_iter().collect::<Vec<_>>(), vec![0]);
         app.new_project();
         assert!(app.hidden_parts().is_empty());
+        assert!(!app.machining.off);
+        assert!(app.machining.overrides.is_empty());
         app.switch_doc(0);
+        assert!(app.machining.off);
+        assert_eq!(app.machining.get(first), crate::viewport::Machining::NONE);
         assert_eq!(app.hidden_parts().into_iter().collect::<Vec<_>>(), vec![0]);
     }
 

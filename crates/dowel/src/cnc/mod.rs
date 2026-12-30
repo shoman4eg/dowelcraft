@@ -204,7 +204,7 @@ impl Lay<'_> {
         // side goes to the far end, Y = width.
         let across = swap && p.along_y() && p.side_max(RectSide::Left, |e| e.thickness) > 0.0;
         // The back face is up after a turn over the short end.
-        Lay { p, swap, flip: [(swap && !across) != !up, across], up, trim, banded }
+        Lay { p, swap, flip: [(swap && !across) == up, across], up, trim, banded }
     }
 
     fn size(&self) -> [f64; 3] {

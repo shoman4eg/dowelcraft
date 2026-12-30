@@ -104,6 +104,14 @@ fn folders(root: &Path) -> Vec<PathBuf> {
     fs::read_dir(root).map(|dirs| dirs.flatten().map(|d| d.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default()
 }
 
+// Remove only a session containing its lock and no other files.
+fn remove_empty_session(dir: &Path) {
+    if fs::read_dir(dir).is_ok_and(|mut files| files.all(|f| f.is_ok_and(|f| f.file_name() == "lock"))) {
+        let _ = fs::remove_file(dir.join("lock"));
+        let _ = fs::remove_dir(dir);
+    }
+}
+
 struct SessionFiles {
     dir: PathBuf,
     _lock: File,
@@ -211,7 +219,7 @@ impl Store {
             let files = copies(&dir);
             // No lock file: another program may be creating this folder right now.
             if files.is_empty() && dir.join("lock").exists() {
-                let _ = fs::remove_dir_all(&dir);
+                remove_empty_session(&dir);
             }
             entries.extend(files.iter().filter_map(|f| read_entry(f).ok()));
         }
@@ -237,8 +245,8 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(format!("{}: {e}", path.display())),
         }
-        if let Some(parent) = path.parent().filter(|p| copies(p).is_empty()) {
-            let _ = fs::remove_dir_all(parent);
+        if let Some(parent) = path.parent().filter(|p| p.parent() == self.root.as_deref()) {
+            remove_empty_session(parent);
         }
         Ok(())
     }
@@ -574,6 +582,7 @@ impl App {
         self.selection.clear();
         self.furniture_sel = None;
         self.hidden.clear();
+        self.machining = Default::default();
         self.fastener_editor = None;
         self.place_dialog = None;
         self.card = 0;
@@ -638,6 +647,22 @@ mod tests {
         assert_eq!(fs::read(&original).unwrap(), before);
         store.remove_entry(entry).unwrap();
         assert!(store.recovery_entries().is_empty());
+    }
+
+    #[test]
+    fn recovery_scan_and_cleanup_preserve_unrelated_files() {
+        let temp = TempDir::new();
+        let store = Store::from_config(Some(temp.0.clone()));
+        {
+            let mut writer = Store::from_config(Some(temp.0.clone()));
+            writer.write_recovery(Instant::now(), 1, "Example", None, 1, &sample_project()).unwrap();
+        }
+        let entry = store.recovery_entries().pop().unwrap();
+        let other = entry.path.with_extension("tmp");
+        fs::write(&other, "pending").unwrap();
+        store.remove_entry(&entry).unwrap();
+        assert!(store.recovery_entries().is_empty());
+        assert_eq!(fs::read_to_string(other).unwrap(), "pending");
     }
 
     #[test]
