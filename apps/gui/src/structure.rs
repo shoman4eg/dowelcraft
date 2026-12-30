@@ -50,7 +50,7 @@ struct Dragged(u32);
 /// The row after its controls can be selected and, for project objects, dragged to another group.
 fn row_label(ui: &mut egui::Ui, selected: bool, text: String, id: u32) -> egui::Response {
     let sense = if id != 0 { egui::Sense::click_and_drag() } else { egui::Sense::click() };
-    let button = egui::Button::selectable(selected, text).sense(sense).min_size(egui::vec2(ui.available_width(), 0.0));
+    let button = egui::Button::selectable(selected, (text, egui::Atom::grow())).sense(sense).min_size(egui::vec2(ui.available_width(), 0.0));
     let r = ui.add(button);
     if id != 0 {
         r.dnd_set_drag_payload(Dragged(id));

@@ -1690,7 +1690,7 @@ impl App {
         let mut body = None;
         for sel in &self.selection {
             let i = sel.find(parts)?;
-            let part = dowel::hardware::PartRef { owner: sel.owner, id: sel.id, nth: sel.nth };
+            let part = dowel::hardware::PartRef { owner: parts[i].owner, id: sel.id, nth: sel.nth };
             match parts[i].kind {
                 design::Kind::Door if door.is_none() => door = Some(part),
                 design::Kind::Body if body.is_none() => body = Some(part),
@@ -1708,7 +1708,7 @@ impl App {
         }
         let sel = &self.selection[0];
         let i = sel.find(parts)?;
-        matches!(parts[i].kind, design::Kind::Door | design::Kind::Drawer).then_some(dowel::hardware::PartRef { owner: sel.owner, id: sel.id, nth: sel.nth })
+        matches!(parts[i].kind, design::Kind::Door | design::Kind::Drawer).then_some(dowel::hardware::PartRef { owner: parts[i].owner, id: sel.id, nth: sel.nth })
     }
 
     /// Objects to act on: a tree panel itself, a template part means the whole template.
@@ -2577,9 +2577,12 @@ impl App {
                 machining.get(Sel::of(parts, i))
             }
         };
+        self.geometry.visible_mesh(parts, self.revision, skip, |i| visibility(parts, i));
+        let shapes = (dragged.is_some() && self.dragged_geometry.is_none()).then(|| self.geometry.clone());
         let mesh = self.geometry.visible_mesh(parts, self.revision, skip, |i| visibility(parts, i));
         let dragged_mesh = if let Some(d) = &dragged {
-            Some(self.dragged_geometry.get_or_insert_default().visible_mesh(&d.parts, d.shown_as, skip, |i| visibility(&d.parts, i)))
+            // Started from the shapes already cut: only what the hardware touches is cut again.
+            Some(self.dragged_geometry.get_or_insert_with(|| shapes.unwrap_or_default()).visible_mesh(&d.parts, d.shown_as, skip, |i| visibility(&d.parts, i)))
         } else {
             self.dragged_geometry = None;
             None
@@ -2865,6 +2868,24 @@ fn dragged_parts(was: Option<Dragged>, s: &Session, moving: &[u32], offset: [f64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Hinges and handles go on panels of their own too, wherever they are in the tree.
+    #[test]
+    fn hardware_goes_on_tree_panels() {
+        let mut app = App { session: Some(Session::new(Project::new("Place"))), ..App::default() };
+        app.exec("material.add", json!({ "name": "Board", "thickness": 16 }));
+        let mut add = |plane: &str, kind: &str| app.exec_ret("panel.add", json!({ "material": "Board", "plane": plane, "size": [400, 700], "kind": kind })).unwrap()["id"].as_u64().unwrap() as u32;
+        let (door, side) = (add("front", "door"), add("vertical", "body"));
+        app.exec("block.create", json!({ "ids": [door] }));
+        let parts = app.parts.as_ref().unwrap();
+        let at = |id: u32| parts.iter().position(|p| p.id == id).unwrap();
+        let sels = [door, side].map(|id| Sel::of(parts, at(id)));
+        app.selection = vec![sels[0]];
+        assert_eq!(app.front_selection().unwrap().find(app.parts.as_ref().unwrap()), Some(at(door)));
+        app.selection = sels.to_vec();
+        let (d, s) = app.hinge_selection().unwrap();
+        assert_eq!([d, s].map(|r| r.find(app.parts.as_ref().unwrap())), [Some(at(door)), Some(at(side))]);
+    }
 
     /// "Place" goes by what the model is and says what is missing in the selection.
     #[test]

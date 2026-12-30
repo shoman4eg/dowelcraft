@@ -63,7 +63,9 @@ pub(crate) fn rail(lo: [f64; 3], hi: [f64; 3]) -> Vec<Tri> {
     start[k] = lo[k];
     let rod = Prism::cylinder(start, Vec3::AXES[k], size.min_element() * 0.5, size[k], 48);
     rod.indices
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .map(|t| std::array::from_fn(|i| rod.points[t[i]].as_vec3().to_array()))
         .collect()
 }
@@ -91,6 +93,7 @@ fn cut(base: &Mesh, panel: &Panel) -> Result<Mesh, String> {
             batches.push(vec![(lo, hi, tool)]);
         }
     }
+    let mut m = Mesh::default();
     for batch in batches {
         let mut pos = Vec::new();
         let mut indices = Vec::new();
@@ -102,13 +105,15 @@ fn cut(base: &Mesh, panel: &Panel) -> Result<Mesh, String> {
             // The third component tags newly exposed surfaces for shading.
             uv.extend(tool.indices.iter().map(|&i| tool.points[i].truncate().extend(1.)));
         }
-        let cutter = Manifold::new_with_values(&pos, &indices, &uv)?;
-        solid = compute_boolean(&solid, &cutter, OpType::Subtract)?;
+        // One failed batch must not hide the others.
+        match Manifold::new_with_values(&pos, &indices, &uv).and_then(|cutter| compute_boolean(&solid, &cutter, OpType::Subtract)) {
+            Ok(s) => solid = s,
+            Err(err) => m.errors.push((0, format!("machining: {err}"))),
+        }
         if solid.nf == 0 {
             break;
         }
     }
-    let mut m = Mesh::default();
     for (i, h) in solid.hs.iter().enumerate() {
         let normal = solid.fns[i / 3];
         let pos = solid.ps[h.tail].as_vec3().to_array();
@@ -199,6 +204,7 @@ fn local_mesh(p: &Part, show: Machining) -> Mesh {
     }
 }
 
+#[derive(Clone)]
 struct Placement {
     local: Arc<Mesh>,
     frame: Frame,
@@ -206,7 +212,7 @@ struct Placement {
     lines: std::ops::Range<usize>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct GeometryCache {
     // Last revision using each shape, including hidden instances.
     local: HashMap<Vec<u64>, (u64, Arc<Mesh>)>,
@@ -349,7 +355,7 @@ mod tests {
                 if run > 0 {
                     times.push(elapsed);
                 } else {
-                    assert!(m.indices.chunks_exact(3).all(|t| t.iter().all(|&i| m.vertices[i as usize].machined == m.vertices[t[0] as usize].machined)));
+                    assert!(m.indices.as_chunks::<3>().0.iter().all(|t| t.iter().all(|&i| m.vertices[i as usize].machined == m.vertices[t[0] as usize].machined)));
                     eprintln!("{scenario}: {} triangles, {} vertices, {} lines", m.indices.len() / 3, m.vertices.len(), m.lines.len());
                 }
                 if run == 0 {
@@ -485,7 +491,7 @@ mod tests {
         let m = GeometryCache::default().update(&parts, 0, |_| false).clone();
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         assert!(m.vertices.iter().any(|v| v.machined));
-        for tri in m.indices.chunks_exact(3) {
+        for tri in m.indices.as_chunks::<3>().0 {
             let a = &m.vertices[tri[0] as usize];
             for &i in tri {
                 let v = &m.vertices[i as usize];
@@ -521,6 +527,21 @@ mod tests {
         assert!(parts.iter().any(|p| !p.panel.holes.is_empty()));
         let m = GeometryCache::default().update(&parts, 0, |_| false).clone();
         assert!(m.errors.is_empty(), "{:?}", m.errors);
+    }
+
+    /// A let-in socket: a drilled panel with a round opening inside its contour is cut too.
+    #[test]
+    fn a_panel_with_an_opening_is_cut() {
+        let mut parts = drilled_panel();
+        parts[0].panel.segs.push(dowel::contour::Seg::Circle { c: [200., 400.], r: 60. });
+        let m = GeometryCache::default().update(&parts, 0, |_| false).clone();
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let depth = |x, y| m.indices.as_chunks::<3>().0.iter()
+            .filter_map(|t| super::super::hit([x, y, 20.], [0., 0., -1.], &t.map(|i| m.vertices[i as usize].pos)))
+            .min_by(f32::total_cmp).unwrap_or(f32::INFINITY);
+        assert!(depth(200.1, 400.2).is_infinite(), "the opening");
+        assert!(depth(50.1, 100.).is_infinite(), "the hole");
+        assert!((depth(300.1, 400.2) - 4.).abs() < 0.001, "the face");
     }
 
     #[test]

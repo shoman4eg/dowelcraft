@@ -10,3 +10,4 @@
   - `packaging/windows/dowel-craft.wxs` — MSI installer (WiX), modelled on `assets/platforms/windows/solidcraft.wxs`.
   - `apps/gui/src/viewport.rs` — 3D grid plane choice (`grid_axis`: floor first, the facing wall for an edge-on view, with hysteresis) and the 1-2-5 grid step, after `grid_plane` and `grid_step` in `crates/engine/src/view.rs`.
   - `apps/gui/build.rs` — icon in the `.exe`; the `.dmg` step in `.github/workflows/release.yml` — modelled on `packaging/macos/package.sh`.
+- **boolmesh** (github.com/komietty/boolmesh) — MPL-2.0, used unmodified as a library to cut holes and grooves out of parts in 3D; its source is at that address and on crates.io.

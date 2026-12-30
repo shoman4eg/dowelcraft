@@ -533,6 +533,8 @@ struct Scene {
     /// Scene bounds.
     lo: [f32; 3],
     hi: [f32; 3],
+    /// The same with parts where they are drawn: open doors and what is being dragged. The grid stays behind them.
+    drawn: [[f32; 3]; 2],
     /// Fitting triangles in project coordinates — for click picking: (triangle, object number).
     furniture: Vec<(dowel::panel::Tri, u32)>,
 }
@@ -968,9 +970,8 @@ impl Scene {
         let clash = |part: usize| opening.is_some_and(|o| o.f > 0.5 && o.clash.get(part).copied().unwrap_or(false));
         let mut tris = Vec::with_capacity(m.vertices.len() * STRIDE as usize);
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        let mut drawn = [lo, hi];
         let tex_of = |part: usize| textures.and_then(|t| t.iter().position(|(mat, ..)| *mat == parts[part].panel.material));
-        // Optional diagnostics in solid views, without changing project materials.
-        let debug = if textures.is_none() && !wire { std::env::var("DOWEL_DEBUG_SURFACES").ok() } else { None };
         for v in &m.vertices {
             let part = v.part as usize;
             let tex = tex_of(part);
@@ -994,18 +995,14 @@ impl Scene {
                 }
                 _ => [0.0; 2],
             };
-            let normal = turned(part, v.normal);
-            let c = match debug.as_deref() {
-                Some("normals") => normal.map(|x| 0.5 + 0.5 * x),
-                Some("machining") if v.machined => [1.0, 0.3, 0.05],
-                Some("machining") => [0.7, 0.8, 0.9],
-                _ if v.machined => c.map(|x| x * 0.58),
-                _ => c,
-            };
-            push_vertex_uv(&mut tris, moved(part, v.pos), normal, [c[0], c[1], c[2], 0.0], uv);
+            let c = if v.machined { c.map(|x| x * 0.58) } else { c };
+            let at = moved(part, v.pos);
+            push_vertex_uv(&mut tris, at, turned(part, v.normal), [c[0], c[1], c[2], 0.0], uv);
             for k in 0..3 {
                 lo[k] = lo[k].min(v.pos[k]);
                 hi[k] = hi[k].max(v.pos[k]);
+                drawn[0][k] = drawn[0][k].min(at[k]);
+                drawn[1][k] = drawn[1][k].max(at[k]);
             }
         }
         // Bounds including fittings — up to the project axes, their length derived from the bounds.
@@ -1137,6 +1134,7 @@ impl Scene {
             furniture: furn_tris,
             lo,
             hi,
+            drawn: std::array::from_fn(|i| std::array::from_fn(|k| if i == 0 { drawn[0][k].min(lo[k]) } else { drawn[1][k].max(hi[k]) })),
         }
     }
 }
@@ -1821,7 +1819,7 @@ impl Viewport {
             let vals: [f32; 32] = [
                 t[0], t[1], t[2], 0.0, r[0], r[1], r[2], 0.0, up[0], up[1], up[2], 0.0, f[0], f[1], f[2], 0.0,
                 size[0] as f32 / 2.0 * cam.mm_per_px, size[1] as f32 / 2.0 * cam.mm_per_px, depth, 0.5 / depth,
-                minor, major, n as f32, grid_plane(f[n], scene.lo[n], scene.hi[n]),
+                minor, major, n as f32, grid_plane(f[n], scene.drawn[0][n], scene.drawn[1][n]),
                 cmin[0], cmin[1], cmin[2], 1.0, cmaj[0], cmaj[1], cmaj[2], 1.0,
             ];
             let bytes: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
