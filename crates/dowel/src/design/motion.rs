@@ -26,6 +26,11 @@ const EPS: f64 = 0.5;
 /// the one away from a neighbouring door leaf, otherwise the left. A drawer front takes along the parts behind it
 /// that lie within its outline (the box, its bottom).
 pub fn motions(parts: &[Part], hinges: &[[f64; 3]]) -> Vec<Option<Motion>> {
+    fronts(parts, hinges).into_iter().map(|m| m.map(|m| m.1)).collect()
+}
+
+/// The same with the front each part moves with: its own number for a door or a drawer front.
+pub fn fronts(parts: &[Part], hinges: &[[f64; 3]]) -> Vec<Option<(usize, Motion)>> {
     let mut out = vec![None; parts.len()];
     let hi = |p: &Part, k: usize| p.origin[k] + p.size[k];
     let front_facing = |p: &Part| p.size[2] <= p.size[0].min(p.size[1]) && (p.size[2] - p.panel.thickness).abs() < EPS;
@@ -41,7 +46,7 @@ pub fn motions(parts: &[Part], hinges: &[[f64; 3]]) -> Vec<Option<Motion>> {
                 // A hinge in a corner counts for both edges: the edge with more of them wins, a side one on a tie.
                 if on_bottom.max(on_top) > on_left.max(on_right) && on_bottom != on_top {
                     let bottom = on_bottom > on_top;
-                    out[i] = Some(Motion::SwingX { y: if bottom { p.origin[1] } else { hi(p, 1) }, z: hi(p, 2), side: if bottom { 1.0 } else { -1.0 } });
+                    out[i] = Some((i, Motion::SwingX { y: if bottom { p.origin[1] } else { hi(p, 1) }, z: hi(p, 2), side: if bottom { 1.0 } else { -1.0 } }));
                 } else {
                     // A neighbouring leaf in the same plane, edge to edge (a double door): hinges go on the far side.
                     let leaf = |left: bool| {
@@ -57,7 +62,7 @@ pub fn motions(parts: &[Part], hinges: &[[f64; 3]]) -> Vec<Option<Motion>> {
                     let left = if on_left != on_right { on_left > on_right } else { !leaf(true) || leaf(false) };
                     // About the front edge: the door never goes behind its own front plane (an inset door or one flush
                     // with the sides would otherwise swing into them).
-                    out[i] = Some(Motion::Swing { x: if left { x0 } else { x1 }, z: hi(p, 2), side: if left { -1.0 } else { 1.0 } });
+                    out[i] = Some((i, Motion::Swing { x: if left { x0 } else { x1 }, z: hi(p, 2), side: if left { -1.0 } else { 1.0 } }));
                 }
             }
             Kind::Drawer => {
@@ -76,7 +81,7 @@ pub fn motions(parts: &[Part], hinges: &[[f64; 3]]) -> Vec<Option<Motion>> {
                 let depth = group.iter().map(|&j| p.origin[2] - parts[j].origin[2]).fold(0.0, f64::max);
                 let d = DRAWER_OUT * if depth > 0.0 { depth } else { 300.0 };
                 for j in std::iter::once(i).chain(group) {
-                    out[j] = Some(Motion::Slide { d });
+                    out[j] = Some((i, Motion::Slide { d }));
                 }
             }
             _ => {}

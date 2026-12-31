@@ -145,6 +145,7 @@ impl App {
         (self.guiding, self.guide_drag) = (None, None);
         (self.new_cabinet, self.drawing, self.grab, self.dragged) = (None, None, None, None);
         self.dragged_geometry = None;
+        self.fronts = Default::default();
         (self.dim_tool, self.dim_sel) = (None, None);
         self.cnc_dialog = None;
         self.start = false;

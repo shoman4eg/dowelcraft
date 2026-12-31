@@ -98,7 +98,7 @@ impl App {
         self.leave_tools();
         if on {
             self.dim_tool = Some(DimTool::default());
-            self.open.0 = false;
+            self.fronts.close();
             self.settings.hide_dimensions = false;
         }
     }

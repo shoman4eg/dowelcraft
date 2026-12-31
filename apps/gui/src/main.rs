@@ -18,6 +18,7 @@ mod i18n;
 mod icons;
 mod keys;
 mod library;
+mod opening;
 mod live;
 mod place;
 mod portability;
@@ -102,7 +103,8 @@ fn main() -> eframe::Result {
     // For screenshots: doors and drawers open, fully or by the given share (0…1).
     if let Some(i) = args.iter().position(|a| a == "--open") {
         let f = args.get(i + 1).and_then(|v| v.parse::<f32>().ok()).filter(|f| f.is_finite()).unwrap_or(1.0).clamp(0.0, 1.0);
-        app.open = (true, f);
+        app.open_all();
+        app.fronts.still = app.screenshot.is_some().then_some(f);
     }
     // For screenshots: camera angles in degrees "yaw,pitch", look-at point "x,y,z" and scale (mm per pixel)
     // instead of fitting the model, so frames of different projects line up.
@@ -499,6 +501,8 @@ enum MenuAct {
     Explode,
     /// Turn the grain of the selected panels by 90°.
     TurnTexture,
+    /// Open or close the doors and drawers of the selection.
+    Fronts,
     Deselect,
     /// Select every part of the same material as the clicked one.
     SameMaterial,
@@ -622,10 +626,8 @@ struct App {
     /// Waiting for a key press in settings: the new shortcut for this action.
     key_capture: Option<&'static str>,
     views: [viewport::Viewport; 3],
-    /// Doors and drawers shown open: wanted (O) and how far open now (0…1, animated).
-    open: (bool, f32),
-    /// Motions and clashes for the current parts (its `revision` says which).
-    open_cache: Option<viewport::Opening>,
+    /// Doors and drawers shown open.
+    fronts: opening::Fronts,
     /// The ruler tool is on: its measurements (cleared when it is switched off).
     ruler: Option<viewport::Ruler>,
     /// The selection being moved from the keyboard (G).
@@ -754,8 +756,7 @@ impl Default for App {
             place_dialog: None,
             drawing: None,
             draw_material: None,
-            open: (false, 0.0),
-            open_cache: None,
+            fronts: Default::default(),
             views: [viewport::Viewport::with_view(0.0, 0.0, "Front"), viewport::Viewport::with_view(90.0, 0.0, "Left"), viewport::Viewport::with_view(0.0, 89.9, "Top")],
         };
         app.refresh();
@@ -1157,7 +1158,7 @@ impl eframe::App for App {
         };
         // Corners are picked where the parts belong, not where the open fronts are.
         if self.dim_tool.is_some() {
-            self.open.0 = false;
+            self.fronts.close();
         }
         // Something else was selected, or dimensions came and went (the index is another one's now).
         let count = self.session.as_ref().map_or(0, |s| s.project.dimensions.len());
@@ -1288,7 +1289,7 @@ impl App {
             "guide" => self.toggle_guides(),
             "dimension" => self.toggle_dimension(),
             "texture" => self.menu_apply(MenuAct::TurnTexture),
-            "open" => self.open.0 = !self.open.0,
+            "open" => self.toggle_fronts(),
             "undo" if undo => self.exec("undo", json!({})),
             "redo" if redo => self.exec("redo", json!({})),
             "delete" => match self.dim_sel.take() {
@@ -1801,6 +1802,9 @@ impl App {
             ui.label(crate::i18n::t("Nothing selected"));
             return None;
         }
+        if self.fronts_item(ui, &selected) {
+            act = Some(MenuAct::Fronts);
+        }
         if ui.add_enabled(editable, egui::Button::new(crate::i18n::t(format!("Delete ({delete_count})"))).shortcut_text("Del")).clicked() {
             act = Some(MenuAct::Delete);
         }
@@ -1841,7 +1845,7 @@ impl App {
     }
 
     fn menu_apply(&mut self, act: MenuAct) {
-        if self.session.is_none() && act != MenuAct::Deselect {
+        if self.session.is_none() && !matches!(act, MenuAct::Deselect | MenuAct::Fronts) {
             return;
         }
         match act {
@@ -1876,6 +1880,7 @@ impl App {
                     self.status = i18n::t("The texture is turned; cutting follows the new direction");
                 }
             }
+            MenuAct::Fronts => self.toggle_these(&self.selected_all()),
             MenuAct::Deselect => {
                 self.selection.clear();
                 self.furniture_sel = None;
@@ -2437,46 +2442,6 @@ impl App {
             plane => ("panel.fill", json!({ "material": t.material, "plane": plane, "at": at, "gaps": t.gaps })),
         };
         self.exec(cmd, args);
-    }
-
-    /// The "Open doors and drawers" icon (O): they swing and slide out smoothly; what they hit turns red.
-    fn open_toggle(&mut self, ui: &mut egui::Ui) {
-        if icons::button(ui, icons::Icon::OpenFronts, 26.0, "Open doors and drawers (O): see that nothing hits — parts that do turn red", self.open.0).clicked() {
-            self.open.0 = !self.open.0;
-        }
-    }
-
-    /// Opening animation and what each viewport shows (called once a frame).
-    fn update_opening(&mut self, ctx: &egui::Context) {
-        let (target, f) = &mut self.open;
-        let goal = if *target { 1.0 } else { 0.0 };
-        // Screenshots keep the share given with --open.
-        if *f != goal && self.screenshot.is_none() {
-            // Half a second from closed to open.
-            let step = ctx.input(|i| i.stable_dt).min(0.1) * 2.0;
-            *f = if goal > *f { (*f + step).min(1.0) } else { (*f - step).max(0.0) };
-            ctx.request_repaint();
-        }
-        let f = *f;
-        let opening = match &self.parts {
-            Ok(parts) if f > 0.0 => {
-                if self.open_cache.as_ref().is_none_or(|c| c.revision != self.revision) {
-                    let hinge = dowel::i18n::bazis("library.hinge");
-                    let hinges: Vec<[f64; 3]> = self.session.as_ref().map(|s| design::furniture(&s.project).into_iter().filter(|(fu, _)| fu.kind == hinge).map(|(_, fr)| fr.origin).collect()).unwrap_or_default();
-                    let motions = design::motion::motions(parts, &hinges);
-                    let mut clash = vec![false; parts.len()];
-                    for i in design::motion::clashes(parts, &motions) {
-                        clash[i] = true;
-                    }
-                    self.open_cache = Some(viewport::Opening { revision: self.revision, motions: std::sync::Arc::new(motions), f, clash: std::sync::Arc::new(clash) });
-                }
-                self.open_cache.clone().map(|o| viewport::Opening { f, ..o })
-            }
-            _ => None,
-        };
-        for v in std::iter::once(&mut self.viewport).chain(self.views.iter_mut()) {
-            v.opening = opening.clone();
-        }
     }
 
     /// The "Show doors and fronts" icon.

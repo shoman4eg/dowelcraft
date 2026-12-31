@@ -99,7 +99,7 @@ impl App {
         }
         self.leave_tools();
         // It is moved where it belongs, not where the open fronts are.
-        self.open.0 = false;
+        self.fronts.close();
         (self.start, self.view) = (false, crate::Pane::Model);
         self.grab = Some(Grab { ids, ..Grab::default() });
     }

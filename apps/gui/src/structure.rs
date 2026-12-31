@@ -39,6 +39,7 @@ struct Acts {
     machining: Option<(Vec<Sel>, crate::viewport::Machining)>,
     furniture: Option<u32>,
     ungroup: Option<u32>,
+    fronts: Option<Vec<usize>>,
     rename: Option<(u32, String)>,
     /// An object dragged onto a block (none — to the top level).
     reparent: Option<(u32, Option<u32>)>,
@@ -255,8 +256,15 @@ impl App {
                                 acts.select = Some(idx.clone());
                                 acts.add = ui.input(|i| i.modifiers.command);
                             }
-                            if let Some(b) = block {
-                                r.context_menu(|ui| {
+                            r.context_menu(|ui| {
+                                if self.fronts_item(ui, &idx) {
+                                    acts.fronts = Some(idx.clone());
+                                    ui.close();
+                                }
+                                if block.is_none() && self.fronts_of(&idx).0.is_empty() {
+                                    ui.weak(crate::i18n::t("No doors or drawers here"));
+                                }
+                                if let Some(b) = block {
                                     let name = title.strip_prefix("Block: ").unwrap_or(title);
                                     ui.label(crate::i18n::t("Group name"));
                                     if let Some(n) = crate::editors::text_field(ui, ("block_name", *b), name) {
@@ -266,8 +274,8 @@ impl App {
                                         acts.ungroup = Some(*b);
                                         ui.close();
                                     }
-                                });
-                            }
+                                }
+                            });
                         })
                         .body(|ui| self.rows(ui, rows, acts));
                 }
@@ -383,6 +391,9 @@ impl App {
                 }
             }
             self.revision += 1;
+        }
+        if let Some(idx) = a.fronts {
+            self.toggle_these(&idx);
         }
         if let Some(id) = a.ungroup {
             self.exec("block.explode", json!({ "id": id }));

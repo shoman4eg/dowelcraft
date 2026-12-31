@@ -82,7 +82,7 @@ The macOS archive also has `Dowel Craft.app`.
 - **Grooves** show on part drawings (with width × depth), in “Panels for production” and are kept in `.b3d` export; BAZIS-Raskroy XML does not get them yet.
 - **Explode a template** — the cabinet becomes a set of panels you can edit one by one.
 - **Groups (blocks):** group the selection, move and copy it as a whole.
-- **Open doors and drawers** in 3D: doors swing, drawers slide out; parts that hit something turn red.
+- **Open doors and drawers** in 3D, all or only the selected ones: doors swing, drawers slide out; parts that hit something turn red.
 - **Machining in 3D** shows blind and through holes and straight grooves at their specified depths. Fittings have a metallic finish. Rails without a 3D model appear as cylinders sized to their bounds.
 - **Ruler:** measure between part corners and contour points in 3D and “4 windows”.
 - **Dimensions in 3D:** two part corners and a place for the line (D); a dimension follows the parts and is saved in the project. “Cabinet dimensions” places the usual ones in one click.
@@ -179,7 +179,7 @@ Defaults (change them in “Edit → Settings…”):
 | Alt while rotating | snap the view to the axes: front, back, sides, top, bottom |
 | G | move the selection: the mouse, or X, Y, Z for an axis and a number; click or Enter — put down, Esc — cancel |
 | Shift+G | a guide line: click a part edge, move or type the offset, click (right click — cancel) |
-| O | open doors and drawers (what hits turns red) |
+| O | open or close the selected doors and drawers, all if none is selected (what hits turns red) |
 | Del | delete the selection |
 | F7 | grid |
 | Esc | leave the tool or clear the selection |

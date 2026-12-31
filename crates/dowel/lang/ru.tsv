@@ -848,7 +848,10 @@ allowance 	припуск
 Ruler	Линейка
 Ruler (M): click two points for each measurement — part corners and contour points snap; they stay until you leave (Esc or M)	Линейка (M): две точки на каждый замер — углы деталей и точки контура притягивают; замеры видны, пока линейка включена (Esc или M — выйти)
 {} mm	{} мм
-Open doors and drawers (O): see that nothing hits — parts that do turn red	Открыть двери и ящики (O): проверить, что ничего не задевает, — задевающие детали станут красными
+Open doors and drawers (O): the selected ones, or all if none is; parts that hit something turn red	Открыть двери и ящики (O): выделенные, а если ничего не выделено — все; задевающие детали станут красными
+Close doors and drawers	Закрыть двери и ящики
+No doors or drawers here	Здесь нет дверей и ящиков
+The selection has no doors or drawers. Click empty space to clear it, then O opens all	У выделенного нет дверей и ящиков. Снимите выделение щелчком по пустому месту — тогда O откроет все
 Open doors and drawers	Открыть двери и ящики
 Adjustable leg {} mm	Опора регулируемая {} мм
 Plinth on legs	Цоколь на опорах

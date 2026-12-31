@@ -955,7 +955,7 @@ impl Scene {
         }).collect();
         let furniture = &furniture[..];
         // While the selection is being dragged it is drawn shifted by `offset`; open doors turn, drawers slide out.
-        let motion = |part: usize| opening.and_then(|o| o.motions.get(part).copied().flatten().map(|m| (m, f64::from(o.f))));
+        let motion = |part: usize| opening.and_then(|o| o.at(part));
         let moved = |part: usize, p: [f32; 3]| {
             let p = if moving.contains(&parts[part].owner) || parts[part].id != 0 && moving.contains(&parts[part].id) { std::array::from_fn(|k| p[k] + offset[k]) } else { p };
             match motion(part) {
@@ -967,7 +967,7 @@ impl Scene {
             Some((m, f)) => dowel::design::motion::turned(m, f, n.map(f64::from)).map(|v| v as f32),
             None => n,
         };
-        let clash = |part: usize| opening.is_some_and(|o| o.f > 0.5 && o.clash.get(part).copied().unwrap_or(false));
+        let clash = |part: usize| opening.is_some_and(|o| o.settled && o.clash.get(part).copied().unwrap_or(false));
         let mut tris = Vec::with_capacity(m.vertices.len() * STRIDE as usize);
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
         let mut drawn = [lo, hi];
@@ -1400,8 +1400,13 @@ impl Viewport {
         let (o, d) = self.camera.ray(off, depth);
         let m = &self.mesh;
         let parts = m.indices.as_chunks::<3>().0.iter().filter_map(|t| {
-            let tri = [0, 1, 2].map(|i| m.vertices[t[i] as usize].pos);
-            Some((hit(o, d, &tri)?, Ok(m.vertices[t[0] as usize].part as usize)))
+            let part = m.vertices[t[0] as usize].part as usize;
+            let mut tri = [0, 1, 2].map(|i| m.vertices[t[i] as usize].pos);
+            // An open front is where it is seen.
+            if let Some(open) = self.opening.as_ref().filter(|o| o.at(part).is_some()) {
+                tri = tri.map(|p| open.moved(part, p.map(f64::from)).map(|c| c as f32));
+            }
+            Some((hit(o, d, &tri)?, Ok(part)))
         });
         let furniture = s.furniture.iter().filter_map(|(tri, id)| Some((hit(o, d, tri)?, Err(*id))));
         let mut hits: Vec<_> = parts.chain(furniture).collect();
@@ -1589,8 +1594,6 @@ impl Viewport {
         {
             click = Click::Dim(i);
         } else if resp.clicked()
-            // With the fronts open, picking would find the parts where they are when closed.
-            && self.opening.is_none()
             && let Some(pos) = resp.interact_pointer_pos()
         {
             let hits = self.pick_all(pos - rect.center());
@@ -1616,7 +1619,7 @@ impl Viewport {
         // Size handles, as in the front view: in unrotated windows, for a single selected rectangular panel.
         let sized = match (self.label, self.screen_axes(), selected) {
             // Not while measuring: a click on a handle would resize instead.
-            (_, Some(axes), &[i]) if self.ruler.is_none() && self.dim_tool.is_none() && !busy && parts[i].id != 0 && parts[i].panel.rect_outline() => Some((i, axes)),
+            (_, Some(axes), &[i]) if self.opening.as_ref().is_none_or(|o| o.at(i).is_none()) && self.ruler.is_none() && self.dim_tool.is_none() && !busy && parts[i].id != 0 && parts[i].panel.rect_outline() => Some((i, axes)),
             _ => None,
         };
         let mut markers = Vec::new();
@@ -1977,23 +1980,31 @@ pub struct Opening {
     /// Parts revision the motions were made for (with `f`, all a rebuild needs to compare).
     pub revision: u64,
     pub motions: std::sync::Arc<Vec<Option<dowel::design::motion::Motion>>>,
-    /// 0 — closed, 1 — fully open.
-    pub f: f32,
+    /// By part: 0 — closed, 1 — fully open.
+    pub f: std::sync::Arc<Vec<f32>>,
     /// Parts that hit something when open (drawn red), by part index.
     pub clash: std::sync::Arc<Vec<bool>>,
+    /// Open far enough to show what hits.
+    pub settled: bool,
 }
 
 impl PartialEq for Opening {
     fn eq(&self, o: &Self) -> bool {
-        self.revision == o.revision && self.f == o.f
+        self.revision == o.revision && self.f == o.f && self.settled == o.settled && self.clash == o.clash
     }
 }
 
 impl Opening {
+    /// How a part moves and how far it is; `None` for one in its place.
+    fn at(&self, part: usize) -> Option<(dowel::design::motion::Motion, f64)> {
+        let f = self.f.get(part).copied().filter(|f| *f > 0.0)?;
+        Some((self.motions.get(part).copied().flatten()?, f64::from(f)))
+    }
+
     /// Where a part's point is shown at this opening.
     fn moved(&self, part: usize, p: [f64; 3]) -> [f64; 3] {
-        match self.motions.get(part).copied().flatten() {
-            Some(m) => dowel::design::motion::moved(m, f64::from(self.f), p),
+        match self.at(part) {
+            Some((m, f)) => dowel::design::motion::moved(m, f, p),
             None => p,
         }
     }
